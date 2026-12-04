@@ -1184,7 +1184,9 @@ int main() {
                  "traced dome on", "traced shine 0.250", "traced rough 0.500", "traced surfaces off", "traced water 0.500",
                  "traced screen on", "traced view direct", "traced view off", "shafts fog 0.500", "shafts streaks 0.500",
                  "sun gearshine on", "sun tuning off", "sun tuning on", "sun paint off", "sun charambient off", "view sunonly",
-                 "view truth", "view off", "bounce minimum 3.000", "world 75", "lamps far 1.000", "lamps far 3.000"}) {
+                 "view truth", "view off", "bounce minimum 3.000", "world 75", "lamps far 1.000", "lamps far 3.000",
+                 "lamps personal on", "lamps personal off", "lamps personalstrength 1.500", "lamps personalreach 6.000",   // (A's fork)
+                 "lamps personalheight 2.500", "lamps personalcolour 3.000", "lamps personalwhen 2.000"}) {
             const bool taken = look_apply_command(w, line);
             if (!taken) std::printf("panel command: %s\n", line);
             CHECK(taken);

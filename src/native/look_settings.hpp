@@ -322,6 +322,15 @@ struct LookOptions {
     // strength (0: none; to 3); `spell_reach` how far it carries, in units (3 to 15). (Values kept from an earlier RTX
     // Remix setup: strength 1, reach 7.)
     float spell_light = 1.f, spell_reach = 7.f;
+    // A's fork: a light of your own (effect_lights.inl's personal_light_slot), with lamps as our own lights: a small lamp
+    // that follows the player character and lights what is around it, with shadows, as a lantern carried along.
+    // `personal` on or off (off at start, so the look is unchanged until it is switched on); `personal_strength` 0 to 3
+    // (1: about a spell's light up close); `personal_reach` how far it carries, in units (2 to 15); `personal_height` how
+    // far above the character's feet it hangs, in units (0.5 to 4; 2.5 is about over the head); `personal_colour` an
+    // entry of kPersonalColours (0 lantern, 1 candle, 2 soft white, 3 moonlight, 4 crystal, 5 rose); `personal_when` 0
+    // always, 1 at night and in zones with no sun or moon, 2 at night only. The start values are tunables for A to try.
+    uint32_t personal = 0, personal_colour = 0, personal_when = 0;
+    float personal_strength = 1.f, personal_reach = 6.f, personal_height = 2.5f;
     // Light shafts, with the sun and moon shadows: the air glows where the
     // sun or moon reaches it and stays dark behind what blocks it, strongest looking toward the light;
     // `shaft_strength` 0 to 2.
@@ -398,6 +407,8 @@ inline bool LookOptions::operator==(const LookOptions &o) const {
         && vsync == o.vsync && fps_limit == o.fps_limit && fps_background == o.fps_background && cutscene_speed == o.cutscene_speed && framegen == o.framegen && framegen_by == o.framegen_by && game_shadows == o.game_shadows && detail == o.detail && aniso == o.aniso && sun_tilt == o.sun_tilt && sharpen == o.sharpen && cel == o.cel && cel_outline == o.cel_outline && cel_width == o.cel_width && cel_detail == o.cel_detail && cel_fade == o.cel_fade && cel_shade == o.cel_shade && cel_tones == o.cel_tones && night == o.night && bodies_pixel == o.bodies_pixel && dlss_effects == o.dlss_effects && mist == o.mist
         && traced == o.traced && traced_bounces == o.traced_bounces && traced_characters == o.traced_characters && traced_view == o.traced_view
         && traced_lamps == o.traced_lamps && traced_preset == o.traced_preset && spell_light == o.spell_light && spell_reach == o.spell_reach
+        && personal == o.personal && personal_colour == o.personal_colour && personal_when == o.personal_when
+        && personal_strength == o.personal_strength && personal_reach == o.personal_reach && personal_height == o.personal_height
         && traced_shine == o.traced_shine && traced_rough == o.traced_rough && traced_dlss == o.traced_dlss && traced_surfaces == o.traced_surfaces && traced_screen == o.traced_screen && traced_water == o.traced_water
         && material_maps == o.material_maps && material_check == o.material_check
         && traced_sky == o.traced_sky;
@@ -616,6 +627,12 @@ LookOptions look_start();
 // DLSS, path tracing's switch or the look's dials; and 5, Off (`preset off`, the start): the game's own lighting.
 // look_preset_of: the preset the options match, Off whenever the sun is off, 0 when none (custom).
 constexpr unsigned LookPresets = 4, LookPresetOff = 5;
+// A's fork: the colours a light of your own can take (LookOptions::personal_colour), red, green and blue, the brightest 1:
+// lantern, candle, soft white, moonlight, crystal, rose. Tunables for A to try.
+constexpr unsigned PersonalColours = 6;
+constexpr float kPersonalColours[PersonalColours][3] = {
+    {1.00f, 0.72f, 0.42f}, {1.00f, 0.55f, 0.25f}, {1.00f, 0.95f, 0.86f}, {0.62f, 0.75f, 1.00f}, {0.45f, 0.90f, 1.00f}, {1.00f, 0.55f, 0.75f},
+};
 bool look_preset(LookOptions &o, unsigned preset);
 unsigned look_preset_of(const LookOptions &o);
 const char *look_preset_keys();   // the values' keys a preset sets, comma-separated

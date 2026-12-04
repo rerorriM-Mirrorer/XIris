@@ -100,6 +100,9 @@ const std::unordered_map<std::string, Form> &commands() {
         { "lamp_strength", cmd_number("lamps strength") }, { "lamp_reach", cmd_number("lamps reach") }, { "lamp_size", cmd_number("lamps size") },
         { "lamps_far", cmd_number("lamps far") },
         { "spell_light", cmd_number("lamps spells") }, { "spell_reach", cmd_number("lamps spellreach") }, { "halos", cmd_number("lamps halos") },
+        { "personal", cmd_switch("lamps personal") }, { "personal_strength", cmd_number("lamps personalstrength") },   // (A's fork)
+        { "personal_reach", cmd_number("lamps personalreach") }, { "personal_height", cmd_number("lamps personalheight") },
+        { "personal_colour", cmd_number("lamps personalcolour") }, { "personal_when", cmd_number("lamps personalwhen") },
         { "traced", cmd_switch("traced") },
         { "traced_dlss", cmd("dlss traced", word(0, { "same", "dlaa", "quality", "balanced", "performance" }, "same")) },
         { "traced_bounces", cmd_number("traced bounces") }, { "traced_characters", cmd_number("traced characters") },
@@ -479,6 +482,23 @@ std::vector<Row> lamps(const C &c) {
         slider("lamps_far", "Light Effect Draw Distance", 100, 500, PCT, 100, "How far away the game keeps showing a lamp's "
             "flame, glow and crystal, and the glass they hang in (Port Jeuno's wall lanterns go out at about 25 units, "
             "the room in plain sight). 100%: the game's distances.").step(50),
+        // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
+        heading("Your Own Light"),
+        toggle("personal", "Personal Light", "A small lamp that follows your character and lights what is around you, with "
+            "shadows, like a lantern you carry. Off at first.").indent(1).off(off),
+        slider("personal_strength", "Personal Light Intensity", 0, 300, PCT, 100, "How bright it is. 100%: about as bright as "
+            "a spell's light up close.").indent(2).off(off || !c.on("personal")).step(10),
+        slider("personal_reach", "Personal Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
+            .indent(2).off(off || !c.on("personal")).step(0.5),
+        slider("personal_height", "Personal Light Height", 0.5, 4, "%.2f units", 1, "How far above your feet it hangs. About "
+            "2.5: just over your head, like a lantern held high; lower: at the chest or the hand.")
+            .indent(2).off(off || !c.on("personal")).step(0.25),
+        choice("personal_colour", "Personal Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
+            { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
+            .indent(2).off(off || !c.on("personal")),
+        choice("personal_when", "Personal Light Shows", { { 0, "Always" }, { 1, "At Night & in Dark Zones" }, { 2, "At Night Only" } },
+            "When it is lit. It fades in and out with dusk and dawn. Dark zones: dungeons and indoor zones with no sun or moon.")
+            .indent(2).off(off || !c.on("personal")),
         heading("Spells & Halos"),
         slider("spell_light", "Spell & Ability Lighting", 0, 300, PCT, 100, "Spells, job abilities, weapon skills and "
             "monster moves light what is around them, with shadows, while they show. 0%: none.").indent(1).off(off).step(25),
@@ -792,7 +812,8 @@ const std::vector<std::string> &order() {
         "lamps_place", "lamps_add", "lamps_body", "lamps_single", "lamps_plants", "lamps_crystals", "lamps_windows", "lamps_all",
         "lamps_indoor_light", "lamps_indoors", "lamps_marked", "lamps_own", "ao_strength", "ao_radius", "ao_bodies", "bodies_pixel", "dlss_effects",
         "traced_bounces", "traced_characters", "traced_lamps", "traced_preset", "traced_shine", "traced_rough", "traced_sky",
-        "traced_dlss", "traced", "spell_light", "spell_reach", "paint_shade", "air_fog", "streaks", "halos", "mist", "gear_shine",
+        "traced_dlss", "traced", "spell_light", "spell_reach", "personal_strength", "personal_reach", "personal_height",
+        "personal_colour", "personal_when", "personal", "paint_shade", "air_fog", "streaks", "halos", "mist", "gear_shine",
         "traced_dome", "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "framegen_by",

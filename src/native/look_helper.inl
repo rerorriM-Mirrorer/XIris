@@ -1129,6 +1129,7 @@ void look_lamps_slot(look::Slot &slot) {
         if (slot.lamp_direct>0 && look_used_.lamps_body) { const float glass=0.4f; memcpy(&slot.lamp_body,&glass,4); }   // (as its bits; 0: none)
     }
     effect_lights_slot(slot);   // (light from spells and abilities, after the lamps: effect_lights.inl)
+    personal_light_slot(slot);   // (A's fork: a light of your own, after the spells': effect_lights.inl)
     bounce_lamps_sent_=slot.lamp_count;
     if ((slot.lamp_gain>0)!=bounce_lamps_said_) {   // one line at each change (cost runs split their phases by it)
         bounce_lamps_said_=slot.lamp_gain>0;

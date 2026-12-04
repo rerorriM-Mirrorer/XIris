@@ -257,3 +257,39 @@ void effect_lights_slot(look::Slot &slot) {
     }
     effect_light_draws_=0;
 }
+
+// A's fork: a light of your own (LookOptions::personal). A small lamp that follows the player character, handed over with
+// the frame's lamps and torches after the spells' lights, so it shadows and lights the light meters as they do. It hangs
+// `personal_height` units over the character's feet (light_centre_ while it is the character's: never on the eye, which
+// would put a light on the camera), in its colour times its strength. It is handed over as a spell's light (kind 3), so a
+// character within its ball takes it whichever way they face: the light often sits inside or just above its own wearer.
+// Its strength eases in and out (kPersonalEase of the way a frame), at zoning, switching and dusk alike. At night: by the
+// share darker nights use (look_night_share: none 07:00 to 17:00, all 20:00 to 04:00), whatever Night Darkness is set to.
+static constexpr float kPersonalEase = 0.06f;   // share of the way to its new strength each frame (about half a second at 60 FPS)
+static constexpr float kPersonalSize = 0.3f;    // its width in units, as a spell's light (soft shadow edges)
+float personal_gain_=0.f;                       // its strength now, 0 to 1, eased
+bool personal_said_=false;
+void personal_light_slot(look::Slot &slot) {
+    const bool lamps=slot.lamp_gain>0 || slot.lamp_direct>0;
+    float want=0.f;
+    if (look_used_.personal && lamps && light_centre_player_) {
+        const float night=night_clock_>=0 ? look_night_share(float(night_clock_%5184000)/3600.f) : 0.f;
+        want=look_used_.personal_when==0 ? 1.f : look_used_.personal_when==1 && !sun_celestial_ ? 1.f : night;
+    }
+    personal_gain_+=(want-personal_gain_)*kPersonalEase;
+    if (want==0.f && personal_gain_<0.002f) personal_gain_=0.f;
+    if (personal_gain_<=0.f || !lamps || !light_centre_player_ || slot.lamp_count>=look::max_lamps) return;
+    const float *colour=kPersonalColours[look_used_.personal_colour<PersonalColours ? look_used_.personal_colour : 0];
+    const float power=3.f*look_used_.personal_strength*personal_gain_;   // (as a spell's light at full strength: 3)
+    const uint32_t i=slot.lamp_count++;
+    // (+y is down: the light hangs above the feet)
+    slot.lamp[i]={{light_centre_.x,light_centre_.y-look_used_.personal_height,light_centre_.z},look_used_.personal_reach,
+                  {colour[0]*power,colour[1]*power,colour[2]*power},kPersonalSize};
+    slot.lamp_kinds[i/16]|=3u<<(2*(i%16));
+    if (!personal_said_) {
+        personal_said_=true;
+        log("native: personal light: lit from frame %llu at (%.2f %.2f %.2f), strength %.2f, reach %.1f, colour %u, when %u",
+            static_cast<unsigned long long>(r_.frame),light_centre_.x,light_centre_.y-look_used_.personal_height,light_centre_.z,
+            look_used_.personal_strength,look_used_.personal_reach,look_used_.personal_colour,look_used_.personal_when);
+    }
+}

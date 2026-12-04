@@ -232,6 +232,8 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_traced_shine", 0, 1, &LookOptions::traced_shine}, {"native.rt_traced_rough", 0.05f, 1, &LookOptions::traced_rough},
         {"native.rt_traced_sky", 0, 1, &LookOptions::traced_sky},
         {"native.rt_spell_light", 0, 3, &LookOptions::spell_light}, {"native.rt_spell_reach", 3, 15, &LookOptions::spell_reach},
+        {"native.rt_personal_strength", 0, 3, &LookOptions::personal_strength},   // (A's fork: a light of your own)
+        {"native.rt_personal_reach", 2, 15, &LookOptions::personal_reach}, {"native.rt_personal_height", 0.5f, 4, &LookOptions::personal_height},
         {"native.rt_bounce_strength", 0, 3, &LookOptions::bounce_strength}, {"native.rt_bounce_sky", 0, 3, &LookOptions::bounce_sky},
         {"native.rt_bounce_back", 0, 1, &LookOptions::bounce_back}, {"native.rt_bounce_colour", 0, 1, &LookOptions::bounce_colour},
         {"native.rt_bounce_floor", 0, 1, &LookOptions::bounce_floor}, {"native.rt_bounce_speed", 0.05f, 1, &LookOptions::bounce_speed},
@@ -256,6 +258,7 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
     static const struct { const char *key; uint32_t LookOptions::*field; } whole[] = {
         {"native.vsync", &LookOptions::vsync}, {"native.legacy_shadows", &LookOptions::game_shadows},
         {"native.full_detail", &LookOptions::detail}, {"native.vr_spacewarp", &LookOptions::vr_spacewarp},
+        {"native.rt_personal", &LookOptions::personal},   // (A's fork: a light of your own)
     };
     for (const auto &w : whole) {
         const std::string text = get(w.key);
@@ -508,6 +511,23 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = number(count, 0, 3, next.spell_light);
     } else if (n == 3 && is(verb, "lamps") && is(word, "spellreach")) {   // ... how far it carries, 3 to 15 units
         ok = number(count, 3, 15, next.spell_reach);
+    // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personal")) {   // on, off or toggle
+        ok = flag(count, "off", "on", next.personal);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalstrength")) {   // ... its strength, 0 to 3
+        ok = number(count, 0, 3, next.personal_strength);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalreach")) {   // ... how far it carries, 2 to 15 units
+        ok = number(count, 2, 15, next.personal_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalheight")) {   // ... units above the character's feet, 0.5 to 4
+        ok = number(count, 0.5f, 4, next.personal_height);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalcolour")) {   // ... its colour, 0 to PersonalColours - 1
+        float colour = 0;
+        ok = number(count, 0, float(PersonalColours - 1), colour);
+        if (ok) next.personal_colour = uint32_t(colour + 0.5f);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalwhen")) {   // ... 0 always, 1 night and dark zones, 2 night
+        float when = 0;
+        ok = number(count, 0, 2, when);
+        if (ok) next.personal_when = uint32_t(when + 0.5f);
     } else if (n == 3 && is(verb, "traced") && is(word, "shine")) {   // ... surface shine on our scenery, 0 to 1
         ok = number(count, 0, 1, next.traced_shine);
     } else if (n == 3 && is(verb, "traced") && is(word, "rough")) {   // ... and its roughness, 0.05 to 1
@@ -805,6 +825,13 @@ std::string look_describe(const LookOptions &o) {
         if (o.lamps_add) s += o.lamps_single ? ", lamps without a light given one (one light a lamp)" : ", lamps without a light given one";
         if (o.lamps_balls) s += ", lamp lights shown as balls (a check)";
         if (o.lamps_body) s += ", lamps lighting their own lantern";
+        if (o.personal) {   // (A's fork)
+            char text[160];
+            static const char *const when[] = {"always", "at night and in dark zones", "at night"};
+            snprintf(text, sizeof text, ", a light of your own (%.2f, reach %.1f, %.1f units up, colour %u, %s)", double(o.personal_strength),
+                     double(o.personal_reach), double(o.personal_height), o.personal_colour, when[o.personal_when < 3 ? o.personal_when : 0]);
+            s += text;
+        }
         if (o.lamps_place || o.lamps_add) {   // which glowing things count as lamps
             if (o.lamps_plants) s += ", glowing plants and mushrooms as lamps";
             if (!o.lamps_crystals) s += ", crystals not as lamps";
@@ -1024,9 +1051,12 @@ std::string look_values(const LookOptions &o) {
              "preset=%u\npreset_keys=%s\nupscaler=%u\nframegen_by=%u\ntraced_regen=%u\nsun_stage=%u\nsun_hour=%.3f\nsun_run=%u\nsun_day_minutes=%.3f\n",
              o.material_maps, o.material_check, o.fps_limit, o.fps_background, o.cutscene_speed, o.framegen, o.vr_spacewarp,
              look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes);
+    char mine[256];   // A's fork: a light of your own
+    snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n",
+             o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when);
     std::string on, off;   // what the chosen diagnostics check holds (the panel's Diagnostics tab says so)
     look_check_holds(o, on, off);
-    return std::string(s) + more + maps + "check_on=" + on + "\ncheck_off=" + off + "\n";
+    return std::string(s) + more + maps + mine + "check_on=" + on + "\ncheck_off=" + off + "\n";
 }
 }
 
