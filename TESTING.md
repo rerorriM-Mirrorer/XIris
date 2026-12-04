@@ -1,19 +1,23 @@
 # TESTING.md
 
-## Current Development Status — 2026-12-04 (America/Chicago)
+## Current Development Status — 2026-12-04 (America/Chicago), lights batch 2
 
-- Repo/branch: rerorriM-Mirrorer/XIris, `dev/personal-light`. STACK: main@0482e22 (upstream 1.0.10) → dev/ci-build@80db25c → dev/personal-light@8c1675c (feature; head = this docs commit).
-- installed_base: XIris 1.0.8 official (Verified from A's xiris.log). This package replaces it with 1.0.10 + the personal light.
-- Changes: Personal Light (Local Lights tab, "Your Own Light"): a ray-traced lamp over the character, handed over as a spell's light (kind 3). Commands `lamps personal on|off`, `lamps personalstrength|personalreach|personalheight|personalcolour|personalwhen <n>`.
-- Tunables (defaults): personal off; personal_strength 1.0 (0-3); personal_reach 6 units (2-15); personal_height 3.15 units over the feet (0.5-4; was 2.5); personal_colour 1 Candle (0 Lantern, 2 Soft White, 3 Moonlight, 4 Crystal, 5 Rose; kPersonalColours in look_settings.hpp; was Lantern); personal_when 1 night & dark zones (0 Always, 2 night only; was Always). New defaults = A's live values (Cioara.txt, 2026-12-04); kPersonalEase 0.06 a frame; kPersonalSize 0.3 units.
-- Checks: CI build of dev/ci-build passed (Verified: run 47319658939, package layout matches the official zip). CI for this branch: Pending. panel_rows.cpp syntax-checked with g++ -fsyntax-only on Linux (Verified). Offline tests (scripts/Test.ps1) not run.
-- Live: A installed Test 1 (1a6420c) on 2026-12-04 and confirmed in town: the personal light works and looks right, set above the head, diffuse, Candle colour; lights nearby things "just enough" in dark areas. Exact slider values, FPS cost and the night/dark-zone modes: Pending.
-- Pending: A installs the package and runs the checklist; the light needs Ray-Traced Local Lights on (and Enhanced Sun & Moon Lighting, which it needs).
-- Next: tune the defaults from A's report; then spell light linger/fade.
+- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-2`. STACK: main@0482e22 → dev/ci-build@80db25c → dev/personal-light@d67c8cb..c7a401d → dev/lights-2@7c247dd (feature; head = this docs commit).
+- installed_base: Test 1 package XIris-1.0.10-dev-personal-light-1a6420c (Live: A installed 2026-12-04).
+- Changes since installed_base: personal light defaults = A's values (c7a401d); personal light over your own character (self_at: actor object with entity_id == player_id_), dark zones also = no sky dome for 120 frames (sky_unseen); Target Light (new, off); Spell Light Fade (new, 0.5 s on); //xiris light|target|spellfade commands (panel.cpp fork_light_command).
+- Tunables (defaults): personal as before (strength 1, reach 6, height 3.15, Candle, night & dark zones). target off, target_strength 0.75, target_reach 4, target_height 0.4, target_colour 4 Crystal, target_glide 0 (fade). kTargetApart 1.5, kTargetJump 3, kTargetEase 0.15/frame, kTargetGlide 0.12/frame. spell_fade 0.5 s (0-2); kSpellGlowMatch 3 units, kSpellGlowLeast 0.01, kSpellGlowMost 64. kDarkAfter 120 frames.
+- Checks: CI run 47330014066 green, no compiler warnings in changed files (Verified). panel_rows.cpp g++ -fsyntax-only (Verified). Offline tests not run.
+- Live: personal light Test 1 (see history). Batch 2: none.
+- Pending: A's batch-2 checklist; Inferred risks: self_at may miss when mounted or in events (falls back to the game's point); Palborough Mines dark detection relies on no sky dome there (Unknown).
+- Next: A's report; then avatar lanterns, or lights driven by Windower addons (skillchains, buffs).
 
 ---
 
 ## History
+
+### 2026-12-04 — lights batch 2 (dev/lights-2 @ 7c247dd)
+- A (Live, Test 1): light moves to an enemy as soon as it is Tabbed; returns over self on enemy death even when self is not targeted. A liked it and asked for a separate target light; also a light at the feet idea, glide option, fade on target switch; Palborough Mines should count as dark; spell light's sudden drop-off unimmersive (flicker fine); //xiris commands only for the fork's own lights.
+- Finding (Verified in code): the position XIris follows (ZoneEnvironment, "stock actor-light path" getter on the user-control actor) is the game's character-light point, which A observed follows the target. Your own position comes from the actor objects by server id instead.
 
 ### 2026-12-04 — personal light, Test 1
 - dev/ci-build: CI green on first run (Verified). Artifact XIris-1.0.10-dev-ci-build-80db25c holds d3d8.dll, xiris\ (helper + NVIDIA/AMD DLLs), addons\xiris, windower\xiris, licenses, README, CHANGELOG.
