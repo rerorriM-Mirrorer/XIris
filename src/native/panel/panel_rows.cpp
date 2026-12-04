@@ -103,6 +103,10 @@ const std::unordered_map<std::string, Form> &commands() {
         { "personal", cmd_switch("lamps personal") }, { "personal_strength", cmd_number("lamps personalstrength") },   // (A's fork)
         { "personal_reach", cmd_number("lamps personalreach") }, { "personal_height", cmd_number("lamps personalheight") },
         { "personal_colour", cmd_number("lamps personalcolour") }, { "personal_when", cmd_number("lamps personalwhen") },
+        { "target", cmd_switch("lamps target") }, { "target_strength", cmd_number("lamps targetstrength") },
+        { "target_reach", cmd_number("lamps targetreach") }, { "target_height", cmd_number("lamps targetheight") },
+        { "target_colour", cmd_number("lamps targetcolour") }, { "target_glide", cmd_number("lamps targetmove") },
+        { "spell_fade", cmd_number("lamps spellfade") },
         { "traced", cmd_switch("traced") },
         { "traced_dlss", cmd("dlss traced", word(0, { "same", "dlaa", "quality", "balanced", "performance" }, "same")) },
         { "traced_bounces", cmd_number("traced bounces") }, { "traced_characters", cmd_number("traced characters") },
@@ -497,13 +501,28 @@ std::vector<Row> lamps(const C &c) {
             { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
             .indent(2).off(off || !c.on("personal")),
         choice("personal_when", "Personal Light Shows", { { 0, "Always" }, { 1, "At Night & in Dark Zones" }, { 2, "At Night Only" } },
-            "When it is lit. It fades in and out with dusk and dawn. Dark zones: dungeons and indoor zones with no sun or moon.")
-            .indent(2).off(off || !c.on("personal")),
+            "When it is lit. It fades in and out with dusk and dawn. Dark zones: dungeons, caves and indoor zones, wherever "
+            "the game draws no sky.").indent(2).off(off || !c.on("personal")),
+        toggle("target", "Target Light", "A small light at the feet of whatever you target, lighting the ground around it. "
+            "It goes when you have no target. Off at first.").indent(1).off(off),
+        slider("target_strength", "Target Light Intensity", 0, 300, PCT, 100, "How bright it is.")
+            .indent(2).off(off || !c.on("target")).step(10),
+        slider("target_reach", "Target Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
+            .indent(2).off(off || !c.on("target")).step(0.5),
+        slider("target_height", "Target Light Height", 0, 3, "%.2f units", 1, "How far above the target's feet it sits.")
+            .indent(2).off(off || !c.on("target")).step(0.25),
+        choice("target_colour", "Target Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
+            { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
+            .indent(2).off(off || !c.on("target")),
+        choice("target_glide", "Target Light Moves", { { 0, "Fade Across" }, { 1, "Glide Across" } }, "To a new target: fade "
+            "out and in again there, or glide over to it.").indent(2).off(off || !c.on("target")),
         heading("Spells & Halos"),
         slider("spell_light", "Spell & Ability Lighting", 0, 300, PCT, 100, "Spells, job abilities, weapon skills and "
             "monster moves light what is around them, with shadows, while they show. 0%: none.").indent(1).off(off).step(25),
         slider("spell_reach", "Spell Light Range", 3, 15, "%.1f units", 1, "How far a spell's light carries.")
             .indent(2).off(off || c.num("spell_light") == 0).step(1),
+        slider("spell_fade", "Spell Light Fade", 0, 2, "%.2f s", 1, "How long a spell's light takes to fade once its effect "
+            "is gone. 0: it stops with the effect.").indent(2).off(off || c.num("spell_light") == 0).step(0.1),   // (A's fork)
         slider("halos", "Light Halos", 0, 100, PCT, 100, "A soft glow in the air around each lamp and torch, stronger in "
             "ground mist.").indent(1).off(off),
     };
@@ -813,7 +832,8 @@ const std::vector<std::string> &order() {
         "lamps_indoor_light", "lamps_indoors", "lamps_marked", "lamps_own", "ao_strength", "ao_radius", "ao_bodies", "bodies_pixel", "dlss_effects",
         "traced_bounces", "traced_characters", "traced_lamps", "traced_preset", "traced_shine", "traced_rough", "traced_sky",
         "traced_dlss", "traced", "spell_light", "spell_reach", "personal_strength", "personal_reach", "personal_height",
-        "personal_colour", "personal_when", "personal", "paint_shade", "air_fog", "streaks", "halos", "mist", "gear_shine",
+        "personal_colour", "personal_when", "personal", "target_strength", "target_reach", "target_height", "target_colour", "target_glide",
+        "target", "spell_fade", "paint_shade", "air_fog", "streaks", "halos", "mist", "gear_shine",
         "traced_dome", "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "framegen_by",

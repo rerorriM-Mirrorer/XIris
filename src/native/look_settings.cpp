@@ -234,6 +234,8 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_spell_light", 0, 3, &LookOptions::spell_light}, {"native.rt_spell_reach", 3, 15, &LookOptions::spell_reach},
         {"native.rt_personal_strength", 0, 3, &LookOptions::personal_strength},   // (A's fork: a light of your own)
         {"native.rt_personal_reach", 2, 15, &LookOptions::personal_reach}, {"native.rt_personal_height", 0.5f, 4, &LookOptions::personal_height},
+        {"native.rt_target_strength", 0, 3, &LookOptions::target_strength}, {"native.rt_target_reach", 2, 15, &LookOptions::target_reach},
+        {"native.rt_target_height", 0, 3, &LookOptions::target_height}, {"native.rt_spell_fade", 0, 2, &LookOptions::spell_fade},
         {"native.rt_bounce_strength", 0, 3, &LookOptions::bounce_strength}, {"native.rt_bounce_sky", 0, 3, &LookOptions::bounce_sky},
         {"native.rt_bounce_back", 0, 1, &LookOptions::bounce_back}, {"native.rt_bounce_colour", 0, 1, &LookOptions::bounce_colour},
         {"native.rt_bounce_floor", 0, 1, &LookOptions::bounce_floor}, {"native.rt_bounce_speed", 0.05f, 1, &LookOptions::bounce_speed},
@@ -528,6 +530,25 @@ bool look_apply_command(LookOptions &o, const char *line) {
         float when = 0;
         ok = number(count, 0, 2, when);
         if (ok) next.personal_when = uint32_t(when + 0.5f);
+    // A's fork: a light at your target's feet (effect_lights.inl's target_light_slot)
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target")) {   // on, off or toggle
+        ok = flag(count, "off", "on", next.target);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetstrength")) {   // ... its strength, 0 to 3
+        ok = number(count, 0, 3, next.target_strength);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetreach")) {   // ... how far it carries, 2 to 15 units
+        ok = number(count, 2, 15, next.target_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetheight")) {   // ... units over the target's feet, 0 to 3
+        ok = number(count, 0, 3, next.target_height);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetcolour")) {   // ... its colour, 0 to PersonalColours - 1
+        float colour = 0;
+        ok = number(count, 0, float(PersonalColours - 1), colour);
+        if (ok) next.target_colour = uint32_t(colour + 0.5f);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetmove")) {   // ... to a new target: fade (or 0), glide (or 1)
+        if (is(count, "fade")) next.target_glide = 0, ok = true;
+        else if (is(count, "glide")) next.target_glide = 1, ok = true;
+        else { float glide = 0; ok = number(count, 0, 1, glide); if (ok) next.target_glide = glide >= 0.5f; }
+    } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 2 seconds
+        ok = number(count, 0, 2, next.spell_fade);
     } else if (n == 3 && is(verb, "traced") && is(word, "shine")) {   // ... surface shine on our scenery, 0 to 1
         ok = number(count, 0, 1, next.traced_shine);
     } else if (n == 3 && is(verb, "traced") && is(word, "rough")) {   // ... and its roughness, 0.05 to 1
@@ -832,6 +853,17 @@ std::string look_describe(const LookOptions &o) {
                      double(o.personal_reach), double(o.personal_height), o.personal_colour, when[o.personal_when < 3 ? o.personal_when : 0]);
             s += text;
         }
+        if (o.target) {   // (A's fork)
+            char text[160];
+            snprintf(text, sizeof text, ", a light at your target (%.2f, reach %.1f, %.1f units up, colour %u, %s)", double(o.target_strength),
+                     double(o.target_reach), double(o.target_height), o.target_colour, o.target_glide ? "gliding" : "fading");
+            s += text;
+        }
+        if (o.spell_fade > 0) {   // (A's fork)
+            char text[64];
+            snprintf(text, sizeof text, ", spells' light fading over %.2f s", double(o.spell_fade));
+            s += text;
+        }
         if (o.lamps_place || o.lamps_add) {   // which glowing things count as lamps
             if (o.lamps_plants) s += ", glowing plants and mushrooms as lamps";
             if (!o.lamps_crystals) s += ", crystals not as lamps";
@@ -1051,9 +1083,11 @@ std::string look_values(const LookOptions &o) {
              "preset=%u\npreset_keys=%s\nupscaler=%u\nframegen_by=%u\ntraced_regen=%u\nsun_stage=%u\nsun_hour=%.3f\nsun_run=%u\nsun_day_minutes=%.3f\n",
              o.material_maps, o.material_check, o.fps_limit, o.fps_background, o.cutscene_speed, o.framegen, o.vr_spacewarp,
              look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes);
-    char mine[256];   // A's fork: a light of your own
-    snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n",
-             o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when);
+    char mine[512];   // A's fork: a light of your own, a light at your target, spells' light fading
+    snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n"
+             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\n",
+             o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when,
+             o.target, o.target_strength, o.target_reach, o.target_height, o.target_colour, o.target_glide, o.spell_fade);
     std::string on, off;   // what the chosen diagnostics check holds (the panel's Diagnostics tab says so)
     look_check_holds(o, on, off);
     return std::string(s) + more + maps + mine + "check_on=" + on + "\ncheck_off=" + off + "\n";

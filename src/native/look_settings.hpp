@@ -332,6 +332,16 @@ struct LookOptions {
     // (2026-12-04): strength 1, reach 6, 3.15 units up, Candle, at night and in dark zones.
     uint32_t personal = 0, personal_colour = 1, personal_when = 1;
     float personal_strength = 1.f, personal_reach = 6.f, personal_height = 3.15f;
+    // A's fork: a light at your target's feet (effect_lights.inl's target_light_slot), with lamps as our own lights: where
+    // the game's own character light points (it follows the target you select, and comes back to you when there is none),
+    // while that is more than a unit from your character. `target` on or off (off at start); `target_strength` 0 to 3;
+    // `target_reach` 2 to 15 units; `target_height` units over the target's feet (0 to 3); `target_colour` an entry of
+    // kPersonalColours; `target_glide` how it moves to a new target: 0 fades out and in again there, 1 glides across.
+    uint32_t target = 0, target_colour = 4, target_glide = 0;
+    float target_strength = 0.75f, target_reach = 4.f, target_height = 0.4f;
+    // A's fork: spells' and abilities' light fades out over `spell_fade` seconds once its effect is gone (0 to 2; 0: it
+    // stops with the effect, as before). While the effect shows, its light flickers with it as before.
+    float spell_fade = 0.5f;
     // Light shafts, with the sun and moon shadows: the air glows where the
     // sun or moon reaches it and stays dark behind what blocks it, strongest looking toward the light;
     // `shaft_strength` 0 to 2.
@@ -410,6 +420,8 @@ inline bool LookOptions::operator==(const LookOptions &o) const {
         && traced_lamps == o.traced_lamps && traced_preset == o.traced_preset && spell_light == o.spell_light && spell_reach == o.spell_reach
         && personal == o.personal && personal_colour == o.personal_colour && personal_when == o.personal_when
         && personal_strength == o.personal_strength && personal_reach == o.personal_reach && personal_height == o.personal_height
+        && target == o.target && target_colour == o.target_colour && target_glide == o.target_glide && target_strength == o.target_strength
+        && target_reach == o.target_reach && target_height == o.target_height && spell_fade == o.spell_fade
         && traced_shine == o.traced_shine && traced_rough == o.traced_rough && traced_dlss == o.traced_dlss && traced_surfaces == o.traced_surfaces && traced_screen == o.traced_screen && traced_water == o.traced_water
         && material_maps == o.material_maps && material_check == o.material_check
         && traced_sky == o.traced_sky;

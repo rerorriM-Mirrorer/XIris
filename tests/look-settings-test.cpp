@@ -1186,7 +1186,10 @@ int main() {
                  "sun gearshine on", "sun tuning off", "sun tuning on", "sun paint off", "sun charambient off", "view sunonly",
                  "view truth", "view off", "bounce minimum 3.000", "world 75", "lamps far 1.000", "lamps far 3.000",
                  "lamps personal on", "lamps personal off", "lamps personalstrength 1.500", "lamps personalreach 6.000",   // (A's fork)
-                 "lamps personalheight 2.500", "lamps personalcolour 3.000", "lamps personalwhen 2.000"}) {
+                 "lamps personalheight 2.500", "lamps personalcolour 3.000", "lamps personalwhen 2.000",
+                 "lamps target on", "lamps target off", "lamps targetstrength 0.750", "lamps targetreach 4.000",
+                 "lamps targetheight 0.400", "lamps targetcolour 4.000", "lamps targetmove 1.000", "lamps targetmove fade",
+                 "lamps spellfade 0.500"}) {
             const bool taken = look_apply_command(w, line);
             if (!taken) std::printf("panel command: %s\n", line);
             CHECK(taken);

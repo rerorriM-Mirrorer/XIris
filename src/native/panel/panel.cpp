@@ -247,6 +247,53 @@ void import_from(const std::wstring &from) {
     if (any && !character.empty() && saved.empty()) { load_saved(character); applied = false, next_try = 0; }
 }
 
+// A's fork: the lights this fork adds, by command (//xiris under Windower, /xiris under Ashita), set as the panel sets
+// them: sent and saved for this character. Returns false when the words are none of these.
+//   light [on|off]                 the personal light; alone: on or off in turn
+//   light strength <percent>       0 to 300          light reach <units>      2 to 15
+//   light height <units>           0.5 to 4          light colour <name|0-5>  lantern candle white moon crystal rose
+//   light when always|dark|night   dark: at night and in dark zones
+//   target [on|off]                the light at your target's feet; target strength|reach|height|colour as light's
+//   target move fade|glide         how it goes to a new target
+//   spellfade <seconds>            spells' light fading after them, 0 to 2
+bool fork_light_command(const std::string &words) {
+    char what[16] = "", setting[16] = "", value[32] = "";
+    if (std::sscanf(words.c_str(), "%15s %15s %31s", what, setting, value) < 1) return false;
+    const std::string w = what, s = setting, v = value;
+    const auto number = [](const std::string &text, double lo, double hi, double scale, std::string &out) {
+        char *end = nullptr;
+        const double n = std::strtod(text.c_str(), &end);
+        if (text.empty() || *end) return false;
+        char b[32];
+        std::snprintf(b, sizeof b, "%.3f", (std::min)(hi, (std::max)(lo, n)) / scale);
+        out = b;
+        return true;
+    };
+    std::string out;
+    if (w == "spellfade") { if (number(s, 0, 2, 1, out)) set("spell_fade", out); return true; }
+    if (w != "light" && w != "target") return false;
+    const std::string key = w == "light" ? "personal" : "target";
+    if (s.empty()) { set(key, num(values, key) != 0 ? "0" : "1"); return true; }
+    if (s == "on" || s == "off") { set(key, s == "on" ? "1" : "0"); return true; }
+    if (s == "strength" && number(v, 0, 300, 100, out)) set(key + "_strength", out);
+    else if (s == "reach" && number(v, 2, 15, 1, out)) set(key + "_reach", out);
+    else if (s == "height" && number(v, key == "personal" ? 0.5 : 0, key == "personal" ? 4 : 3, 1, out)) set(key + "_height", out);
+    else if (s == "colour" || s == "color") {
+        static const char *const names[] = { "lantern", "candle", "white", "moon", "crystal", "rose" };
+        for (int i = 0; i < 6; ++i) if (v == names[i]) out = std::to_string(i);
+        if (out.empty()) number(v, 0, 5, 1, out);
+        if (!out.empty()) set(key + "_colour", std::to_string(int(std::atof(out.c_str()) + 0.5)));
+    } else if (key == "personal" && s == "when") {
+        if (v == "always") set("personal_when", "0");
+        else if (v == "dark") set("personal_when", "1");
+        else if (v == "night") set("personal_when", "2");
+    } else if (key == "target" && s == "move") {
+        if (v == "fade") set("target_glide", "0");
+        else if (v == "glide") set("target_glide", "1");
+    }
+    return true;
+}
+
 void run(const std::string &words) {
     if (words.empty() || words == "on" || words == "off") {
         open = words.empty() ? !open : words == "on";
@@ -262,6 +309,7 @@ void run(const std::string &words) {
         set_character(words.substr(10));
     } else if (!words.compare(0, 7, "import ")) {
         import_from(wide(words.substr(7), CP_ACP));   // (the add-ons' paths are in the game's code page)
+    } else if (fork_light_command(words)) {   // (A's fork: light, target, spellfade)
     } else if (const int tab = tab_of(words); tab >= 0) {
         open = true, select_tab = tab, values_at = 0;
     } else {

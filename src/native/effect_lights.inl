@@ -234,22 +234,69 @@ void effect_light_note(UINT primitives) {
 // Into the hand-off's lamps, after the lamps and torches: each as a spell's light (kind 3: a ball of light on the
 // characters within it, look_lamps.hlsli's spell_ball), its colour kept and its strength by what was drawn there (1 at
 // the most), times the dial; its light reaches `spell_reach` units.
+// The frame's spell lights into the slot, after the lamps. A's fork: with Spell Light Fade (LookOptions::spell_fade) each
+// light is kept a moment after its effect is gone and fades out, instead of stopping at once. While its effect shows, a
+// light is exactly the frame's own (its flicker kept); a light this frame within kSpellGlowMatch units of one kept from
+// before is that light, moved. One with no light near it this frame fades from its last strength, to 5 % by spell_fade
+// seconds, and is dropped below kSpellGlowLeast. Kept lights count against max_lamps like the rest.
+static constexpr float kSpellGlowMatch = 3.f;      // units: a light this near a kept one is the same light (moved)
+static constexpr float kSpellGlowLeast = 0.01f;    // a kept light dimmer than this (its brightest colour) is dropped
+static constexpr size_t kSpellGlowMost = 64;       // at most this many kept lights
+struct SpellGlow { float at[3], colour[3]; bool seen; };
+std::vector<SpellGlow> spell_glow_;
+double light_clock_=-1; float light_dt_=0.f;       // seconds since the last slot (at most 0.25), for the fades
+void light_clock_tick() {
+    const double now=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    light_dt_=light_clock_<0 ? 0.f : float((std::min)(0.25,now-light_clock_));
+    light_clock_=now;
+}
 void effect_lights_slot(look::Slot &slot) {
-    if(effect_lights_frame_!=r_.frame || effect_lights_.empty() || !(slot.lamp_gain>0 || slot.lamp_direct>0) || !effect_lights_wanted()) return;
+    light_clock_tick();
+    const bool lamps=slot.lamp_gain>0 || slot.lamp_direct>0;
+    if (!lamps || !effect_lights_wanted()) { spell_glow_.clear(); effect_light_draws_=0; return; }
+    const bool fresh=effect_lights_frame_==r_.frame && !effect_lights_.empty();
+    const float fade=look_used_.spell_fade;
+    if (!(fade>0)) spell_glow_.clear();
+    for (auto &g:spell_glow_) g.seen=false;
     uint32_t added=0;
-    for(const auto &l:effect_lights_) {
-        if(slot.lamp_count>=look::max_lamps) break;
+    if (fresh) for (const auto &l:effect_lights_) {
         const float most=(std::max)(l.colour[0],(std::max)(l.colour[1],l.colour[2]));
-        if(!(most>0)) continue;
+        if (!(most>0)) continue;
         // (3: at its full strength the light is whole within about 1.7 units and fades to its reach; 1.5 units up: +y is down)
         const float power=3.f*look_used_.spell_light*(std::min)(1.f,l.weight*0.5f)/most;
+        const SpellGlow now{{l.at[0],l.at[1]-1.5f,l.at[2]},{l.colour[0]*power,l.colour[1]*power,l.colour[2]*power},true};
+        if (fade>0) {   // the kept light it continues, else a new one
+            SpellGlow *same=nullptr; float nearest=kSpellGlowMatch*kSpellGlowMatch;
+            for (auto &g:spell_glow_) {
+                if (g.seen) continue;
+                const float dx=g.at[0]-now.at[0],dy=g.at[1]-now.at[1],dz=g.at[2]-now.at[2],d=dx*dx+dy*dy+dz*dz;
+                if (d<nearest) nearest=d,same=&g;
+            }
+            if (same) *same=now;
+            else if (spell_glow_.size()<kSpellGlowMost) spell_glow_.push_back(now);
+            continue;
+        }
+        if (slot.lamp_count>=look::max_lamps) break;
         const uint32_t i=slot.lamp_count++;
-        slot.lamp[i]={{l.at[0],l.at[1]-1.5f,l.at[2]},look_used_.spell_reach,{l.colour[0]*power,l.colour[1]*power,l.colour[2]*power},0.3f};
+        slot.lamp[i]={{now.at[0],now.at[1],now.at[2]},look_used_.spell_reach,{now.colour[0],now.colour[1],now.colour[2]},0.3f};
         slot.lamp_kinds[i/16]|=3u<<(2*(i%16));
         ++added;
     }
+    if (fade>0) {
+        const float keep=std::exp(-3.f*light_dt_/fade);   // (to 5 % in `fade` seconds)
+        for (auto &g:spell_glow_) if (!g.seen) for (float &c:g.colour) c*=keep;
+        spell_glow_.erase(std::remove_if(spell_glow_.begin(),spell_glow_.end(),[](const SpellGlow &g) {
+            return (std::max)(g.colour[0],(std::max)(g.colour[1],g.colour[2]))<kSpellGlowLeast; }),spell_glow_.end());
+        for (const auto &g:spell_glow_) {
+            if (slot.lamp_count>=look::max_lamps) break;
+            const uint32_t i=slot.lamp_count++;
+            slot.lamp[i]={{g.at[0],g.at[1],g.at[2]},look_used_.spell_reach,{g.colour[0],g.colour[1],g.colour[2]},0.3f};
+            slot.lamp_kinds[i/16]|=3u<<(2*(i%16));
+            ++added;
+        }
+    }
     effect_light_most_=(std::max)(effect_light_most_,added);
-    if(added && effect_light_said_<24) {   // the first few, for a look at what it found
+    if (fresh && added && effect_light_said_<24) {   // the first few, for a look at what it found
         const auto &l=effect_lights_.front();
         ++effect_light_said_;
         log("native: effect light: frame %llu: %u lights from %u draws; the first: action kind %u at (%.2f %.2f %.2f), colour (%.2f %.2f %.2f), weight %.2f",
@@ -258,38 +305,106 @@ void effect_lights_slot(look::Slot &slot) {
     effect_light_draws_=0;
 }
 
-// A's fork: a light of your own (LookOptions::personal). A small lamp that follows the player character, handed over with
-// the frame's lamps and torches after the spells' lights, so it shadows and lights the light meters as they do. It hangs
-// `personal_height` units over the character's feet (light_centre_ while it is the character's: never on the eye, which
-// would put a light on the camera), in its colour times its strength. It is handed over as a spell's light (kind 3), so a
-// character within its ball takes it whichever way they face: the light often sits inside or just above its own wearer.
-// Its strength eases in and out (kPersonalEase of the way a frame), at zoning, switching and dusk alike. At night: by the
-// share darker nights use (look_night_share: none 07:00 to 17:00, all 20:00 to 04:00), whatever Night Darkness is set to.
+// A's fork: where your own character stands (its body's origin: its feet), from the characters XIris draws, by the server
+// id the renderer names your character with (player_id_); false when it is not among them (in a cutscene, say). The light
+// the game points at its characters (light_centre_) follows your target instead, so it cannot say where you are.
+bool self_at(DirectX::XMFLOAT3 &at) const {
+    if (!player_id_ || !scenery_) return false;
+    bool found=false;
+    for (const auto &[key,o]:scenery_->registry.actor_objects) {
+        if (!o || o->entity_id!=player_id_ || o->hidden || o->status!=SceneStatus::Current) continue;
+        if (!found || o->origin.y>at.y) at=o->origin;   // (a mount and its rider: the lower, on the ground; +y is down)
+        found=true;
+    }
+    return found;
+}
+// A's fork: the game draws no sky here, or has not for kDarkAfter seconds: a dungeon, a cave or an indoor zone, even one
+// whose light still follows the sun's arc (Palborough Mines). Counted in frames of the slot, about 60 a second.
+static constexpr uint64_t kDarkAfter = 120;   // frames without the sky dome before a place counts as dark
+bool sky_unseen() const { return sky_rings_frame_==UINT64_MAX || r_.frame>sky_rings_frame_+kDarkAfter; }
+static void put_light(look::Slot &slot, const DirectX::XMFLOAT3 &at, float reach, const float *colour, float power, float size) {
+    if (slot.lamp_count>=look::max_lamps) return;
+    const uint32_t i=slot.lamp_count++;
+    slot.lamp[i]={{at.x,at.y,at.z},reach,{colour[0]*power,colour[1]*power,colour[2]*power},size};
+    slot.lamp_kinds[i/16]|=3u<<(2*(i%16));   // (as a spell's light: a character inside its ball takes it whichever way it faces)
+}
+// A's fork: a light of your own (LookOptions::personal). A small lamp over your character's feet (self_at; where XIris
+// does not draw your character, the game's character-light point while it is yours, never the eye), handed over with
+// the frame's lamps after the spells' lights, so it shadows and lights the light meters as they do. Its strength eases
+// in and out (kPersonalEase of the way a frame) at zoning, switching and dusk alike. At night: by the share darker nights
+// use (look_night_share: none 07:00 to 17:00, all 20:00 to 04:00), whatever Night Darkness is set to. Dark zones: no sun
+// or moon, or no sky drawn (sky_unseen).
 static constexpr float kPersonalEase = 0.06f;   // share of the way to its new strength each frame (about half a second at 60 FPS)
 static constexpr float kPersonalSize = 0.3f;    // its width in units, as a spell's light (soft shadow edges)
 float personal_gain_=0.f;                       // its strength now, 0 to 1, eased
 bool personal_said_=false;
 void personal_light_slot(look::Slot &slot) {
     const bool lamps=slot.lamp_gain>0 || slot.lamp_direct>0;
+    DirectX::XMFLOAT3 feet{};
+    const bool self=self_at(feet);
+    if (!self && light_centre_player_) feet=light_centre_;
+    const bool placed=self || light_centre_player_;
     float want=0.f;
-    if (look_used_.personal && lamps && light_centre_player_) {
+    if (look_used_.personal && lamps && placed) {
         const float night=night_clock_>=0 ? look_night_share(float(night_clock_%5184000)/3600.f) : 0.f;
-        want=look_used_.personal_when==0 ? 1.f : look_used_.personal_when==1 && !sun_celestial_ ? 1.f : night;
+        const bool dark=!sun_celestial_ || sky_unseen();
+        want=look_used_.personal_when==0 ? 1.f : look_used_.personal_when==1 && dark ? 1.f : night;
     }
     personal_gain_+=(want-personal_gain_)*kPersonalEase;
     if (want==0.f && personal_gain_<0.002f) personal_gain_=0.f;
-    if (personal_gain_<=0.f || !lamps || !light_centre_player_ || slot.lamp_count>=look::max_lamps) return;
+    if (personal_gain_<=0.f || !lamps || !placed) return;
     const float *colour=kPersonalColours[look_used_.personal_colour<PersonalColours ? look_used_.personal_colour : 0];
-    const float power=3.f*look_used_.personal_strength*personal_gain_;   // (as a spell's light at full strength: 3)
-    const uint32_t i=slot.lamp_count++;
-    // (+y is down: the light hangs above the feet)
-    slot.lamp[i]={{light_centre_.x,light_centre_.y-look_used_.personal_height,light_centre_.z},look_used_.personal_reach,
-                  {colour[0]*power,colour[1]*power,colour[2]*power},kPersonalSize};
-    slot.lamp_kinds[i/16]|=3u<<(2*(i%16));
+    const DirectX::XMFLOAT3 at{feet.x,feet.y-look_used_.personal_height,feet.z};   // (+y is down: it hangs above the feet)
+    put_light(slot,at,look_used_.personal_reach,colour,3.f*look_used_.personal_strength*personal_gain_,kPersonalSize);   // (3: a spell's)
     if (!personal_said_) {
         personal_said_=true;
-        log("native: personal light: lit from frame %llu at (%.2f %.2f %.2f), strength %.2f, reach %.1f, colour %u, when %u",
-            static_cast<unsigned long long>(r_.frame),light_centre_.x,light_centre_.y-look_used_.personal_height,light_centre_.z,
+        log("native: personal light: lit from frame %llu at (%.2f %.2f %.2f) over %s, strength %.2f, reach %.1f, colour %u, when %u",
+            static_cast<unsigned long long>(r_.frame),at.x,at.y,at.z,self ? "your character" : "the game's character light point",
             look_used_.personal_strength,look_used_.personal_reach,look_used_.personal_colour,look_used_.personal_when);
+    }
+}
+
+// A's fork: a light at your target's feet (LookOptions::target). The game's character-light point (light_centre_) follows
+// the target you select and comes back to you when there is none, so while it is more than kTargetApart units from your
+// own feet it is your target. To a new target (kTargetJump units or more away) the light either fades out, moves and fades
+// in again (kTargetEase a frame), or glides over (kTargetGlide of the way a frame); a target walking about it simply
+// follows.
+static constexpr float kTargetApart = 1.5f;    // units between the point and your feet for it to count as a target
+static constexpr float kTargetJump = 3.f;      // units: a move this far in one go is a new target
+static constexpr float kTargetEase = 0.15f;    // share of the way to its new strength a frame (about a fifth of a second)
+static constexpr float kTargetGlide = 0.12f;   // share of the way to the new target a frame when gliding
+static constexpr float kTargetSize = 0.3f;     // its width in units
+float target_gain_=0.f;
+DirectX::XMFLOAT3 target_at_{};
+bool target_said_=false;
+void target_light_slot(look::Slot &slot) {
+    const bool lamps=slot.lamp_gain>0 || slot.lamp_direct>0;
+    DirectX::XMFLOAT3 feet{};
+    const bool self=self_at(feet);
+    const auto d2=[](const DirectX::XMFLOAT3 &a,const DirectX::XMFLOAT3 &b) {
+        const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z; return x*x+y*y+z*z; };
+    const bool targeted=self && light_centre_player_ && d2(light_centre_,feet)>kTargetApart*kTargetApart;
+    float want=look_used_.target && lamps && targeted ? 1.f : 0.f;
+    if (targeted) {
+        const bool jump=d2(light_centre_,target_at_)>kTargetJump*kTargetJump;
+        if (target_gain_<=0.f) target_at_=light_centre_;   // (unlit: start where the target is)
+        else if (look_used_.target_glide) {
+            target_at_.x+=(light_centre_.x-target_at_.x)*kTargetGlide;
+            target_at_.y+=(light_centre_.y-target_at_.y)*kTargetGlide;
+            target_at_.z+=(light_centre_.z-target_at_.z)*kTargetGlide;
+        } else if (jump) want=0.f;   // (fade out where it is; once out it starts again at the new target)
+        else target_at_=light_centre_;
+    }
+    target_gain_+=(want-target_gain_)*kTargetEase;
+    if (want==0.f && target_gain_<0.01f) target_gain_=0.f;
+    if (target_gain_<=0.f || !lamps) return;
+    const float *colour=kPersonalColours[look_used_.target_colour<PersonalColours ? look_used_.target_colour : 0];
+    const DirectX::XMFLOAT3 at{target_at_.x,target_at_.y-look_used_.target_height,target_at_.z};
+    put_light(slot,at,look_used_.target_reach,colour,3.f*look_used_.target_strength*target_gain_,kTargetSize);
+    if (!target_said_) {
+        target_said_=true;
+        log("native: target light: lit from frame %llu at (%.2f %.2f %.2f), your feet at (%.2f %.2f %.2f), strength %.2f, reach %.1f, colour %u, %s",
+            static_cast<unsigned long long>(r_.frame),at.x,at.y,at.z,feet.x,feet.y,feet.z,look_used_.target_strength,
+            look_used_.target_reach,look_used_.target_colour,look_used_.target_glide ? "gliding" : "fading");
     }
 }

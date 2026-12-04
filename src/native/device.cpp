@@ -54,6 +54,7 @@
 #endif
 #include "xi.hpp"
 #include <cmath>
+#include <chrono>   // (A's fork: the lights' fades, effect_lights.inl)
 #include <cstring>
 #include <array>
 #include <cfloat>

@@ -1130,6 +1130,7 @@ void look_lamps_slot(look::Slot &slot) {
     }
     effect_lights_slot(slot);   // (light from spells and abilities, after the lamps: effect_lights.inl)
     personal_light_slot(slot);   // (A's fork: a light of your own, after the spells': effect_lights.inl)
+    target_light_slot(slot);     // (A's fork: a light at your target's feet: effect_lights.inl)
     bounce_lamps_sent_=slot.lamp_count;
     if ((slot.lamp_gain>0)!=bounce_lamps_said_) {   // one line at each change (cost runs split their phases by it)
         bounce_lamps_said_=slot.lamp_gain>0;
