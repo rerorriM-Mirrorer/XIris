@@ -1,0 +1,49 @@
+# Builds A's fork on Windows the way docs/BUILDING.md describes, and uploads the install package
+# (the same layout as the official XIris-<version>.zip: d3d8.dll, the xiris folder, the settings add-ons).
+# Download it from the run's page on the Actions tab, under "Artifacts".
+name: build
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch NVIDIA's DLSS SDK
+        shell: pwsh
+        run: scripts/Get-Dlss.ps1
+
+      - name: Fetch AMD's FidelityFX SDK (FSR)
+        shell: pwsh
+        run: scripts/Get-Fsr.ps1
+
+      - name: Build d3d8.dll and xiris-helper.exe
+        shell: pwsh
+        run: scripts/Build.ps1 -Config RelWithDebInfo
+
+      # The package name says which branch and commit it came from, e.g. XIris-1.0.10-dev-personal-light-1a2b3c4
+      - name: Name the package
+        id: name
+        shell: pwsh
+        run: |
+          $branch = '${{ github.ref_name }}' -replace '[^A-Za-z0-9._-]', '-'
+          $sha = '${{ github.sha }}'.Substring(0, 7)
+          "version=1.0.10-$branch-$sha" >> $env:GITHUB_OUTPUT
+
+      - name: Package
+        shell: pwsh
+        run: scripts/Package.ps1 -Version '${{ steps.name.outputs.version }}' -Config RelWithDebInfo
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: XIris-${{ steps.name.outputs.version }}
+          path: build/package/XIris-${{ steps.name.outputs.version }}/
+          if-no-files-found: error
+          retention-days: 30
