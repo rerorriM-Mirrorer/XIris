@@ -2,17 +2,23 @@
 
 ## Current Development Status — 2026-12-04 (America/Chicago)
 
-- Repo/branch: rerorriM-Mirrorer/XIris, `dev/ci-build`, branched from `main` = upstream XIris 1.0.10 (0482e22). Verified.
-- installed_base: XIris 1.0.8 official release (built Dec 2 2026), in `D:\FFXI Setup\FFXI\SquareEnix\PlayOnlineViewer`. Verified from A's xiris.log. A to update to 1.0.10 (official or this fork's unchanged CI build).
-- Changes: fork bootstrap only. AGENTS.md/WORKFLOW.md/TESTING.md added (docs), GitHub Actions Windows build that produces an install package like the official release zip.
-- Checks: CI build result per push (Actions tab). No local Windows build in Claude sessions.
-- Live: none yet.
-- Pending: (1) CI build green; (2) A confirms the unchanged fork build runs like official 1.0.10; (3) personal light feature on its own branch.
-- Next: personal light (a light following the player character), then spell light linger/fade, then light from avatars and glowing bodies.
+- Repo/branch: rerorriM-Mirrorer/XIris, `dev/personal-light`. STACK: main@0482e22 (upstream 1.0.10) → dev/ci-build@80db25c → dev/personal-light@8c1675c (feature; head = this docs commit).
+- installed_base: XIris 1.0.8 official (Verified from A's xiris.log). This package replaces it with 1.0.10 + the personal light.
+- Changes: Personal Light (Local Lights tab, "Your Own Light"): a ray-traced lamp over the character, handed over as a spell's light (kind 3). Commands `lamps personal on|off`, `lamps personalstrength|personalreach|personalheight|personalcolour|personalwhen <n>`.
+- Tunables (defaults): personal off; personal_strength 1.0 (0-3); personal_reach 6 units (2-15); personal_height 2.5 units over the feet (0.5-4); personal_colour 0 Lantern (1 Candle, 2 Soft White, 3 Moonlight, 4 Crystal, 5 Rose; kPersonalColours in look_settings.hpp); personal_when 0 Always (1 night & dark zones, 2 night only); kPersonalEase 0.06 a frame; kPersonalSize 0.3 units.
+- Checks: CI build of dev/ci-build passed (Verified: run 47319658939, package layout matches the official zip). CI for this branch: Pending. panel_rows.cpp syntax-checked with g++ -fsyntax-only on Linux (Verified). Offline tests (scripts/Test.ps1) not run.
+- Live: none.
+- Pending: A installs the package and runs the checklist; the light needs Ray-Traced Local Lights on (and Enhanced Sun & Moon Lighting, which it needs).
+- Next: tune the defaults from A's report; then spell light linger/fade.
 
 ---
 
 ## History
+
+### 2026-12-04 — personal light, Test 1
+- dev/ci-build: CI green on first run (Verified). Artifact XIris-1.0.10-dev-ci-build-80db25c holds d3d8.dll, xiris\ (helper + NVIDIA/AMD DLLs), addons\xiris, windower\xiris, licenses, README, CHANGELOG.
+- dev/personal-light: personal light added (8c1675c). Uses light_centre_ (the character's position, Verified found on A's client: "our light: ... follow the character" in A's logs). Never placed on the camera: no light when the character's position is not known.
+- Inferred risk: with the light low (chest height) the character's own body may shadow the ground at its feet; kind 3 keeps the wearer lit. Height 2.5 chosen for that.
 
 ### 2026-12-04 — fork set up
 - A forked KraturLabs/XIris. Goal: a personal light that follows the character; later, spell lights that linger and fade, and light from avatars/spirits.
