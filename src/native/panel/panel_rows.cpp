@@ -491,7 +491,7 @@ std::vector<Row> lamps(const C &c) {
         slider("personal_reach", "Personal Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
             .indent(2).off(off || !c.on("personal")).step(0.5),
         slider("personal_height", "Personal Light Height", 0.5, 4, "%.2f units", 1, "How far above your feet it hangs. About "
-            "2.5: just over your head, like a lantern held high; lower: at the chest or the hand.")
+            "3: just over your head, like a lantern held high; lower: at the chest or the hand.")
             .indent(2).off(off || !c.on("personal")).step(0.25),
         choice("personal_colour", "Personal Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
             { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")

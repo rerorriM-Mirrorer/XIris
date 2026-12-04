@@ -326,11 +326,12 @@ struct LookOptions {
     // that follows the player character and lights what is around it, with shadows, as a lantern carried along.
     // `personal` on or off (off at start, so the look is unchanged until it is switched on); `personal_strength` 0 to 3
     // (1: about a spell's light up close); `personal_reach` how far it carries, in units (2 to 15); `personal_height` how
-    // far above the character's feet it hangs, in units (0.5 to 4; 2.5 is about over the head); `personal_colour` an
+    // far above the character's feet it hangs, in units (0.5 to 4; about 3 is over the head); `personal_colour` an
     // entry of kPersonalColours (0 lantern, 1 candle, 2 soft white, 3 moonlight, 4 crystal, 5 rose); `personal_when` 0
-    // always, 1 at night and in zones with no sun or moon, 2 at night only. The start values are tunables for A to try.
-    uint32_t personal = 0, personal_colour = 0, personal_when = 0;
-    float personal_strength = 1.f, personal_reach = 6.f, personal_height = 2.5f;
+    // always, 1 at night and in zones with no sun or moon, 2 at night only. The start values are A's own from live testing
+    // (2026-12-04): strength 1, reach 6, 3.15 units up, Candle, at night and in dark zones.
+    uint32_t personal = 0, personal_colour = 1, personal_when = 1;
+    float personal_strength = 1.f, personal_reach = 6.f, personal_height = 3.15f;
     // Light shafts, with the sun and moon shadows: the air glows where the
     // sun or moon reaches it and stays dark behind what blocks it, strongest looking toward the light;
     // `shaft_strength` 0 to 2.
