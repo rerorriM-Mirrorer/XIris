@@ -311,7 +311,11 @@ void effect_lights_slot(look::Slot &slot) {
 // Its origin is the entity's logical position (scene_registry.cpp's observe_body); a mount has its own id (the mount bit
 // set), so only the rider matches. (Test 2 asked for SceneStatus::Current and a shown character, and never found yours,
 // cause Unknown; now only the id and a known position. self_missed says once why, if it still fails.)
+// Test 3 (Live): player_id_ also takes the player character you target (its handles name the target), so the lights
+// followed a targeted player. First, then: who the Windower add-on says you are (look_who), by its own index.
 bool self_at(DirectX::XMFLOAT3 &at) const {
+    uint32_t self=0,self_index=0,target=0,target_index=0;
+    if (look_who(self,self_index,target,target_index)) return entity_feet(self_index,self,at);
     if (!player_id_ || !scenery_) return false;
     for (const auto &[key,o]:scenery_->registry.actor_objects)
         if (o && o->entity_id==player_id_ && o->transform_frame && std::isfinite(o->origin.x)) { at=o->origin; return true; }
@@ -405,17 +409,23 @@ void target_light_slot(look::Slot &slot) {
     const bool self=self_at(feet);
     const auto d2=[](const DirectX::XMFLOAT3 &a,const DirectX::XMFLOAT3 &b) {
         const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z; return x*x+y*y+z*z; };
-    const bool targeted=self && light_centre_player_ && d2(light_centre_,feet)>kTargetApart*kTargetApart;
+    // The target: as the Windower add-on says (any target, you included, however near), else the game's character-light
+    // point while it is away from you (Ashita, or an add-on from before).
+    DirectX::XMFLOAT3 there=light_centre_;
+    uint32_t who_self=0,who_index=0,who_target=0,who_target_index=0;
+    const bool told=look_who(who_self,who_index,who_target,who_target_index);
+    const bool targeted=told ? who_target && entity_feet(who_target_index,who_target,there)
+                             : self && light_centre_player_ && d2(light_centre_,feet)>kTargetApart*kTargetApart;
     float want=look_used_.target && lamps && targeted ? 1.f : 0.f;
     if (targeted) {
-        const bool jump=d2(light_centre_,target_at_)>kTargetJump*kTargetJump;
-        if (target_gain_<=0.f) target_at_=light_centre_;   // (unlit: start where the target is)
+        const bool jump=d2(there,target_at_)>kTargetJump*kTargetJump;
+        if (target_gain_<=0.f) target_at_=there;   // (unlit: start where the target is)
         else if (look_used_.target_glide) {
-            target_at_.x+=(light_centre_.x-target_at_.x)*kTargetGlide;
-            target_at_.y+=(light_centre_.y-target_at_.y)*kTargetGlide;
-            target_at_.z+=(light_centre_.z-target_at_.z)*kTargetGlide;
+            target_at_.x+=(there.x-target_at_.x)*kTargetGlide;
+            target_at_.y+=(there.y-target_at_.y)*kTargetGlide;
+            target_at_.z+=(there.z-target_at_.z)*kTargetGlide;
         } else if (jump) want=0.f;   // (fade out where it is; once out it starts again at the new target)
-        else target_at_=light_centre_;
+        else target_at_=there;
     }
     target_gain_+=(want-target_gain_)*kTargetEase;
     if (want==0.f && target_gain_<0.01f) target_gain_=0.f;

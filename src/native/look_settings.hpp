@@ -338,7 +338,7 @@ struct LookOptions {
     // while that is more than a unit from your character. `target` on or off (off at start); `target_strength` 0 to 3;
     // `target_reach` 2 to 15 units; `target_height` units over the target's feet (0 to 3); `target_colour` an entry of
     // kPersonalColours; `target_glide` how it moves to a new target: 0 fades out and in again there, 1 glides across.
-    uint32_t target = 0, target_colour = 4, target_glide = 0;
+    uint32_t target = 0, target_colour = 4, target_glide = 1;   // (glide: A's pick, 2026-12-04)
     float target_strength = 0.75f, target_reach = 4.f, target_height = 0.4f;
     // A's fork: spells' and abilities' light fades out over `spell_fade` seconds once its effect is gone (0 to 5; 0: it
     // stops with the effect, as before). While the effect shows, its light flickers with it as before.
@@ -647,6 +647,9 @@ LookOptions look_start();
 constexpr unsigned LookPresets = 4, LookPresetOff = 5;
 // A's fork: the colours a light of your own can take (LookOptions::personal_colour), red, green and blue, the brightest 1:
 // lantern, candle, soft white, moonlight, crystal, rose. Tunables for A to try.
+// A's fork: your server id and entity index and your target's (0: none), as the Windower add-on last said ("who" lines
+// through the command file); false until it has said.
+bool look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index);
 constexpr unsigned PersonalColours = 6;
 constexpr float kPersonalColours[PersonalColours][3] = {
     {1.00f, 0.72f, 0.42f}, {1.00f, 0.55f, 0.25f}, {1.00f, 0.95f, 0.86f}, {0.62f, 0.75f, 1.00f}, {0.45f, 0.90f, 1.00f}, {1.00f, 0.55f, 0.75f},

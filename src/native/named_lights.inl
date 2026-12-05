@@ -134,6 +134,22 @@ static bool named_entity(uintptr_t entity,uint32_t position,uint32_t invisible,c
         return name[0]>32 && name[0]<127 && std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]);
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+static bool named_entity_pos(uintptr_t entity,uint32_t position,float (&at)[3]) {
+    __try { memcpy(at,reinterpret_cast<const void *>(entity+position),sizeof at); } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]);
+}
+// An entity's feet by its index and server id (the Windower add-on's "who"), false when it is not there (any more).
+bool entity_feet(uint32_t index,uint32_t id,DirectX::XMFLOAT3 &at) const {
+    if (!scenery_ || !id) return false;
+    const auto &reg=scenery_->registry;
+    const auto &p=reg.presence;
+    if (!p.entries || index>=p.limit || !reg.entity_layout.position) return false;
+    const uintptr_t e=reinterpret_cast<const uintptr_t *>(p.entries)[index];
+    float v[3];
+    if (!e || !named_entity_alive(e,p.entity_id,p.entity_flags,p.valid_bit,id) || !named_entity_pos(e,reg.entity_layout.position,v)) return false;
+    at={v[0],v[1],v[2]};
+    return true;
+}
 static uint32_t named_entity_id(uintptr_t entity,uint32_t id_at) {
     __try { return *reinterpret_cast<const uint32_t *>(entity+id_at); } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }

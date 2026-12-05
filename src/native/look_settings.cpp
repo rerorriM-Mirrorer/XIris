@@ -1101,6 +1101,15 @@ std::string look_values(const LookOptions &o) {
 }
 
 namespace xi12::native { namespace { int (*panel_handler)(const char *) = nullptr; } }
+// A's fork: who you are and what you target, as the Windower add-on says ("who <your id> <your index> <target id> <target
+// index>", 0 for none), for the personal and target lights (effect_lights.inl). Unknown until a first "who" arrives.
+namespace xi12::native { namespace { std::atomic<uint32_t> who_self{0}, who_self_index{0}, who_target{0}, who_target_index{0};
+    std::atomic<bool> who_known{false}; } }
+bool xi12::native::look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index) {
+    if (!who_known.load(std::memory_order_acquire)) return false;
+    self = who_self.load(), self_index = who_self_index.load(), target = who_target.load(), target_index = who_target_index.load();
+    return true;
+}
 void xi12::native::look_settings_panel(int (*handler)(const char *)) { panel_handler = handler; }
 
 extern "C" int __cdecl xi12_look_command(const char *line) {
@@ -1108,6 +1117,13 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     // "headset <setting> <number>", "headset save", ...: the headset's own settings (xi12_vr_command), for the Windower
     // add-on, which reaches the renderer only through the command file.
     if (line && !std::strncmp(line, "headset ", 8)) return xi12_vr_command(line + 8);
+    if (line && !std::strncmp(line, "who ", 4)) {   // (A's fork: look_who above)
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (std::sscanf(line + 4, "%u %u %u %u", &a, &b, &c, &d) != 4) return 0;
+        who_self = a, who_self_index = b, who_target = c, who_target_index = d;
+        who_known.store(true, std::memory_order_release);
+        return 1;
+    }
     // "panel", "panel <tab>", "panel character <name>"...: the settings panel's own (panel.cpp)
     if (line && !std::strncmp(line, "panel", 5) && (!line[5] || line[5] == ' '))
         return panel_handler ? panel_handler(line[5] ? line + 6 : "") : 0;

@@ -85,7 +85,22 @@ end)
 windower.register_event('addon command', function(...)
     send(('panel ' .. table.concat({ ... }, ' ')):lower():gsub('%s+$', ''))
 end)
-windower.register_event('prerender', function() follow_character(); poll() end)
+-- A's fork: who you are and what you target, for the personal and target lights ("who <your id> <your index> <target id>
+-- <target index>", 0 for none). Looked at ten times a second; sent when it changes, and only the newest waits its turn.
+local who, next_who_line = nil, 0
+local function follow_who()
+    local t = now()
+    if t < next_who_line then return end
+    next_who_line = t + 0.1
+    local me, target = windower.ffxi.get_mob_by_target('me'), windower.ffxi.get_mob_by_target('t')
+    if not me then return end
+    local line = ('who %d %d %d %d'):format(me.id, me.index, target and target.id or 0, target and target.index or 0)
+    if line == who then return end
+    who = line
+    for i = #queue, 1, -1 do if queue[i]:match('^who ') then table.remove(queue, i) end end
+    send(line)
+end
+windower.register_event('prerender', function() follow_character(); follow_who(); poll() end)
 windower.register_event('load', function()
     send('panel import ' .. windower.addon_path .. 'data')
     send('panel mouse-file')
