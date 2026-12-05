@@ -15,6 +15,12 @@
 
 ## History
 
+### 2026-12-04 evening — Test 2 report and fix (dev/lights-2 @ 072407e, CI 47453093284)
+- Live (A, Test 2 7c247dd, log built 11:59:36): commands work for reach/height/target/glide/spellfade (Verified in look lines); "light strength" seemed not to work (likely A typed "intensity", the panel's word: Inferred); target light never lit; personal light still followed the target.
+- Cause (Verified in code + log "over the game's character light point"): self_at required SceneStatus::Current, which only XI12_SCENE_DEBUG builds assign. Fixed: match by server id + known position.
+- Added: personal_flicker (0-1, off), spell_fade max 5 s, command aliases intensity/brightness/range, on-screen feedback 3 s, usage on unknown words.
+- A's new asks (backlog): named-object lights (Undulating Confluence red/magenta, Ethereal Junction + Eschan Portal golden-white); casting light (dimmer than landing), colours by spell type, light in front of caster; personal light offset left/right/front; character sun/moon shadows following Soft Shadows.
+
 ### 2026-12-04 — lights batch 2 (dev/lights-2 @ 7c247dd)
 - A (Live, Test 1): light moves to an enemy as soon as it is Tabbed; returns over self on enemy death even when self is not targeted. A liked it and asked for a separate target light; also a light at the feet idea, glide option, fade on target switch; Palborough Mines should count as dark; spell light's sudden drop-off unimmersive (flicker fine); //xiris commands only for the fork's own lights.
 - Finding (Verified in code): the position XIris follows (ZoneEnvironment, "stock actor-light path" getter on the user-control actor) is the game's character-light point, which A observed follows the target. Your own position comes from the actor objects by server id instead.
