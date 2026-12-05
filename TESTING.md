@@ -15,6 +15,11 @@
 
 ## History
 
+### 2026-12-04 22:00 — Test 3/4 report; who channel (dev/lights-2 @ cf7a147, CI 47475970496, built Dec 5 03:57 UTC)
+- Live (A, f4f6c35 "Test 3"): named lights work and look great (portals; avatars being tuned; Undulating Confluence a bit bright). Flicker: A dislikes it (stays off). spellfade 3 looks good. Glide preferred (now default). Bugs: personal light still went to a targeted player; target light vanished up close; target light never came to A or to other players when targeted.
+- Cause (Inferred from code + Live): player_id_ comes from the user/control handles, which name a targeted player character; the target light relied on the game's character-light point being away from you.
+- Fix: Windower add-on sends "who <id> <index> <target id> <target index>" on change (newest only, 10/s check); renderer look_who() → entity_feet(); fallback to old guesses without it (Ashita). A must copy the new windower\xiris\xiris.lua this time.
+
 ### 2026-12-04 18:40 — named lights (dev/lights-2 @ f4f6c35, CI 47454865135, built Dec 5 00:31 UTC)
 - named_lights.inl: xiris\named-lights.txt (written with A's list when missing; reloads on change): name [*], colour (palette or #RRGGBB), intensity %, range, height. Nearest kNamedMost 16 within kNamedNear 60 units; kNamedEase 0.08; roster walked every 15 frames; name at entity+0x7C (Inferred from resources.cpp labels), position entity_layout.position, skips invisible (bit 64).
 - First list: Undulating Confluence magenta 150/8/1.5; Ethereal Junction, Eschan Portal gold 120/8/1.5; avatars (Carbuncle emerald 0.8, Fenrir moon 1.5, Ifrit ember 2.5, Titan earth 3.0, Leviathan water 2.5, Garuda wind 2.2, Shiva ice 1.8, Ramuh thunder 2.2, Diabolos dusk 3.0, Cait Sith holy 1.0, Siren wind 1.8, Atomos dusk 2.5, Alexander holy 4.0, Odin dusk 3.0); spirits 70/5/1.2. Heights Inferred from appearance.
