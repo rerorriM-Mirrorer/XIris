@@ -250,12 +250,17 @@ void import_from(const std::wstring &from) {
 // A's fork: the lights this fork adds, by command (//xiris under Windower, /xiris under Ashita), set as the panel sets
 // them: sent and saved for this character. Returns false when the words are none of these.
 //   light [on|off]                 the personal light; alone: on or off in turn
-//   light strength <percent>       0 to 300          light reach <units>      2 to 15
+//   light intensity <percent>      0 to 300          light range <units>      2 to 15 (also strength, reach)
 //   light height <units>           0.5 to 4          light colour <name|0-5>  lantern candle white moon crystal rose
 //   light when always|dark|night   dark: at night and in dark zones
+//   light flicker <percent>        0 to 100: how much it wavers, as a candle flame does
 //   target [on|off]                the light at your target's feet; target strength|reach|height|colour as light's
 //   target move fade|glide         how it goes to a new target
-//   spellfade <seconds>            spells' light fading after them, 0 to 2
+//   spellfade <seconds>            spells' light fading after them, 0 to 5
+// Each says what it did on the screen for 3 seconds with the panel shut (the panel shows the values when open).
+std::string said;            // what the last such command did, on the screen a moment with the panel shut
+ULONGLONG said_until = 0;
+void say(const std::string &text) { said = text, said_until = GetTickCount64() + 3000; }
 bool fork_light_command(const std::string &words) {
     char what[16] = "", setting[16] = "", value[32] = "";
     if (std::sscanf(words.c_str(), "%15s %15s %31s", what, setting, value) < 1) return false;
@@ -270,13 +275,28 @@ bool fork_light_command(const std::string &words) {
         return true;
     };
     std::string out;
-    if (w == "spellfade") { if (number(s, 0, 2, 1, out)) set("spell_fade", out); return true; }
+    if (w == "spellfade") {
+        if (number(s, 0, 5, 1, out)) set("spell_fade", out), say("Spell light fade: " + s + " s");
+        else say("//xiris spellfade <seconds, 0 to 5>");
+        return true;
+    }
     if (w != "light" && w != "target") return false;
     const std::string key = w == "light" ? "personal" : "target";
-    if (s.empty()) { set(key, num(values, key) != 0 ? "0" : "1"); return true; }
-    if (s == "on" || s == "off") { set(key, s == "on" ? "1" : "0"); return true; }
-    if (s == "strength" && number(v, 0, 300, 100, out)) set(key + "_strength", out);
-    else if (s == "reach" && number(v, 2, 15, 1, out)) set(key + "_reach", out);
+    const std::string name = key == "personal" ? "Personal light" : "Target light";
+    if (s.empty()) { const bool on = num(values, key) == 0; set(key, on ? "1" : "0"); say(name + (on ? ": on" : ": off")); return true; }
+    if (s == "on" || s == "off") { set(key, s == "on" ? "1" : "0"); say(name + ": " + s); return true; }
+    const bool strength = s == "strength" || s == "intensity" || s == "brightness", reach = s == "reach" || s == "range";
+    const bool known = strength || reach || s == "height" || s == "colour" || s == "color" || s == "flicker" ||
+        (key == "personal" && s == "when") || (key == "target" && s == "move");
+    if (!known || v.empty()) {
+        say("//xiris " + w + " [on|off] | intensity <%> | range <units> | height <units> | colour <name> | " +
+            (key == "personal" ? "flicker <%> | when always|dark|night" : "move fade|glide"));
+        return true;
+    }
+    say(name + " " + s + ": " + v);
+    if (strength && number(v, 0, 300, 100, out)) set(key + "_strength", out);
+    else if (reach && number(v, 2, 15, 1, out)) set(key + "_reach", out);
+    else if (key == "personal" && s == "flicker" && number(v, 0, 100, 100, out)) set("personal_flicker", out);
     else if (s == "height" && number(v, key == "personal" ? 0.5 : 0, key == "personal" ? 4 : 3, 1, out)) set(key + "_height", out);
     else if (s == "colour" || s == "color") {
         static const char *const names[] = { "lantern", "candle", "white", "moon", "crystal", "rose" };
@@ -694,7 +714,8 @@ ImDrawData *frame(unsigned width, unsigned height) {
     auto fps = saved.find("show_fps");
     const bool fps_on = fps != saved.end() && fps->second == "1";
     if (!values_at || now - values_at >= (open ? 250u : fps_on ? 500u : 1000u)) read_values();
-    const std::string notice = open ? std::string() : value("state_zone_notice");
+    std::string notice = open ? std::string() : value("state_zone_notice");
+    if (notice.empty() && !open && now < said_until) notice = said;   // (A's fork: what a light command did)
     const bool shows = open || fps_on || !notice.empty();
     active = shows;
     if (!shows || !width || !height) {

@@ -235,7 +235,7 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_personal_strength", 0, 3, &LookOptions::personal_strength},   // (A's fork: a light of your own)
         {"native.rt_personal_reach", 2, 15, &LookOptions::personal_reach}, {"native.rt_personal_height", 0.5f, 4, &LookOptions::personal_height},
         {"native.rt_target_strength", 0, 3, &LookOptions::target_strength}, {"native.rt_target_reach", 2, 15, &LookOptions::target_reach},
-        {"native.rt_target_height", 0, 3, &LookOptions::target_height}, {"native.rt_spell_fade", 0, 2, &LookOptions::spell_fade},
+        {"native.rt_target_height", 0, 3, &LookOptions::target_height}, {"native.rt_spell_fade", 0, 5, &LookOptions::spell_fade}, {"native.rt_personal_flicker", 0, 1, &LookOptions::personal_flicker},
         {"native.rt_bounce_strength", 0, 3, &LookOptions::bounce_strength}, {"native.rt_bounce_sky", 0, 3, &LookOptions::bounce_sky},
         {"native.rt_bounce_back", 0, 1, &LookOptions::bounce_back}, {"native.rt_bounce_colour", 0, 1, &LookOptions::bounce_colour},
         {"native.rt_bounce_floor", 0, 1, &LookOptions::bounce_floor}, {"native.rt_bounce_speed", 0.05f, 1, &LookOptions::bounce_speed},
@@ -547,8 +547,10 @@ bool look_apply_command(LookOptions &o, const char *line) {
         if (is(count, "fade")) next.target_glide = 0, ok = true;
         else if (is(count, "glide")) next.target_glide = 1, ok = true;
         else { float glide = 0; ok = number(count, 0, 1, glide); if (ok) next.target_glide = glide >= 0.5f; }
-    } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 2 seconds
-        ok = number(count, 0, 2, next.spell_fade);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 5 seconds
+        ok = number(count, 0, 5, next.spell_fade);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalflicker")) {   // the personal light wavering, 0 to 1
+        ok = number(count, 0, 1, next.personal_flicker);
     } else if (n == 3 && is(verb, "traced") && is(word, "shine")) {   // ... surface shine on our scenery, 0 to 1
         ok = number(count, 0, 1, next.traced_shine);
     } else if (n == 3 && is(verb, "traced") && is(word, "rough")) {   // ... and its roughness, 0.05 to 1
@@ -1085,9 +1087,10 @@ std::string look_values(const LookOptions &o) {
              look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes);
     char mine[512];   // A's fork: a light of your own, a light at your target, spells' light fading
     snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n"
-             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\n",
+             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\n",
              o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when,
-             o.target, o.target_strength, o.target_reach, o.target_height, o.target_colour, o.target_glide, o.spell_fade);
+             o.target, o.target_strength, o.target_reach, o.target_height, o.target_colour, o.target_glide, o.spell_fade,
+             o.personal_flicker);
     std::string on, off;   // what the chosen diagnostics check holds (the panel's Diagnostics tab says so)
     look_check_holds(o, on, off);
     return std::string(s) + more + maps + mine + "check_on=" + on + "\ncheck_off=" + off + "\n";

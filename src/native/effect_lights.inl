@@ -308,15 +308,13 @@ void effect_lights_slot(look::Slot &slot) {
 // A's fork: where your own character stands (its body's origin: its feet), from the characters XIris draws, by the server
 // id the renderer names your character with (player_id_); false when it is not among them (in a cutscene, say). The light
 // the game points at its characters (light_centre_) follows your target instead, so it cannot say where you are.
+// Its origin is the entity's logical position (scene_registry.cpp's observe_body); a mount has its own id (the mount bit
+// set), so only the rider matches. (Test 2: SceneStatus is only worked out in debug builds, so it is not asked here.)
 bool self_at(DirectX::XMFLOAT3 &at) const {
     if (!player_id_ || !scenery_) return false;
-    bool found=false;
-    for (const auto &[key,o]:scenery_->registry.actor_objects) {
-        if (!o || o->entity_id!=player_id_ || o->hidden || o->status!=SceneStatus::Current) continue;
-        if (!found || o->origin.y>at.y) at=o->origin;   // (a mount and its rider: the lower, on the ground; +y is down)
-        found=true;
-    }
-    return found;
+    for (const auto &[key,o]:scenery_->registry.actor_objects)
+        if (o && o->entity_id==player_id_ && o->transform_frame && std::isfinite(o->origin.x)) { at=o->origin; return true; }
+    return false;
 }
 // A's fork: the game draws no sky here, or has not for kDarkAfter seconds: a dungeon, a cave or an indoor zone, even one
 // whose light still follows the sun's arc (Palborough Mines). Counted in frames of the slot, about 60 a second.
@@ -336,6 +334,7 @@ static void put_light(look::Slot &slot, const DirectX::XMFLOAT3 &at, float reach
 // or moon, or no sky drawn (sky_unseen).
 static constexpr float kPersonalEase = 0.06f;   // share of the way to its new strength each frame (about half a second at 60 FPS)
 static constexpr float kPersonalSize = 0.3f;    // its width in units, as a spell's light (soft shadow edges)
+static constexpr double kFlickerSpeeds[3] = {7.3, 13.1, 23.7};   // radians a second of the flicker's three waves
 float personal_gain_=0.f;                       // its strength now, 0 to 1, eased
 bool personal_said_=false;
 void personal_light_slot(look::Slot &slot) {
@@ -355,7 +354,15 @@ void personal_light_slot(look::Slot &slot) {
     if (personal_gain_<=0.f || !lamps || !placed) return;
     const float *colour=kPersonalColours[look_used_.personal_colour<PersonalColours ? look_used_.personal_colour : 0];
     const DirectX::XMFLOAT3 at{feet.x,feet.y-look_used_.personal_height,feet.z};   // (+y is down: it hangs above the feet)
-    put_light(slot,at,look_used_.personal_reach,colour,3.f*look_used_.personal_strength*personal_gain_,kPersonalSize);   // (3: a spell's)
+    // Flicker (personal_flicker 0 to 1): the strength wavers as a flame does, by three slow waves of unrelated speeds
+    // (kFlickerSpeeds, a second's turns), down by at most the flicker's share; never up, so the set strength is the most.
+    float flicker=1.f;
+    if (look_used_.personal_flicker>0) {
+        const double t=light_clock_;
+        const float wave=0.5f+0.5f*float(std::sin(t*kFlickerSpeeds[0])*0.5+std::sin(t*kFlickerSpeeds[1]+1.3)*0.3+std::sin(t*kFlickerSpeeds[2]+2.1)*0.2);
+        flicker=1.f-look_used_.personal_flicker*0.45f*wave;
+    }
+    put_light(slot,at,look_used_.personal_reach,colour,3.f*look_used_.personal_strength*personal_gain_*flicker,kPersonalSize);   // (3: a spell's)
     if (!personal_said_) {
         personal_said_=true;
         log("native: personal light: lit from frame %llu at (%.2f %.2f %.2f) over %s, strength %.2f, reach %.1f, colour %u, when %u",
