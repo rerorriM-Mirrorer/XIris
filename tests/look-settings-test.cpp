@@ -1189,7 +1189,7 @@ int main() {
                  "lamps personalheight 2.500", "lamps personalcolour 3.000", "lamps personalwhen 2.000",
                  "lamps target on", "lamps target off", "lamps targetstrength 0.750", "lamps targetreach 4.000",
                  "lamps targetheight 0.400", "lamps targetcolour 4.000", "lamps targetmove 1.000", "lamps targetmove fade",
-                 "lamps spellfade 0.500", "lamps spellfade 3.000", "lamps personalflicker 0.400"}) {
+                 "lamps spellfade 0.500", "lamps spellfade 3.000", "lamps personalflicker 0.400", "lamps named on", "lamps named off"}) {
             const bool taken = look_apply_command(w, line);
             if (!taken) std::printf("panel command: %s\n", line);
             CHECK(taken);

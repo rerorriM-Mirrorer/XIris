@@ -309,12 +309,26 @@ void effect_lights_slot(look::Slot &slot) {
 // id the renderer names your character with (player_id_); false when it is not among them (in a cutscene, say). The light
 // the game points at its characters (light_centre_) follows your target instead, so it cannot say where you are.
 // Its origin is the entity's logical position (scene_registry.cpp's observe_body); a mount has its own id (the mount bit
-// set), so only the rider matches. (Test 2: SceneStatus is only worked out in debug builds, so it is not asked here.)
+// set), so only the rider matches. (Test 2 asked for SceneStatus::Current and a shown character, and never found yours,
+// cause Unknown; now only the id and a known position. self_missed says once why, if it still fails.)
 bool self_at(DirectX::XMFLOAT3 &at) const {
     if (!player_id_ || !scenery_) return false;
     for (const auto &[key,o]:scenery_->registry.actor_objects)
         if (o && o->entity_id==player_id_ && o->transform_frame && std::isfinite(o->origin.x)) { at=o->origin; return true; }
     return false;
+}
+bool self_missed_said_=false;
+void self_missed() {   // once: why your character was not found (for A's log)
+    if (self_missed_said_) return;
+    self_missed_said_=true;
+    size_t characters=0, same=0; int status=-1, hidden=-1; uint64_t moved=0;
+    if (scenery_) for (const auto &[key,o]:scenery_->registry.actor_objects) {
+        if (!o) continue;
+        ++characters;
+        if ((o->entity_id&0x3fffffff)==player_id_) ++same, status=int(o->status), hidden=o->hidden, moved=o->transform_frame;
+    }
+    log("native: personal light: your character not found among XIris's characters (your id 0x%x, %zu characters, %zu with your id: status %d hidden %d position frame %llu)",
+        player_id_,characters,same,status,hidden,static_cast<unsigned long long>(moved));
 }
 // A's fork: the game draws no sky here, or has not for kDarkAfter seconds: a dungeon, a cave or an indoor zone, even one
 // whose light still follows the sun's arc (Palborough Mines). Counted in frames of the slot, about 60 a second.
@@ -341,6 +355,7 @@ void personal_light_slot(look::Slot &slot) {
     const bool lamps=slot.lamp_gain>0 || slot.lamp_direct>0;
     DirectX::XMFLOAT3 feet{};
     const bool self=self_at(feet);
+    if (!self && look_used_.personal) self_missed();
     if (!self && light_centre_player_) feet=light_centre_;
     const bool placed=self || light_centre_player_;
     float want=0.f;

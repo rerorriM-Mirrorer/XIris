@@ -261,6 +261,7 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.vsync", &LookOptions::vsync}, {"native.legacy_shadows", &LookOptions::game_shadows},
         {"native.full_detail", &LookOptions::detail}, {"native.vr_spacewarp", &LookOptions::vr_spacewarp},
         {"native.rt_personal", &LookOptions::personal},   // (A's fork: a light of your own)
+        {"native.rt_named", &LookOptions::named},         // (A's fork: lights on named things)
     };
     for (const auto &w : whole) {
         const std::string text = get(w.key);
@@ -549,6 +550,8 @@ bool look_apply_command(LookOptions &o, const char *line) {
         else { float glide = 0; ok = number(count, 0, 1, glide); if (ok) next.target_glide = glide >= 0.5f; }
     } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 5 seconds
         ok = number(count, 0, 5, next.spell_fade);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "named")) {   // lights on named things (named_lights.inl): on, off
+        ok = flag(count, "off", "on", next.named);
     } else if (n == 3 && is(verb, "lamps") && is(word, "personalflicker")) {   // the personal light wavering, 0 to 1
         ok = number(count, 0, 1, next.personal_flicker);
     } else if (n == 3 && is(verb, "traced") && is(word, "shine")) {   // ... surface shine on our scenery, 0 to 1
@@ -1087,10 +1090,10 @@ std::string look_values(const LookOptions &o) {
              look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes);
     char mine[512];   // A's fork: a light of your own, a light at your target, spells' light fading
     snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n"
-             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\n",
+             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\nnamed=%u\n",
              o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when,
              o.target, o.target_strength, o.target_reach, o.target_height, o.target_colour, o.target_glide, o.spell_fade,
-             o.personal_flicker);
+             o.personal_flicker, o.named);
     std::string on, off;   // what the chosen diagnostics check holds (the panel's Diagnostics tab says so)
     look_check_holds(o, on, off);
     return std::string(s) + more + maps + mine + "check_on=" + on + "\ncheck_off=" + off + "\n";

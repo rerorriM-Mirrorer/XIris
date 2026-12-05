@@ -342,6 +342,9 @@ struct LookOptions {
     float target_strength = 0.75f, target_reach = 4.f, target_height = 0.4f;
     // A's fork: spells' and abilities' light fades out over `spell_fade` seconds once its effect is gone (0 to 5; 0: it
     // stops with the effect, as before). While the effect shows, its light flickers with it as before.
+    // A's fork: lights on named things (named_lights.inl): portals, avatars, monsters named in xiris\named-lights.txt.
+    // On at start (the list decides what is lit).
+    uint32_t named = 1;
     float spell_fade = 0.5f;
     // Light shafts, with the sun and moon shadows: the air glows where the
     // sun or moon reaches it and stays dark behind what blocks it, strongest looking toward the light;
@@ -423,7 +426,7 @@ inline bool LookOptions::operator==(const LookOptions &o) const {
         && personal_strength == o.personal_strength && personal_reach == o.personal_reach && personal_height == o.personal_height
         && target == o.target && target_colour == o.target_colour && target_glide == o.target_glide && target_strength == o.target_strength
         && target_reach == o.target_reach && target_height == o.target_height && spell_fade == o.spell_fade
-        && personal_flicker == o.personal_flicker
+        && personal_flicker == o.personal_flicker && named == o.named
         && traced_shine == o.traced_shine && traced_rough == o.traced_rough && traced_dlss == o.traced_dlss && traced_surfaces == o.traced_surfaces && traced_screen == o.traced_screen && traced_water == o.traced_water
         && material_maps == o.material_maps && material_check == o.material_check
         && traced_sky == o.traced_sky;

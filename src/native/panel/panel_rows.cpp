@@ -107,6 +107,7 @@ const std::unordered_map<std::string, Form> &commands() {
         { "target_reach", cmd_number("lamps targetreach") }, { "target_height", cmd_number("lamps targetheight") },
         { "target_colour", cmd_number("lamps targetcolour") }, { "target_glide", cmd_number("lamps targetmove") },
         { "spell_fade", cmd_number("lamps spellfade") }, { "personal_flicker", cmd_number("lamps personalflicker") },
+        { "named", cmd_switch("lamps named") },
         { "traced", cmd_switch("traced") },
         { "traced_dlss", cmd("dlss traced", word(0, { "same", "dlaa", "quality", "balanced", "performance" }, "same")) },
         { "traced_bounces", cmd_number("traced bounces") }, { "traced_characters", cmd_number("traced characters") },
@@ -505,6 +506,9 @@ std::vector<Row> lamps(const C &c) {
             "the game draws no sky.").indent(2).off(off || !c.on("personal")),
         slider("personal_flicker", "Personal Light Flicker", 0, 100, PCT, 100, "How much it wavers, as a candle flame does. "
             "0%: steady.").indent(2).off(off || !c.on("personal")).step(5),
+        toggle("named", "Named Lights", "Lights on things named in xiris\\named-lights.txt beside XIris: portals, avatars, "
+            "monsters. Edit that list to add your own (a name, a colour, intensity, range, height); XIris reads it again "
+            "within a few seconds.").indent(1).off(off),
         toggle("target", "Target Light", "A small light at the feet of whatever you target, lighting the ground around it. "
             "It goes when you have no target. Off at first.").indent(1).off(off),
         slider("target_strength", "Target Light Intensity", 0, 300, PCT, 100, "How bright it is.")
@@ -835,7 +839,7 @@ const std::vector<std::string> &order() {
         "traced_bounces", "traced_characters", "traced_lamps", "traced_preset", "traced_shine", "traced_rough", "traced_sky",
         "traced_dlss", "traced", "spell_light", "spell_reach", "personal_strength", "personal_reach", "personal_height",
         "personal_colour", "personal_when", "personal", "target_strength", "target_reach", "target_height", "target_colour", "target_glide",
-        "target", "spell_fade", "personal_flicker", "paint_shade", "air_fog", "streaks", "halos", "mist", "gear_shine",
+        "target", "spell_fade", "personal_flicker", "named", "paint_shade", "air_fog", "streaks", "halos", "mist", "gear_shine",
         "traced_dome", "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "framegen_by",

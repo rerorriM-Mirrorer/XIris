@@ -2621,6 +2621,7 @@ namespace xi12::native
 #include "look_shift.inl"
 #include "look_helper.inl"
 #include "effect_lights.inl"
+#include "named_lights.inl"   // (A's fork)
 #include "look_eyes.inl"
 		static void __fastcall state_pass(uintptr_t renderer,void *) {
 			scene_state_passes.fetch_add(1,std::memory_order_release);

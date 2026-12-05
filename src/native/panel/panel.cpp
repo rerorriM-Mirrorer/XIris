@@ -256,6 +256,7 @@ void import_from(const std::wstring &from) {
 //   light flicker <percent>        0 to 100: how much it wavers, as a candle flame does
 //   target [on|off]                the light at your target's feet; target strength|reach|height|colour as light's
 //   target move fade|glide         how it goes to a new target
+//   named [on|off]                 lights on things named in xiris\named-lights.txt
 //   spellfade <seconds>            spells' light fading after them, 0 to 5
 // Each says what it did on the screen for 3 seconds with the panel shut (the panel shows the values when open).
 std::string said;            // what the last such command did, on the screen a moment with the panel shut
@@ -278,6 +279,11 @@ bool fork_light_command(const std::string &words) {
     if (w == "spellfade") {
         if (number(s, 0, 5, 1, out)) set("spell_fade", out), say("Spell light fade: " + s + " s");
         else say("//xiris spellfade <seconds, 0 to 5>");
+        return true;
+    }
+    if (w == "named") {
+        if (s == "on" || s == "off") set("named", s == "on" ? "1" : "0"), say(std::string("Named lights: ") + s);
+        else { const bool on = num(values, "named") == 0; set("named", on ? "1" : "0"); say(on ? "Named lights: on" : "Named lights: off"); }
         return true;
     }
     if (w != "light" && w != "target") return false;
