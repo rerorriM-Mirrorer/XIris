@@ -15,9 +15,14 @@
 
 ## History
 
+### 2026-12-04 18:40 — named lights (dev/lights-2 @ f4f6c35, CI 47454865135, built Dec 5 00:31 UTC)
+- named_lights.inl: xiris\named-lights.txt (written with A's list when missing; reloads on change): name [*], colour (palette or #RRGGBB), intensity %, range, height. Nearest kNamedMost 16 within kNamedNear 60 units; kNamedEase 0.08; roster walked every 15 frames; name at entity+0x7C (Inferred from resources.cpp labels), position entity_layout.position, skips invisible (bit 64).
+- First list: Undulating Confluence magenta 150/8/1.5; Ethereal Junction, Eschan Portal gold 120/8/1.5; avatars (Carbuncle emerald 0.8, Fenrir moon 1.5, Ifrit ember 2.5, Titan earth 3.0, Leviathan water 2.5, Garuda wind 2.2, Shiva ice 1.8, Ramuh thunder 2.2, Diabolos dusk 3.0, Cait Sith holy 1.0, Siren wind 1.8, Atomos dusk 2.5, Alexander holy 4.0, Odin dusk 3.0); spirits 70/5/1.2. Heights Inferred from appearance.
+- Toggle named (on at start), lamps named on|off, //xiris named [on|off].
+
 ### 2026-12-04 evening — Test 2 report and fix (dev/lights-2 @ 072407e, CI 47453093284)
 - Live (A, Test 2 7c247dd, log built 11:59:36): commands work for reach/height/target/glide/spellfade (Verified in look lines); "light strength" seemed not to work (likely A typed "intensity", the panel's word: Inferred); target light never lit; personal light still followed the target.
-- Cause (Verified in code + log "over the game's character light point"): self_at required SceneStatus::Current, which only XI12_SCENE_DEBUG builds assign. Fixed: match by server id + known position.
+- Cause: ~~self_at required SceneStatus::Current, which only XI12_SCENE_DEBUG builds assign~~ (2026-12-04 18:40 correction: d3d8to9 is built with XI12_SCENE_INSPECTOR, so status is assigned; real cause Unknown). Symptom Verified in log ("over the game's character light point"). Changed: match by server id + known position only; f4f6c35 logs once why, if your character is still not found.
 - Added: personal_flicker (0-1, off), spell_fade max 5 s, command aliases intensity/brightness/range, on-screen feedback 3 s, usage on unknown words.
 - A's new asks (backlog): named-object lights (Undulating Confluence red/magenta, Ethereal Junction + Eschan Portal golden-white); casting light (dimmer than landing), colours by spell type, light in front of caster; personal light offset left/right/front; character sun/moon shadows following Soft Shadows.
 
