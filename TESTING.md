@@ -1,15 +1,15 @@
 # TESTING.md
 
-## Current Development Status — 2026-12-04 (America/Chicago), lights batch 2
+## Current Development Status — 2026-12-08 (America/Chicago), upstream merge
 
-- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-2`. STACK: main@0482e22 → dev/ci-build@80db25c → dev/personal-light@d67c8cb..c7a401d → dev/lights-2@7c247dd (feature; head = this docs commit).
-- installed_base: Test 1 package XIris-1.0.10-dev-personal-light-1a6420c (Live: A installed 2026-12-04).
-- Changes since installed_base: personal light defaults = A's values (c7a401d); personal light over your own character (self_at: actor object with entity_id == player_id_), dark zones also = no sky dome for 120 frames (sky_unseen); Target Light (new, off); Spell Light Fade (new, 0.5 s on); //xiris light|target|spellfade commands (panel.cpp fork_light_command).
-- Tunables (defaults): personal as before (strength 1, reach 6, height 3.15, Candle, night & dark zones). target off, target_strength 0.75, target_reach 4, target_height 0.4, target_colour 4 Crystal, target_glide 0 (fade). kTargetApart 1.5, kTargetJump 3, kTargetEase 0.15/frame, kTargetGlide 0.12/frame. spell_fade 0.5 s (0-2); kSpellGlowMatch 3 units, kSpellGlowLeast 0.01, kSpellGlowMost 64. kDarkAfter 120 frames.
-- Checks: CI run 47330014066 green, no compiler warnings in changed files (Verified). panel_rows.cpp g++ -fsyntax-only (Verified). Offline tests not run.
-- Live: personal light Test 1 (see history). Batch 2: none.
-- Pending: A's batch-2 checklist; Inferred risks: self_at may miss when mounted or in events (falls back to the game's point); Palborough Mines dark detection relies on no sky dome there (Unknown).
-- Next: A's report; then avatar lanterns, or lights driven by Windower addons (skillchains, buffs).
+- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-3` @ 8d9801b = merge of upstream main 6cce682 (1.0.11, 1.0.12, 1.0.13 + unreleased: new panel layout, Cave Brightness, flame-first lamps, spell light place/strength, ground-glow fix) into dev/lights-2 @ dd9cad4. Fork main fast-forwarded to 6cce682.
+- STACK: main@6cce682 → dev/lights-3@8d9801b (contains dev/ci-build, dev/personal-light, dev/lights-2).
+- installed_base: XIris-1.0.10-dev-lights-2-cf7a147 if A installed it (Pending confirmation), else f4f6c35.
+- Changes: conflicts resolved (spell light: upstream's place + strength inside the fork's fade; Lamps tab rows; chat_setting + fork commands; values); dark zones also by upstream's cave marker (cave_share_ > 0.5); CI ships the latest release's shader-cache.bin.
+- Checks: CI run 48073933475 green (build + package), no compiler warnings in the fork's files (Verified). Upstream's tests.yml runs only on PRs and main.
+- Live: none on this merge.
+- Pending: A's test: settings panel (new layout; the fork's rows at the end of the Lamps tab under "Your Own Light"); personal/target lights with the who channel; spell fade with upstream's spell light; named lights vs upstream's crystal lights (no overlap in the list: Ethereal Ingress / Veridical Conflux are upstream's).
+- Next: A's report; then casting-light / per-element spell colours.
 
 ---
 

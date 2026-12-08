@@ -77,11 +77,12 @@ Promote to trusted branch only after A's live confirmation.
 ## REPO (repo-specific; preserved on sync)
 NAME: XIris fork — A's fork of KraturLabs/XIris (Direct3D 12 renderer for FFXI, replaces d3d8.dll; GPL-3.0-or-later). C++/HLSL, not a Windower addon: built with VS 2022 + CMake (docs/BUILDING.md), not Lua.
 UPSTREAM: KraturLabs/XIris main. Fork main = untouched upstream mirror; never commit A's work to main. Features meant for upstream go out as clean branches without AGENTS.md/WORKFLOW.md/TESTING.md/.github.
-TRUSTED: main (= upstream XIris 1.0.10, 0482e22).
-ACTIVE: dev/ci-build (GitHub Actions Windows build + packaging); feature branches stack on it.
+TRUSTED: main (= upstream XIris main @ 6cce682, 1.0.13 + unreleased, synced 2026-12-08).
+ACTIVE: dev/lights-3 (A's lights merged onto upstream 6cce682). Older stack: dev/ci-build → dev/personal-light → dev/lights-2 (on 1.0.10).
+UPSTREAM_SYNC: merge upstream/main into the newest dev branch (git remote add upstream https://github.com/KraturLabs/XIris; fetch --depth=400); hot spots: effect_lights.inl, panel_rows.cpp lamps(), panel.cpp run(), look_settings.cpp values_text, windower xiris.lua.
 INSTALL: A's game folder D:\FFXI Setup\FFXI\SquareEnix\PlayOnlineViewer holds d3d8.dll + xiris\ (helper, NVIDIA/AMD DLLs); settings addon in Windower\addons\xiris. A runs 3 clients from that folder (logs xiris.log, xiris-2.log, xiris-3.log + xiris-helper*.log beside d3d8.dll).
 LIVE_FILES: d3d8.dll (32-bit renderer) + xiris\xiris-helper.exe (64-bit helper); panel rows src/native/panel/panel_rows.cpp; settings src/native/look_settings.cpp.
-PACKAGE: D5 does not apply as written. Package = the CI artifact XIris-<ver>-<branch>-<sha> (same layout as upstream release zip, made by scripts/Package.ps1). Install = copy d3d8.dll + xiris\ over A's PlayOnlineViewer folder (back up first).
+PACKAGE: D5 does not apply as written. Package = the CI artifact XIris-<upstream release>-<branch>-<sha> (CI takes shader-cache.bin from the latest KraturLabs release: Package.ps1 requires -ShaderCache since 1.0.11) (same layout as upstream release zip, made by scripts/Package.ps1). Install = copy d3d8.dll + xiris\ over A's PlayOnlineViewer folder (back up first).
 CHECKS: GitHub Actions workflow .github/workflows/build.yml (windows-2022: Get-Dlss.ps1, Get-Fsr.ps1, Build.ps1, Package.ps1). No local build host in Claude sessions (Linux container): CI result is the static/compile check; Live needs A in game.
 KNOWN_FAILS: none recorded.
 HARDWARE (A, Verified from logs 2026-12-04): RTX 5060 8 GB, 4K TV 60 Hz fixed refresh (120 Hz available), Windower, 3 clients.
