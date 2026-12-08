@@ -215,7 +215,7 @@ void named_lights_slot(look::Slot &slot) {
     named_lit_.erase(std::remove_if(named_lit_.begin(),named_lit_.end(),[](const NamedLit &l) { return !l.wanted && l.gain<0.01f; }),named_lit_.end());
 }
 
-// A's fork: seasons by the Vana'diel calendar (LookOptions::seasons). Vana'diel time runs 25 times ours from 2001-12-31
+// A's fork: seasons by the Vana'diel calendar (LookOptions::seasons). Vana'diel time runs 25 times ours from 2002-06-23
 // 15:00 UTC, then Vana'diel 0898/02/01 00:00 (the widely used clock conversion, Inferred: vana_said_ logs it once beside
 // the game's own minute so the two can be compared). A year is 360 days of 24 hours. With seasons on, the sun's path
 // leans south by season_tilt/2 x (1 - cos(2 pi (day - kMidsummer) / 360)): 0 at midsummer, season_tilt at midwinter;
@@ -224,7 +224,7 @@ static constexpr double kMidsummer = 170.0;   // day of the year (from 0: 1/1) o
 bool vana_said_=false;
 void vana_now(double &day_of_year,double &minute) {
     const double unix_ms=std::chrono::duration<double,std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const double day=86400000.0,vana=(unix_ms-1009810800000.0)*25.0+(898.0*360.0+30.0)*day;
+    const double day=86400000.0,vana=(unix_ms-1024844400000.0)*25.0+(898.0*360.0+30.0)*day;
     day_of_year=std::fmod(vana,360.0*day)/day;
     minute=std::fmod(vana,day)/60000.0;
     if (!vana_said_) {
