@@ -562,6 +562,28 @@ bool look_apply_command(LookOptions &o, const char *line) {
         else { float glide = 0; ok = number(count, 0, 1, glide); if (ok) next.target_glide = glide >= 0.5f; }
     } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 5 seconds
         ok = number(count, 0, 5, next.spell_fade);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetglide")) {   // the target light's glide, 0.04 to 0.4 a frame
+        ok = number(count, 0.04f, 0.4f, next.target_glide_speed);
+    } else if (n == 3 && is(verb, "sun") && is(word, "seasons")) {   // seasons by the Vana'diel calendar: on, off
+        ok = flag(count, "off", "on", next.seasons);
+    } else if (n == 3 && is(verb, "sun") && is(word, "seasontilt")) {   // ... the midwinter tilt, 0 to 45 degrees
+        ok = number(count, 0, 45, next.season_tilt);
+    } else if (n == 3 && is(verb, "sun") && is(word, "moonphase")) {   // the moon's phases in its light, 0 to 1
+        ok = number(count, 0, 1, next.moon_phase);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "cast")) {   // casting glows' strength, 0 to 3
+        ok = number(count, 0, 3, next.cast_light);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castreach")) {   // ... how far they carry, 2 to 10 units
+        ok = number(count, 2, 10, next.cast_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castself")) {
+        ok = flag(count, "off", "on", next.cast_self);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castparty")) {
+        ok = flag(count, "off", "on", next.cast_party);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castothers")) {
+        ok = flag(count, "off", "on", next.cast_others);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castmobs")) {
+        ok = flag(count, "off", "on", next.cast_mobs_ours);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castothermobs")) {
+        ok = flag(count, "off", "on", next.cast_mobs_others);
     } else if (n == 3 && is(verb, "lamps") && is(word, "named")) {   // lights on named things (named_lights.inl): on, off
         ok = flag(count, "off", "on", next.named);
     } else if (n == 3 && is(verb, "lamps") && is(word, "personalflicker")) {   // the personal light wavering, 0 to 1
@@ -1104,12 +1126,14 @@ std::string look_values(const LookOptions &o) {
              o.material_maps, o.material_check, o.fps_limit, o.fps_background, o.cutscene_speed, o.framegen, o.vr_spacewarp,
              look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes,
              o.sun_maps, o.lamps_flames);
-    char mine[512];   // A's fork: a light of your own, a light at your target, spells' light fading
+    char mine[1024];   // A's fork: a light of your own, a light at your target, spells' light fading
     snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n"
-             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\nnamed=%u\n",
+             "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\nnamed=%u\n"
+             "target_glide_speed=%.3f\nseasons=%u\nseason_tilt=%.3f\nmoon_phase=%.3f\ncast_light=%.3f\ncast_reach=%.3f\ncast_self=%u\ncast_party=%u\ncast_others=%u\ncast_mobs_ours=%u\ncast_mobs_others=%u\n",
              o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when,
              o.target, o.target_strength, o.target_reach, o.target_height, o.target_colour, o.target_glide, o.spell_fade,
-             o.personal_flicker, o.named);
+             o.personal_flicker, o.named, o.target_glide_speed, o.seasons, o.season_tilt, o.moon_phase, o.cast_light, o.cast_reach,
+             o.cast_self, o.cast_party, o.cast_others, o.cast_mobs_ours, o.cast_mobs_others);
     std::string on, off;   // what the chosen diagnostics check holds (the panel's Diagnostics tab says so)
     look_check_holds(o, on, off);
     return std::string(s) + more + maps + mine + "check_on=" + on + "\ncheck_off=" + off + "\n";
@@ -1121,6 +1145,19 @@ namespace xi12::native { namespace { int (*panel_handler)(const char *) = nullpt
 // index>", 0 for none), for the personal and target lights (effect_lights.inl). Unknown until a first "who" arrives.
 namespace xi12::native { namespace { std::atomic<uint32_t> who_self{0}, who_self_index{0}, who_target{0}, who_target_index{0};
     std::atomic<bool> who_known{false}; } }
+namespace xi12::native { namespace { std::atomic<uint32_t> sky_moon{0}, sky_day{0}; std::atomic<bool> sky_known{false};
+    std::mutex cast_mutex; std::vector<LookCast> casts; } }
+bool xi12::native::look_sky(float &moon_percent, uint32_t &weekday) {
+    if (!sky_known.load(std::memory_order_acquire)) return false;
+    moon_percent = float(sky_moon.load()), weekday = sky_day.load();
+    return true;
+}
+std::vector<xi12::native::LookCast> xi12::native::look_casts() {
+    std::lock_guard<std::mutex> hold(cast_mutex);
+    const unsigned long long now = GetTickCount64();
+    casts.erase(std::remove_if(casts.begin(), casts.end(), [&](const LookCast &c) { return c.until < now; }), casts.end());
+    return casts;
+}
 bool xi12::native::look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index) {
     if (!who_known.load(std::memory_order_acquire)) return false;
     self = who_self.load(), self_index = who_self_index.load(), target = who_target.load(), target_index = who_target_index.load();
@@ -1128,18 +1165,59 @@ bool xi12::native::look_who(uint32_t &self, uint32_t &self_index, uint32_t &targ
 }
 void xi12::native::look_settings_panel(int (*handler)(const char *)) { panel_handler = handler; }
 
-extern "C" int __cdecl xi12_look_command(const char *line) {
-    using namespace xi12::native;
-    // "headset <setting> <number>", "headset save", ...: the headset's own settings (xi12_vr_command), for the Windower
-    // add-on, which reaches the renderer only through the command file.
-    if (line && !std::strncmp(line, "headset ", 8)) return xi12_vr_command(line + 8);
-    if (line && !std::strncmp(line, "who ", 4)) {   // (A's fork: look_who above)
+// A's fork: its own lines from the Windower add-on (sky, cast, castend, who): 1 taken, 0 refused, -1 none of these.
+static int fork_line(const char *line) {
+    if (!line) return -1;
+    if (!std::strncmp(line, "sky ", 4)) {   // (A's fork: look_sky above)
+        unsigned moon = 0, day = 0;
+        if (std::sscanf(line + 4, "%u %u", &moon, &day) != 2) return 0;
+        sky_moon = (std::min)(moon, 100u), sky_day = day & 7;
+        sky_known.store(true, std::memory_order_release);
+        return 1;
+    }
+    if (!std::strncmp(line, "cast ", 5)) {   // (A's fork: look_casts above)
+        unsigned id = 0, index = 0, type = 0, whose = 0; float seconds = 0;
+        if (std::sscanf(line + 5, "%u %u %u %u %f", &id, &index, &type, &whose, &seconds) != 5) return 0;
+        std::lock_guard<std::mutex> hold(cast_mutex);
+        casts.erase(std::remove_if(casts.begin(), casts.end(), [&](const LookCast &c) { return c.id == id; }), casts.end());
+        if (casts.size() < 64) casts.push_back({ id, index, type & 7, (std::min)(whose, 4u),
+                                                 GetTickCount64() + (unsigned long long)((std::min)(30.f, (std::max)(0.5f, seconds)) * 1000) });
+        return 1;
+    }
+    if (!std::strncmp(line, "castend ", 8)) {
+        unsigned id = 0;
+        if (std::sscanf(line + 8, "%u", &id) != 1) return 0;
+        std::lock_guard<std::mutex> hold(cast_mutex);
+        casts.erase(std::remove_if(casts.begin(), casts.end(), [&](const LookCast &c) { return c.id == id; }), casts.end());
+        return 1;
+    }
+    if (!std::strncmp(line, "who ", 4)) {   // (A's fork: look_who above)
         unsigned a = 0, b = 0, c = 0, d = 0;
         if (std::sscanf(line + 4, "%u %u %u %u", &a, &b, &c, &d) != 4) return 0;
         who_self = a, who_self_index = b, who_target = c, who_target_index = d;
         who_known.store(true, std::memory_order_release);
         return 1;
     }
+    return -1;
+}
+
+extern "C" int __cdecl xi12_look_command(const char *line) {
+    using namespace xi12::native;
+    // "headset <setting> <number>", "headset save", ...: the headset's own settings (xi12_vr_command), for the Windower
+    // add-on, which reaches the renderer only through the command file.
+    if (line && !std::strncmp(line, "headset ", 8)) return xi12_vr_command(line + 8);
+    if (line && !std::strncmp(line, "fork ", 5)) {   // (A's fork: several of its lines at once, split by '|')
+        std::string all(line + 5);
+        int ok = 1;
+        for (size_t at = 0; at <= all.size();) {
+            const size_t bar = (std::min)(all.find('|', at), all.size());
+            const std::string one = all.substr(at, bar - at);
+            if (!one.empty() && fork_line(one.c_str()) == 0) ok = 0;
+            at = bar + 1;
+        }
+        return ok;
+    }
+    if (const int mine = fork_line(line); mine >= 0) return mine;
     // "panel", "panel <tab>", "panel character <name>"...: the settings panel's own (panel.cpp)
     if (line && !std::strncmp(line, "panel", 5) && (!line[5] || line[5] == ' '))
         return panel_handler ? panel_handler(line[5] ? line + 6 : "") : 0;

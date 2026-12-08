@@ -108,7 +108,11 @@ const std::unordered_map<std::string, Form> &commands() {
         { "target_reach", cmd_number("lamps targetreach") }, { "target_height", cmd_number("lamps targetheight") },
         { "target_colour", cmd_number("lamps targetcolour") }, { "target_glide", cmd_number("lamps targetmove") },
         { "spell_fade", cmd_number("lamps spellfade") }, { "personal_flicker", cmd_number("lamps personalflicker") },
-        { "named", cmd_switch("lamps named") },
+        { "named", cmd_switch("lamps named") }, { "target_glide_speed", cmd_number("lamps targetglide") },
+        { "seasons", cmd_switch("sun seasons") }, { "season_tilt", cmd_number("sun seasontilt") }, { "moon_phase", cmd_number("sun moonphase") },
+        { "cast_light", cmd_number("lamps cast") }, { "cast_reach", cmd_number("lamps castreach") }, { "cast_self", cmd_switch("lamps castself") },
+        { "cast_party", cmd_switch("lamps castparty") }, { "cast_others", cmd_switch("lamps castothers") },
+        { "cast_mobs_ours", cmd_switch("lamps castmobs") }, { "cast_mobs_others", cmd_switch("lamps castothermobs") },
         { "traced", cmd_switch("traced") },
         { "traced_dlss", cmd("dlss traced", word(0, { "same", "dlaa", "quality", "balanced", "performance" }, "quality")) },
         { "traced_bounces", cmd_number("traced bounces") }, { "traced_bodies", cmd_number("traced characters") },
@@ -366,6 +370,13 @@ std::vector<Row> sun(const C &c) {
         slider("sun_tilt", "Sun & Moon Path Tilt", 0, 45, "%.0f degrees", 1, "The sun and moon cross the sky a little to "
             "the south: south walls lit, north walls in shade, shadows lean. 0: straight overhead, as in the game.")
             .indent(1).off(!own).step(5),
+        toggle("seasons", "Seasons", "The sun's and moon's paths follow the Vana'diel year (a year is 360 Vana'diel "
+            "days, about two weeks of ours): the noon sun straight overhead at midsummer (6/21), leaning farthest south at "
+            "midwinter (12/21), the moon the other way. Replaces Sun & Moon Path Tilt while on.").indent(1),   // (A's fork)
+        slider("season_tilt", "Midwinter Tilt", 0, 45, "%.0f degrees", 1, "How far the sun leans south at midwinter (the moon at "
+            "midsummer).").indent(2).off(!c.on("seasons")).step(1),
+        slider("moon_phase", "Moon Phases", 0, 100, PCT, 100, "How much dimmer the moonlight is at the new moon than at the full. "
+            "Needs the Windower add-on. 0%: the same every night.").indent(1).step(5),
         slider("night", "Night Darkness", 0, 100, PCT, 100, "Outdoors, nights get darker from dusk and lighter again by "
             "morning, while lamps keep their light. 0%: the game's nights.").indent(1).off(!own),
         toggle("sun_soft", "Soft Shadows", "A shadow's edge is sharp near what casts it and softer the farther away it "
@@ -495,6 +506,18 @@ std::vector<Row> lamps(const C &c) {
             .indent(2).off(off || c.num("spell_light") == 0).step(1),
         slider("spell_fade", "Spell Light Fade", 0, 5, "%.2f s", 1, "How long a spell's light takes to fade once its effect "
             "is gone. 0: it stops with the effect.").indent(2).off(off || c.num("spell_light") == 0).step(0.1),   // (A's fork)
+        slider("cast_light", "Casting Glow", 0, 300, PCT, 100, "A soft glow at whoever is casting, in the colour of the "
+            "magic's type: white, black, summoning, ninjutsu, songs, blue, geomancy, trusts. Needs the Windower add-on. 0%: none.")
+            .indent(1).off(off).step(5),   // (A's fork)
+        slider("cast_reach", "Casting Glow Range", 2, 10, "%.1f units", 1, "How far a casting glow carries.")
+            .indent(2).off(off || c.num("cast_light") == 0).step(0.5),
+        toggle("cast_self", "Casting Glow: You", "Your own casting.").indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_party", "Casting Glow: Party", "Your party's and alliance's casting.").indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_others", "Casting Glow: Other Players", "Other players' casting.").indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_mobs_ours", "Casting Glow: Your Monsters", "Monsters your party has claimed, or your target.")
+            .indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_mobs_others", "Casting Glow: Other Monsters", "Unclaimed monsters and those others fight.")
+            .indent(2).off(off || c.num("cast_light") == 0),
         slider("halos", "Light Halos", 0, 100, PCT, 100, "A soft glow in the air around each lamp, stronger in ground "
             "mist.").indent(1).off(off),
         // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
@@ -530,6 +553,8 @@ std::vector<Row> lamps(const C &c) {
         choice("target_colour", "Target Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
             { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
             .indent(2).off(off || !c.on("target")),
+        slider("target_glide_speed", "Target Light Glide Speed", 10, 100, PCT, 250, "How quickly it glides to a new target. "
+            "100%: almost at once.").indent(2).off(off || !c.on("target") || !c.on("target_glide")).step(5),
         choice("target_glide", "Target Light Moves", { { 0, "Fade Across" }, { 1, "Glide Across" } }, "To a new target: fade "
             "out and in again there, or glide over to it.").indent(2).off(off || !c.on("target")),
     };
@@ -781,13 +806,17 @@ const std::unordered_map<std::string, std::vector<Section>> &layouts() {
     static const std::unordered_map<std::string, std::vector<Section>> list = {
         { "light", {
             { "Sun & Moon", { "sun_own", ">sun_strength" },
-              { "sun_tilt", "sun_horizon", ">sun_horizon_height", "sun_rock", ">rock_soft" }, nullptr },
+              { "sun_tilt", "seasons", ">season_tilt", "moon_phase", "sun_horizon", ">sun_horizon_height", "sun_rock", ">rock_soft" }, nullptr },
             { "Global Illumination", { "sun_bounce", "bounce_strength" },
               { "bounce_sky", "bounce_back", "bounce_colour", "bounce_lamp_strength" }, nullptr },
             { "Lamps", { "lamps_own", "lamp_strength", "lamps_all" },
               { "lamp_reach", "lamp_size", "lamps_far", "lamps_body",
                 "lamps_crystals", "lamps_windows", "lamps_plants", "halos" }, nullptr },
-            { "Spells & Abilities", { "spell_light", ">spell_reach" }, {}, nullptr } } },
+            { "Spells & Abilities", { "spell_light", ">spell_reach", ">spell_fade" },
+              { "cast_light", ">cast_reach", ">cast_self", ">cast_party", ">cast_others", ">cast_mobs_ours", ">cast_mobs_others" }, nullptr },
+            { "Your Own Lights", { "personal", "target", "named" },   // (A's fork)
+              { "personal_strength", "personal_reach", "personal_height", "personal_colour", "personal_when", "personal_flicker",
+                "target_strength", "target_reach", "target_height", "target_colour", "target_glide", "target_glide_speed" }, nullptr } } },
         { "shadows", {
             { "Sun & Moon Shadows", { "@sun", "sun_soft", ">sun_size" }, {}, nullptr },
             { "Shadow Darkness", { "sun_darkness" }, { "sun_characters_shade", "paint_shade" }, nullptr },
@@ -1038,7 +1067,8 @@ const std::vector<std::string> &order() {
         "traced_bounces", "traced_bodies", "traced_lamps", "traced_preset", "traced_shine", "traced_rough",
         "traced_dlss", "traced", "spell_light", "spell_reach", "personal_strength", "personal_reach", "personal_height",
         "personal_colour", "personal_when", "personal", "target_strength", "target_reach", "target_height", "target_colour", "target_glide",
-        "target", "spell_fade", "personal_flicker", "named", "paint_shade", "air_fog", "streaks", "halos", "mist",
+        "target", "spell_fade", "personal_flicker", "named", "target_glide_speed", "seasons", "season_tilt", "moon_phase",
+        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "paint_shade", "air_fog", "streaks", "halos", "mist",
         "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "framegen_by",

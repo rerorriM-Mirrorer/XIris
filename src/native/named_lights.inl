@@ -214,3 +214,69 @@ void named_lights_slot(look::Slot &slot) {
     }
     named_lit_.erase(std::remove_if(named_lit_.begin(),named_lit_.end(),[](const NamedLit &l) { return !l.wanted && l.gain<0.01f; }),named_lit_.end());
 }
+
+// A's fork: seasons by the Vana'diel calendar (LookOptions::seasons). Vana'diel time runs 25 times ours from 2001-12-31
+// 15:00 UTC, then Vana'diel 0898/02/01 00:00 (the widely used clock conversion, Inferred: vana_said_ logs it once beside
+// the game's own minute so the two can be compared). A year is 360 days of 24 hours. With seasons on, the sun's path
+// leans south by season_tilt/2 x (1 - cos(2 pi (day - kMidsummer) / 360)): 0 at midsummer, season_tilt at midwinter;
+// the moon's (the light from 18:00 to 06:00, by the game's clock) by season_tilt less that.
+static constexpr double kMidsummer = 170.0;   // day of the year (from 0: 1/1) of midsummer, 6/21; midwinter 12/21 is 180 on
+bool vana_said_=false;
+void vana_now(double &day_of_year,double &minute) {
+    const double unix_ms=std::chrono::duration<double,std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const double day=86400000.0,vana=(unix_ms-1009810800000.0)*25.0+(898.0*360.0+30.0)*day;
+    day_of_year=std::fmod(vana,360.0*day)/day;
+    minute=std::fmod(vana,day)/60000.0;
+    if (!vana_said_) {
+        vana_said_=true;
+        const int doy=int(day_of_year);
+        log("native: seasons: Vana'diel %d/%02d/%02d %02d:%02d by the clock (the game's own: %s)",int(vana/(360.0*day)),doy/30+1,doy%30+1,
+            int(minute)/60,int(minute)%60,night_clock_>=0 ? (std::to_string(night_clock_%5184000/3600/60)+":"+std::to_string(night_clock_%5184000/3600%60)).c_str() : "not read yet");
+    }
+}
+float look_tilt_now() {
+    if (!look_used_.seasons) return look_used_.sun_tilt;
+    double doy=0,minute=0;
+    vana_now(doy,minute);
+    if (night_clock_>=0) minute=double(night_clock_%5184000)/3600.0;   // (the game's own clock decides sun or moon)
+    const float sun=look_used_.season_tilt*0.5f*float(1.0-std::cos(2.0*3.14159265358979*(doy-kMidsummer)/360.0));
+    return minute>=360.0 && minute<1080.0 ? sun : look_used_.season_tilt-sun;
+}
+// The moon's phase in its light (LookOptions::moon_phase): from the full moon's whole light down to 1 - moon_phase at the
+// new, by the add-on's moon percent; only while the moon is the light (18:00 to 06:00). Without the add-on's word, whole.
+float look_moon_gain(float minute) const {
+    float moon=0; uint32_t weekday=0;
+    if (look_used_.moon_phase<=0.f || (minute>=360.f && minute<1080.f) || !look_sky(moon,weekday)) return 1.f;
+    return 1.f-look_used_.moon_phase*(1.f-moon/100.f);
+}
+
+// A's fork: a glow while someone casts (LookOptions::cast_light). The Windower add-on says who begins casting what (its
+// type) and when it ends; the glow sits kCastHeight units over the caster's feet in the type's colour (kCastColours, one
+// for each type's own casting circle), easing in and out (kCastEase a frame).
+static constexpr float kCastHeight = 1.2f;   // units over the caster's feet
+static constexpr float kCastEase = 0.12f;    // share of the way to its new strength a frame
+static constexpr float kCastColours[8][3] = {   // white, black, summoning, ninjutsu, song, blue, geomancy, trust
+    {1.00f, 0.95f, 0.80f}, {0.60f, 0.45f, 1.00f}, {0.45f, 1.00f, 0.80f}, {0.55f, 0.90f, 0.85f},
+    {1.00f, 0.80f, 0.50f}, {0.35f, 0.65f, 1.00f}, {0.90f, 0.60f, 1.00f}, {0.60f, 0.85f, 1.00f},
+};
+struct CastLit { uint32_t id=0,index=0,type=0; float gain=0.f; bool live=false; };
+std::vector<CastLit> cast_lit_;
+void casting_lights_slot(look::Slot &slot) {
+    const bool lamps=slot.lamp_gain>0 || slot.lamp_direct>0;
+    if (!lamps || look_used_.cast_light<=0.f) { cast_lit_.clear(); return; }
+    const uint32_t allowed[5]={look_used_.cast_self,look_used_.cast_party,look_used_.cast_others,look_used_.cast_mobs_ours,look_used_.cast_mobs_others};
+    for (auto &l:cast_lit_) l.live=false;
+    for (const auto &c:look_casts()) {
+        if (!allowed[c.whose<5 ? c.whose : 4]) continue;
+        auto it=std::find_if(cast_lit_.begin(),cast_lit_.end(),[&](const CastLit &l) { return l.id==c.id; });
+        if (it==cast_lit_.end()) cast_lit_.push_back({c.id,c.index,c.type,0.f,true});
+        else it->live=true, it->index=c.index, it->type=c.type;
+    }
+    for (auto &l:cast_lit_) {
+        l.gain+=((l.live ? 1.f : 0.f)-l.gain)*kCastEase;
+        DirectX::XMFLOAT3 feet{};
+        if (l.gain<0.01f || !entity_feet(l.index,l.id,feet)) continue;
+        put_light(slot,{feet.x,feet.y-kCastHeight,feet.z},look_used_.cast_reach,kCastColours[l.type&7],3.f*look_used_.cast_light*l.gain,0.3f);
+    }
+    cast_lit_.erase(std::remove_if(cast_lit_.begin(),cast_lit_.end(),[](const CastLit &l) { return !l.live && l.gain<0.01f; }),cast_lit_.end());
+}

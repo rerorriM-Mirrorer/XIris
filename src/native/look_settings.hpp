@@ -353,6 +353,20 @@ struct LookOptions {
     // A's fork: lights on named things (named_lights.inl): portals, avatars, monsters named in xiris\named-lights.txt.
     // On at start (the list decides what is lit).
     uint32_t named = 1;
+    // A's fork: the Target Light's glide, the share of the way it goes each frame (0.04 to 0.4; 0.2).
+    float target_glide_speed = 0.2f;
+    // A's fork: seasons by the Vana'diel calendar (look_seasons in look_helper.inl): with our own light, the sun's path
+    // tilts toward the south from 0 at midsummer (6/21) to `season_tilt` degrees at midwinter (12/21) and the moon's the
+    // other way, in place of Sun & Moon Path Tilt. Off at start. `moon_phase` 0 to 1: how much dimmer the moonlight is at
+    // the new moon than at the full (the Windower add-on says the moon), 0 off.
+    uint32_t seasons = 0;
+    float season_tilt = 45.f, moon_phase = 0.5f;
+    // A's fork: a glow while someone casts (casting_lights_slot in named_lights.inl), from the Windower add-on's word on
+    // each cast: coloured by the magic's type, at the caster. `cast_light` its strength (0 to 3; 0.4), `cast_reach` units
+    // (2 to 10; 4); whose: you, your party and alliance, other players, monsters yours (claimed by your party or your
+    // target), other monsters.
+    float cast_light = 0.4f, cast_reach = 4.f;
+    uint32_t cast_self = 1, cast_party = 1, cast_others = 0, cast_mobs_ours = 1, cast_mobs_others = 0;
     float spell_fade = 0.5f;
     // Light shafts, with the sun and moon shadows: the air glows where the
     // sun or moon reaches it and stays dark behind what blocks it, strongest looking toward the light;
@@ -435,7 +449,10 @@ inline bool LookOptions::operator==(const LookOptions &o) const {
         && personal_strength == o.personal_strength && personal_reach == o.personal_reach && personal_height == o.personal_height
         && target == o.target && target_colour == o.target_colour && target_glide == o.target_glide && target_strength == o.target_strength
         && target_reach == o.target_reach && target_height == o.target_height && spell_fade == o.spell_fade
-        && personal_flicker == o.personal_flicker && named == o.named
+        && personal_flicker == o.personal_flicker && named == o.named && target_glide_speed == o.target_glide_speed
+        && seasons == o.seasons && season_tilt == o.season_tilt && moon_phase == o.moon_phase && cast_light == o.cast_light
+        && cast_reach == o.cast_reach && cast_self == o.cast_self && cast_party == o.cast_party && cast_others == o.cast_others
+        && cast_mobs_ours == o.cast_mobs_ours && cast_mobs_others == o.cast_mobs_others
         && traced_shine == o.traced_shine && traced_rough == o.traced_rough && traced_dlss == o.traced_dlss && traced_surfaces == o.traced_surfaces && traced_screen == o.traced_screen && traced_water == o.traced_water
         && material_maps == o.material_maps && material_check == o.material_check
         && traced_sky == o.traced_sky;
@@ -682,6 +699,13 @@ constexpr unsigned LookPresets = 4, LookPresetOff = 5;
 // lantern, candle, soft white, moonlight, crystal, rose. Tunables for A to try.
 // A's fork: your server id and entity index and your target's (0: none), as the Windower add-on last said ("who" lines
 // through the command file); false until it has said.
+// A's fork: the moon as the Windower add-on last said ("sky <moon percent> <weekday 0-7>"); false until it has.
+bool look_sky(float &moon_percent, uint32_t &weekday);
+// A's fork: someone casting, as the Windower add-on says ("cast <id> <index> <type 0-7> <whose 0-4> <seconds>",
+// "castend <id>"). `type`: white, black, summoning, ninjutsu, song, blue, geomancy, trust; `whose`: you, party, other
+// player, monster yours, other monster. `until`: GetTickCount64() when it ends at the latest.
+struct LookCast { uint32_t id = 0, index = 0, type = 0, whose = 0; unsigned long long until = 0; };
+std::vector<LookCast> look_casts();
 bool look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index);
 constexpr unsigned PersonalColours = 6;
 constexpr float kPersonalColours[PersonalColours][3] = {

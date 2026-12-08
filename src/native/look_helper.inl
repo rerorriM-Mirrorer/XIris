@@ -1706,6 +1706,7 @@ void look_lamps_slot(look::Slot &slot) {
     personal_light_slot(slot);   // (A's fork: a light of your own, after the spells': effect_lights.inl)
     target_light_slot(slot);     // (A's fork: a light at your target's feet: effect_lights.inl)
     named_lights_slot(slot);     // (A's fork: lights on named things: named_lights.inl)
+    casting_lights_slot(slot);   // (A's fork: glows at whoever casts: named_lights.inl)
     bounce_lamps_sent_=slot.lamp_count;
     if ((slot.lamp_gain>0)!=bounce_lamps_said_) {   // one line at each change (cost runs split their phases by it)
         bounce_lamps_said_=slot.lamp_gain>0;
@@ -3071,8 +3072,9 @@ void look_shape_sun(const D3DVECTOR &d,bool own,const DirectX::XMFLOAT3 &eye,uin
         use=90.f+(use-90.f)*look_used_.sun_path;
         if (90.f-fabsf(use-90.f)<look_used_.sun_lowest) use=use<90.f ? look_used_.sun_lowest : 180.f-look_used_.sun_lowest;
         if (use!=along) { ray[0]=cosf(use/degrees)*length; ray[1]=sinf(use/degrees)*length; shaped=true; }
-        if (look_used_.sun_tilt!=0.f) {   // the path turned toward the south (-z): the light travels north as it comes down
-            const float tilt=look_used_.sun_tilt/degrees,down=ray[1];
+        const float tilted=look_tilt_now();   // (A's fork: Sun & Moon Path Tilt, or the season's: named_lights.inl)
+        if (tilted!=0.f) {   // the path turned toward the south (-z): the light travels north as it comes down
+            const float tilt=tilted/degrees,down=ray[1];
             ray[1]=down*cosf(tilt); ray[2]=down*sinf(tilt); shaped=true;
         }
     } else { sun_held_=-1.f; sun_along_=-1.f; sun_swinging_=false; }
@@ -3222,6 +3224,8 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         const float dark=(marked || d.z==0.f) && own_state==SunOwnOn && night_clock_>=0 ?
             look_used_.night*look_night_share(float(night_clock_%5184000)/3600.f)*(1.f-cave_share_) : 0.f;
         night_ambient_=1.f-0.75f*dark; night_moon_=1.f-0.35f*dark;
+        if ((marked || d.z==0.f) && own_state==SunOwnOn && night_clock_>=0)   // (A's fork: the moon's phase, named_lights.inl)
+            night_moon_*=look_moon_gain(float(night_clock_%5184000)/3600.f);
     }
     sun_celestial_=sunlike;
     // Without GI, a cave's light is kept as the game draws it from halfway through a blend toward it, and through all of a

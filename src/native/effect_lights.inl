@@ -540,7 +540,11 @@ static constexpr float kTargetJump = 3.f;      // units: a move this far in one 
 static constexpr float kTargetEase = 0.15f;    // share of the way to its new strength a frame (about a fifth of a second)
 static constexpr float kTargetGlide = 0.12f;   // share of the way to the new target a frame when gliding
 static constexpr float kTargetSize = 0.3f;     // its width in units
+static constexpr double kTargetAhead = 0.6;    // seconds the light may lead the add-on's word toward the game's point
 float target_gain_=0.f;
+DirectX::XMFLOAT3 target_centre_{};
+bool target_centre_seen_=false;
+double target_ahead_until_=0;
 DirectX::XMFLOAT3 target_at_{};
 bool target_said_=false;
 void target_light_slot(look::Slot &slot) {
@@ -554,16 +558,29 @@ void target_light_slot(look::Slot &slot) {
     DirectX::XMFLOAT3 there=light_centre_;
     uint32_t who_self=0,who_index=0,who_target=0,who_target_index=0;
     const bool told=look_who(who_self,who_index,who_target,who_target_index);
-    const bool targeted=told ? who_target && entity_feet(who_target_index,who_target,there)
-                             : self && light_centre_player_ && d2(light_centre_,feet)>kTargetApart*kTargetApart;
+    // The add-on's word comes a tenth to a third of a second after a new target; the game's character-light point jumps
+    // there at once. So a jump of that point away from you starts the light toward it for up to kTargetAhead seconds,
+    // until the add-on names a target there (or another), which it then follows. (Test 4, Live: the glide had grown slow.)
+    if (light_centre_player_) {
+        if (target_centre_seen_ && d2(light_centre_,target_centre_)>kTargetJump*kTargetJump && (!self || d2(light_centre_,feet)>kTargetApart*kTargetApart))
+            target_ahead_until_=light_clock_+kTargetAhead;
+        target_centre_=light_centre_, target_centre_seen_=true;
+    }
+    bool targeted=told ? who_target && entity_feet(who_target_index,who_target,there)
+                       : self && light_centre_player_ && d2(light_centre_,feet)>kTargetApart*kTargetApart;
+    if (told && light_clock_<target_ahead_until_) {
+        if (!targeted || d2(there,light_centre_)>kTargetJump*kTargetJump) there=light_centre_, targeted=true;
+        else target_ahead_until_=0;   // (the add-on has caught up)
+    }
     float want=look_used_.target && lamps && targeted ? 1.f : 0.f;
     if (targeted) {
         const bool jump=d2(there,target_at_)>kTargetJump*kTargetJump;
         if (target_gain_<=0.f) target_at_=there;   // (unlit: start where the target is)
         else if (look_used_.target_glide) {
-            target_at_.x+=(there.x-target_at_.x)*kTargetGlide;
-            target_at_.y+=(there.y-target_at_.y)*kTargetGlide;
-            target_at_.z+=(there.z-target_at_.z)*kTargetGlide;
+            const float glide=look_used_.target_glide_speed;
+            target_at_.x+=(there.x-target_at_.x)*glide;
+            target_at_.y+=(there.y-target_at_.y)*glide;
+            target_at_.z+=(there.z-target_at_.z)*glide;
         } else if (jump) want=0.f;   // (fade out where it is; once out it starts again at the new target)
         else target_at_=there;
     }

@@ -25,6 +25,14 @@ local function say(text)
 end
 -- One line at a time: the next is written once the renderer has answered the one before (it looks every 250 ms).
 local function send(line) queue[#queue + 1] = line end
+-- A's fork: its own lines (who, sky, cast, castend) wait apart and go together, ahead of the rest, as one
+-- "fork <line>|<line>|..." (the renderer looks only every 250 ms, and answers one line at a time).
+local fork = {}
+local function send_fork(line, replaces)
+    if replaces then for i = #fork, 1, -1 do if fork[i]:match(replaces) then table.remove(fork, i) end end end
+    fork[#fork + 1] = line
+    while #fork > 16 do table.remove(fork, 1) end
+end
 local function poll()
     local t = now()
     if t < next_poll then return end
@@ -40,7 +48,8 @@ local function poll()
         if answer == 'rejected' and waiting.line:match('^panel') then say('this XIris has no settings panel of its own: update XIris.') end
         waiting = nil
     end
-    local line = table.remove(queue, 1)
+    local line
+    if #fork > 0 then line = 'fork ' .. table.concat(fork, '|'); fork = {} else line = table.remove(queue, 1) end
     if not line then return end
     os.remove(RESULT)
     local f = io.open(CMD, 'w')
@@ -98,10 +107,54 @@ local function follow_who()
     local line = ('who %d %d %d %d'):format(me.id, me.index, target and target.id or 0, target and target.index or 0)
     if line == who then return end
     who = line
-    for i = #queue, 1, -1 do if queue[i]:match('^who ') then table.remove(queue, i) end end
-    send(line)
+    send_fork(line, '^who ')
 end
-windower.register_event('prerender', function() follow_character(); follow_who(); poll() end)
+-- A's fork: the moon's phase (percent) and the weekday (0 Firesday .. 7 Darksday), for Moon Phases ("sky <moon> <day>").
+local sky, next_sky = nil, 0
+local function follow_sky()
+    local t = now()
+    if t < next_sky then return end
+    next_sky = t + 2
+    local info = windower.ffxi.get_info()
+    if not info or not info.moon then return end
+    local line = ('sky %d %d'):format(info.moon, info.day or 0)
+    if line == sky then return end
+    sky = line
+    send_fork(line, '^sky ')
+end
+windower.register_event('prerender', function() follow_character(); follow_who(); follow_sky(); poll() end)
+-- A's fork: casting glows. Who begins casting what (the action's category 8: its param 24931 begins, 28787 is broken off;
+-- the spell its first target's first action's param) and when it ends (category 4, the spell done): "cast <id> <index>
+-- <type> <whose> <seconds>" and "castend <id>". Type by the spell's kind, each with its own casting circle; whose: 0 you,
+-- 1 party and alliance, 2 other players, 3 monsters your party claimed or you target, 4 other monsters.
+local res = require('resources')
+local kinds = { WhiteMagic = 0, BlackMagic = 1, SummonerPact = 2, Ninjutsu = 3, BardSong = 4, BlueMagic = 5, Geomancy = 6, Trust = 7 }
+local function whose(mob)
+    local me = windower.ffxi.get_player()
+    if me and mob.id == me.id then return 0 end
+    local party, ours = windower.ffxi.get_party(), {}
+    if me then ours[me.id] = true end
+    for _, member in pairs(party or {}) do
+        if type(member) == 'table' and member.mob then ours[member.mob.id] = true end
+    end
+    if ours[mob.id] then return 1 end
+    if mob.spawn_type ~= 16 then return 2 end
+    local target = windower.ffxi.get_mob_by_target('t')
+    if (mob.claim_id and ours[mob.claim_id]) or (target and target.id == mob.id) then return 3 end
+    return 4
+end
+windower.register_event('action', function(act)
+    if act.category == 4 then send_fork('castend ' .. act.actor_id, '^cast%a* ' .. act.actor_id .. ' ') return end
+    if act.category ~= 8 then return end
+    if act.param == 28787 then send_fork('castend ' .. act.actor_id, '^cast%a* ' .. act.actor_id .. ' ') return end
+    local first = act.targets and act.targets[1] and act.targets[1].actions and act.targets[1].actions[1]
+    local spell = first and res.spells[first.param]
+    local mob = windower.ffxi.get_mob_by_id(act.actor_id)
+    if not spell or not mob then return end
+    local kind = kinds[spell.type] or 1
+    send_fork(('cast %d %d %d %d %.1f'):format(mob.id, mob.index, kind, whose(mob), (spell.cast_time or 3) + 1.5),
+              '^cast%a* ' .. mob.id .. ' ')
+end)
 windower.register_event('load', function()
     send('panel import ' .. windower.addon_path .. 'data')
     send('panel mouse-file')
