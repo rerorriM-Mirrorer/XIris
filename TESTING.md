@@ -1,15 +1,15 @@
 # TESTING.md
 
-## Current Development Status — 2026-12-08 (America/Chicago), upstream merge
+## Current Development Status — 2026-12-08 (America/Chicago), lights batch 4
 
-- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-3` @ 8d9801b = merge of upstream main 6cce682 (1.0.11, 1.0.12, 1.0.13 + unreleased: new panel layout, Cave Brightness, flame-first lamps, spell light place/strength, ground-glow fix) into dev/lights-2 @ dd9cad4. Fork main fast-forwarded to 6cce682.
-- STACK: main@6cce682 → dev/lights-3@8d9801b (contains dev/ci-build, dev/personal-light, dev/lights-2).
-- installed_base: XIris-1.0.10-dev-lights-2-cf7a147 if A installed it (Pending confirmation), else f4f6c35.
-- Changes: conflicts resolved (spell light: upstream's place + strength inside the fork's fade; Lamps tab rows; chat_setting + fork commands; values); dark zones also by upstream's cave marker (cave_share_ > 0.5); CI ships the latest release's shader-cache.bin.
-- Checks: CI run 48073933475 green (build + package), no compiler warnings in the fork's files (Verified). Upstream's tests.yml runs only on PRs and main.
-- Live: none on this merge.
-- Pending: A's test: settings panel (new layout; the fork's rows at the end of the Lamps tab under "Your Own Light"); personal/target lights with the who channel; spell fade with upstream's spell light; named lights vs upstream's crystal lights (no overlap in the list: Ethereal Ingress / Veridical Conflux are upstream's).
-- Next: A's report; then casting-light / per-element spell colours.
+- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-4` @ 825efe9 (on dev/lights-3 @ e9daced = upstream 6cce682 + A's lights). CI 48117482844 green; package XIris-1.0.13-dev-lights-4-825efe9 (build started 17:22 UTC).
+- STACK: main@6cce682 → dev/lights-3@e9daced → dev/lights-4@825efe9.
+- installed_base: dev/lights-2 cf7a147 (Live: target light "works great"); dev/lights-3 not yet installed (A tests on next restart).
+- Changes: fork rows in upstream's section layout (Light tab: Your Own Lights; Spells & Abilities with Spell Light Fade + Casting Glow fine-tune; Sun & Moon: Seasons, Midwinter Tilt, Moon Phases); Target Light leads toward the game's point for 0.6 s after a jump + Glide Speed; Seasons (Vana'diel calendar, off); Moon Phases (50 %); Casting Glow (40 %, by magic type, who switches); add-on batches its lines as "fork a|b|c" ahead of the queue (renderer reads every 250 ms).
+- Tunables (defaults): target_glide_speed 0.2; kTargetAhead 0.6 s; seasons off, season_tilt 45, kMidsummer day 170 (6/21); moon_phase 0.5; cast_light 0.4, cast_reach 4, kCastHeight 1.2, kCastEase 0.12, cast_self/party/mobs_ours on, cast_others/mobs_others off; kCastColours white (1,.95,.8) black (.6,.45,1) summon (.45,1,.8) ninjutsu (.55,.9,.85) song (1,.8,.5) blue (.35,.65,1) geo (.9,.6,1) trust (.6,.85,1).
+- Checks: CI build + package (Verified); Lua load-checked with lupa (Verified). Vana'diel clock anchor 2002-06-23 15:00 UTC = 0898/02/01 00:00 (Verified against a published clock script); computed now 1518/07/03 — A to compare with the log line "seasons: Vana'diel ..." and /clock.
+- Live: none on this batch.
+- Pending: A's test. Not done: weekday-element moon tint (needs a colour path through several renderers; next), character-shadow softness (needs A's screenshot), "in front of caster" (needs facing), landing-light who filters.
 
 ---
 
