@@ -243,9 +243,6 @@ struct alignas(8) Slot {
     // degrees (0: off, the hard shadow as before; the real sun and moon: 0.53). The sun pass then finds each pixel's
     // nearest blocker, and a filter widens the shadow's edge by that blocker's distance. Before `body`, as `sun_view`.
     float sun_soft;
-    // A's fork: small shadows' softness, with soft edges: a character's or a cut-out's (grass, plants) blocker counted at
-    // least this many units away (0: as it is). Before `body`, as `sun_view`.
-    float small_soft;
     // Lamps and torches: the `lamp_count` the renderer chose around the
     // character (at most max_lamps; the helper sorts them into world columns for the picture and the meters alike). `lamp_gain`: the dial on their light in the light meters (0: none; read with `bounce`). `lamp_direct`:
     // the dial on their own light in the picture (0: the game's lamp light stays as our scenery drew it): with our own
@@ -349,6 +346,9 @@ struct alignas(8) Slot {
     float cave;
     Lamp lamp[max_lamps];
     Body body[max_bodies];
+    // A's fork (after everything upstream's, so its layout stays theirs): small shadows' softness, with soft edges: a
+    // character's or a cut-out's (grass, plants) blocker counted at least this many units away (0: as it is); a spare.
+    float small_soft, fork_spare;
 };
 struct alignas(8) Control {
     uint32_t magic_value, version_value, size_value, owner_pid;
@@ -421,7 +421,7 @@ static_assert(offsetof(Slot, sr) == 312 && offsetof(Slot, sun_strength) == 344 &
               offsetof(Slot, bounce_first) == 396 && offsetof(Slot, bounce_fill) == 468 && offsetof(Slot, bounce_view) == 476 && offsetof(Slot, eye) == 480 &&
               offsetof(Slot, lamp_count) == 496 && offsetof(Slot, lamp_direct) == 504 && offsetof(Slot, ao_strength) == 512 && offsetof(Slot, shaft_strength) == 528 && offsetof(Slot, bounce_middle) == 544 && offsetof(Slot, right) == 560 && sizeof(Slot::Eye) == 296 &&
               offsetof(Slot, lamp_kinds) == 856 && offsetof(Slot, edge) == 992 && offsetof(Slot, traced) == 1000 && offsetof(Slot, mist) == 1064 && offsetof(Slot, sky_rings) == 1080 && offsetof(Slot, halos) == 1216 && offsetof(Slot, water) == 1224 && offsetof(Slot, lamp) == 1556 &&
-              sizeof(Lamp) == 32 && offsetof(Slot, body) == 17940 && sizeof(Slot) == 21016,
+              sizeof(Lamp) == 32 && offsetof(Slot, body) == 17940 && offsetof(Slot, small_soft) == 21016 && sizeof(Slot) == 21024,
               "the slot's layout is part of the ABI");
 static_assert(offsetof(Control, sr_state) == 64 && offsetof(Control, link_serial) == 88 && offsetof(Control, generation) == 96 &&
               offsetof(Control, published) == 144, "the control block's layout is part of the ABI");
