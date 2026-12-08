@@ -52,16 +52,11 @@ struct AnimationData {
     LookInput look;
     std::array<CarryInput, 2> carry{};
 };
-struct PoseInputs {
-    std::array<float, 16> root;
-    std::vector<std::array<float, 10>> local;
-};
 std::array<float, 16> animation_body_root(const Animation &);
 // A body laid on the ground (0x100D54D0 in build 0x6A7297F5, the tail after its smoothing): its up row is the
 // actor's smoothed ground direction (+0x82C) turned over, its right and forward rows are squared to it from the
 // body rotation's forward, then scale first and position last, as for the standing body.
 std::array<float, 16> animation_ground_root(const Animation &, const float smoothed[3]);
 // `eased`, when given, receives the look point the game would store back (model +0xB0) for this pose.
-std::shared_ptr<PoseData> animate(uint64_t model, const RigData &, const AnimationData &, PoseInputs * = nullptr,
-                                  float *eased = nullptr);
+std::shared_ptr<PoseData> animate(uint64_t model, const RigData &, const AnimationData &, float *eased = nullptr);
 } // namespace xi12::scene

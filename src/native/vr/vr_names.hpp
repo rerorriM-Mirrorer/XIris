@@ -21,8 +21,7 @@ public:
     bool init_anchors(Anchor anchor);
     void shutdown();
     void frame(bool enabled, bool names = true) { enabled_ = enabled; names_enabled_ = names; }
-    bool installed() const { return pass_ != nullptr; }
-    bool per_eye() const { return render_ != nullptr; }   // (installed() with a scope only: init_scope)
+    bool per_eye() const { return render_ != nullptr; }   // (with a scope only: init_scope)
     bool drawing() const { return drawing_; }
     bool cursor_owned() const { return cursor_slot_ != 0; }
     bool cursor_scope() const { return cursor_scope_; }

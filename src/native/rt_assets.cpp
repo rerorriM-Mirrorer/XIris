@@ -71,9 +71,8 @@ void RtAssets::clear_assets() {
     epoch_ = UINT64_MAX;
     worker_ = 0;
 }
-void RtAssets::clear() { clear_assets(); }
 uint64_t RtAssets::texture_version(const SceneryAsset &asset,bool alpha) {
-    if((!alpha && !ray_textures_) || !alpha_transport_)return 0;
+    if(!alpha && !ray_textures_)return 0;
     uint64_t h=1469598103934665603ull;
     for(const auto &surface:asset.surfaces) if(!surface.blend && surface.texture) {
         auto &image=static_cast<Texture8 *>(surface.texture.Get())->img;
@@ -86,9 +85,10 @@ uint64_t RtAssets::texture_version(const SceneryAsset &asset,bool alpha) {
     }
     return h;
 }
-bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t first_pose, uint32_t pose_count, bool alpha,
+bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t pose_count, bool alpha,
                     uint64_t epoch, const Key &key, rt::AssetSlot &slot) {
-    // Each surface's texture; with the alpha transport an alpha shape's go too, so they must be plain copyable textures.
+    send_refused_ = true;
+    // Each surface's texture; an alpha shape's go too, so they must be plain copyable textures.
     const auto &surfaces = asset->surfaces;
     std::vector<RtTexture> textures(surfaces.size());
     std::vector<Image *> surface_images(surfaces.size());
@@ -116,7 +116,7 @@ bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t first_p
             colour_stats_[1] += textures[i].colour == 0;
             colour_stats_[2] += sub >= image.shadow.size() || textures[i].colour == 0x808080;
         }
-        if ((!alpha && !ray_textures_) || !alpha_transport_)
+        if (!alpha && !ray_textures_)
             continue;
         // (a cut-out cannot go without its texture; an opaque part then keeps its average colour for every ray)
         if (!image.res || image.rt || image.ds) {
@@ -136,8 +136,9 @@ bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t first_p
         textures[i] = {&image, uint32_t(desc.Width), desc.Height, uint32_t(view), format.mapping, textures[i].colour};
     }
     RtShape shape;
-    if (pack_rt_shape(surfaces, textures.data(), first_pose, pose_count, alpha, shape))
+    if (pack_rt_shape(surfaces, textures.data(), 0, pose_count, alpha, shape))
         return false;
+    send_refused_ = false;   // (the model itself can go: a failure from here on is for want of room)
     std::vector<Image *> images;   // per shape texture
     for (const uint32_t surface : shape.texture_surface)
         images.push_back(surface_images[surface]);
@@ -199,13 +200,14 @@ bool RtAssets::send(const std::shared_ptr<SceneryAsset> &asset, uint32_t first_p
     shared.serial = serial;
     slot.serial = serial;
     slot.geometry_count = uint32_t(shape.geometry.size());
-    slot.pose = first_pose;
+    slot.pose = 0;
     slot.pose_count = uint16_t(pose_count);
     slot.texture_count = uint16_t(images.size());
     slot.alpha_test = alpha ? 1u : 0u;
     slot.epoch = epoch;
     slot.source = asset->source;
     slot.revision = asset->revision;
+    memcpy(slot.bounds, shape.bounds, sizeof slot.bounds);
     memcpy(slot.geometry, shape.geometry.data(), shape.geometry.size() * sizeof(rt::Geometry));
     assets_.emplace(key, std::move(shared));
     InterlockedExchange(&slot.state, rt::SlotReady);
@@ -348,6 +350,7 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
     InterlockedExchange64(&control->scene_epoch, static_cast<LONG64>(scene.epoch));
     if (epoch_ != scene.epoch || worker_ != service.pid()) {
         unsendable_.clear();
+        send_wait_ = 0;
         clear_assets();
         epoch_ = scene.epoch;
         worker_ = service.pid();
@@ -374,7 +377,6 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         // behind the camera too. (A fade over the last 15 % of that distance, by a pattern that changed every frame in
         // the picture and at half in path tracing, made trees there flicker as the camera moved.)
         const bool cutout = o.alpha_mode == 1;
-        const uint32_t fade = 255;
         float limit = 0;
         if (cutout && (!cutouts || !scene.view_admits_distance(o, eye, limit)))
             continue;
@@ -392,14 +394,14 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         if (!m.cast)
             continue;
         const float dx = o.origin.x - eye.x, dy = o.origin.y - eye.y, dz = o.origin.z - eye.z;
-        casters_.push_back({dx * dx + dy * dy + dz * dz, cutout, pose, fade, m.shared, m.missing, identity, &o});
+        casters_.push_back({dx * dx + dy * dy + dz * dz, cutout, pose, m.shared, m.missing, identity, &o});
         ++(cutout ? stats.cutouts : stats.opaque);
     }
     stats.overflow = unsigned(keep_sun_casters(casters_, rt::max_placements, select_scratch_));
     // The shapes still missing, nearest first and opaque before cut-outs (so L1's fill after zoning is unchanged), one
     // per free slot, for about 2 ms of the render thread a frame (one at least: a shape's shared buffer, handles and
     // copies are made here).
-    if (!missing_.empty()) {
+    if (!missing_.empty() && scene.frame >= send_wait_) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
         for (const Caster &c : casters_)
             if (!c.shared)
@@ -429,12 +431,17 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
                 }
             if (!slot)
                 break;
-            if (send(m.asset, 0, model_poses(*m.asset), m.alpha, scene.epoch, m.key, *slot)) {
+            if (send(m.asset, model_poses(*m.asset), m.alpha, scene.epoch, m.key, *slot)) {
                 m.shared = &assets_.find(m.key)->second;
                 m.shared->used = scene.frame;   // kept a while even if no frame names it
             } else {
                 InterlockedExchange(&slot->state, rt::SlotFree);
-                unsendable_.insert(m.key);
+                if (send_refused_)
+                    unsendable_.insert(m.key);
+                else {   // no room just now (the upload ring full at a zone's start, no memory for its buffer): later, not never
+                    send_wait_ = scene.frame + 30;
+                    break;
+                }
             }
             if (std::chrono::steady_clock::now() > until)
                 break;
@@ -475,7 +482,7 @@ RtAssets::SunStats RtAssets::publish_sun(const SceneRegistry &scene, RtService &
         record.flags = o.reverse_cull ? 1u : 0u;
         record.asset_serial = shared->serial;
         record.pose = c.pose;
-        record.fade = c.fade;
+        record.fade = 255;   // a cut-out's shadow strength: full
         game_fill(o, record.fill, record.fill_light);
         memcpy(record.world, &o.world, sizeof record.world);
         stats.sent_cutouts += c.cutout;

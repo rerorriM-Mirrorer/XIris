@@ -4,10 +4,12 @@
 // another character's. Reset to Defaults puts every setting back to the start values (the renderer's "defaults"), a
 // right-click one setting (default_<key> in the values). The headset's own settings are the renderer's (vr-settings.ini).
 #include "panel.hpp"
+#include "panel_i18n.hpp"
 #include "panel_rows.hpp"
 #include "../look_settings.hpp"
 #include "xi.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"   // (ImGuiWindow: the panel window's hidden frames)
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
@@ -30,11 +32,13 @@ HWND window = nullptr;
 std::wstring folder;   // ...\xiris\settings\ (with its backslash)
 std::string layout;    // panel-layout.ini there (ImGui's window places), UTF-8
 ImGuiContext *context = nullptr;
+bool panel_made = false;   // this context's panel window made (panel_window)
+ImFont *font_en = nullptr, *font_zh = nullptr, *font_ja = nullptr;
 float scale_now = 0;
 LARGE_INTEGER ticks_per_second{}, last_tick{};
 
 bool open = false;
-int select_tab = -1;
+int select_tab = -1, select_sub = -1;
 Values values;
 ULONGLONG values_at = 0;
 Saved saved;
@@ -111,25 +115,46 @@ bool read_values() {
     }
     for (const auto &k : order())   // (the panel's own, beside the renderer's)
         if (local(k)) { auto it = saved.find(k); v[k] = it == saved.end() ? local_start(k) : it->second; }
+    v["panel_lang"] = text(panel_lang_setting());   // PC-wide: independent of character settings
+    v["lighting"] = text(lighting(v));               // (the Lighting choice: the sun's, shadow maps' and path tracing's switches)
     values = std::move(v);
     values_at = GetTickCount64();
     return value("ready") == "1";
 }
 
 std::wstring character_file(const std::string &name) { return folder + L"characters\\" + wide(name) + L".txt"; }
+// A file from before the lighting choice (no format line): what its values meant then.
+void from_older(Saved &s) {
+    // Sharpening started at 30 %, now 10 %: the old start moves with it, any other value stays.
+    if (const auto it = s.find("sharpen"); it != s.end() && same(it->second, "0.3")) it->second = "0.1";
+    // Path tracing's upscaling mode "same as the Upscaling tab" (0, the old start) is now always a mode of its own: that
+    // tab's mode, or Quality with it off.
+    const auto t = s.find("traced_dlss");
+    const double dlss = num(s, "dlss");
+    if ((t == s.end() && dlss >= 1) || (t != s.end() && num(s, "traced_dlss") == 0)) s["traced_dlss"] = text(dlss >= 1 && dlss <= 4 ? dlss : 2);
+}
 bool read_into(const std::wstring &path, Saved &into) {
     FILE *f = _wfopen(path.c_str(), L"r");
     if (!f) return false;
     char line[512];
+    int format = 1;
+    bool lamps_gi_off = false;   // the switch Lamps & Torches in GI, now Lamp GI Intensity's 0 %
     while (fgets(line, sizeof line, f)) {
         const char *eq = std::strchr(line, '=');
         if (!eq) continue;
         std::string key(line, size_t(eq - line)), v(eq + 1);
         v.resize(std::strcspn(v.c_str(), " \t\r\n"));
         double n;
+        if (key == "format" && number(v, n)) { format = int(n); continue; }
+        // Path tracing's Character Brightness saved before it took in the sun's share (traced_characters): that 1.3 is
+        // today's 1, so it comes over divided by 1.3 and the character looks as it did.
+        if (key == "traced_characters" && number(v, n)) key = "traced_bodies", v = text(std::clamp(n / 1.3, 0.5, 3.0));
+        if (key == "bounce_lamps" && number(v, n) && n == 0) lamps_gi_off = true;
         if (remembered(key) && number(v, n)) into[key] = v;
     }
     fclose(f);
+    if (lamps_gi_off) into["bounce_lamp_strength"] = "0";
+    if (format < 2) from_older(into);
     return true;
 }
 void write_saved() {
@@ -138,6 +163,7 @@ void write_saved() {
     FILE *f = _wfopen(aside.c_str(), L"w");
     save_failed = !f;   // said in the panel
     if (!f) return;
+    fprintf(f, "format=2\n");   // (read_into: what a file without it meant)
     for (const auto &k : order())
         if (auto it = saved.find(k); it != saved.end()) fprintf(f, "%s=%s\n", k.c_str(), it->second.c_str());
     // written aside, then put in place: a game stopped halfway never leaves half a file
@@ -152,6 +178,11 @@ void load_saved(const std::string &name) {
 
 // A change: sent at once; remembered unless it is a check or a slider still being dragged (remembered when let go).
 void set(const std::string &key, const std::string &v, bool keep = true) {
+    if (key == "panel_lang") {
+        set_panel_lang(int(std::strtod(v.c_str(), nullptr)), true);
+        values[key] = text(panel_lang_setting());
+        return;
+    }
     if (local(key)) { values[key] = saved[key] = v; write_saved(); return; }
     if (const auto *lines = headset_actions(key)) { for (const auto &line : *lines) send("headset " + line); return; }
     if (headset(key)) {   // the headset's own: the renderer keeps them (its 'save')
@@ -159,6 +190,14 @@ void set(const std::string &key, const std::string &v, bool keep = true) {
         if (keep) send("headset save");
         return;
     }
+    // The Lighting choice: the sun's, shadow maps' and path tracing's switches, each saved as itself.
+    if (key == "lighting") {
+        for (const auto &[k, x] : lighting_keys(int(std::strtod(v.c_str(), nullptr)))) set(k, x, keep);
+        values[key] = text(lighting(values));
+        return;
+    }
+    // A preset of Off (an older word for it) is the Lighting choice's Off: the preset saved before stays.
+    if (key == "preset" && std::strtod(v.c_str(), nullptr) == native::LookPresetOff) { set("lighting", "0", keep); return; }
     if (send(command(key, v))) values[key] = v;
     if (key == "preset") after_preset(saved, values);
     if (keep && remembered(key)) { saved[key] = v; write_saved(); }
@@ -168,15 +207,16 @@ void remember(const std::string &key) {
     if (remembered(key) && values.count(key)) { saved[key] = values[key]; write_saved(); }
 }
 // A pick in a list or of a mode: sent when it changes the value; the value in use is only remembered (sending a DLSS mode
-// again would make DLSS anew).
-void pick(const std::string &key, double v) { if (num(values, key) != v) set(key, text(v)); else remember(key); }
+// again would make DLSS anew). A preset is set either way: Off in use is the sun's switch, not a preset to remember.
+void pick(const std::string &key, double v) { if (num(values, key) != v || key == "preset") set(key, text(v)); else remember(key); }
 // One setting back to its start value, and no longer saved; the headset's own are left as they are.
 void to_default(const std::string &key) {
+    if (key == "panel_lang") { set("panel_lang", "0"); return; }
     if (headset(key) || headset_actions(key)) return;
     auto d = values.find("default_" + key);
     const std::string start = local(key) ? local_start(key) : d == values.end() ? std::string() : d->second;
     if (!start.empty() && start != value(key)) set(key, start);
-    if (saved.erase(key)) write_saved();
+    if (key != "preset" && saved.erase(key)) write_saved();   // (the saved preset stays under Off, as when Off is picked)
 }
 void reset_all() {
     send("defaults");
@@ -184,11 +224,11 @@ void reset_all() {
     write_saved();
     values_at = 0;   // (read again at once)
 }
-// The character logged in, from the add-ons. At a switch to another, every setting goes back to its start value before
-// theirs are sent.
+// The character logged in, from the add-ons. Every setting goes back to its start value before theirs are sent: what was
+// changed before login, or by the character before, is not theirs.
 void set_character(const std::string &name) {
     if (name == character) return;
-    if (!character.empty()) { send("defaults"); values_at = 0; }
+    send("defaults"), values_at = 0;
     character = name, copy_from.clear(), others_at = 0;
     load_saved(name);
     applied = false, next_try = 0;
@@ -320,13 +360,42 @@ bool fork_light_command(const std::string &words) {
     return true;
 }
 
+// A setting from the chat: "on" and "off" (or "graphics on|off") switch XIris Graphics, "cel on|off" Cel Shading, "pt
+// on|off" Path Tracing (on: the Lighting choice's; off: back to ray tracing), "preset off|low|medium|high|ultra" the Quality
+// Preset (off: the Lighting choice's Off). Set as its row in the panel sets it, so it is kept for the character. False for
+// any other words.
+bool chat_setting(const std::string &words) {
+    char a[16]{}, b[16]{}, extra[2]{};
+    const int n = std::sscanf(words.c_str(), "%15s %15s %1s", a, b, extra);
+    const std::string name = n == 2 ? a : n == 1 ? "graphics" : "", word = n == 2 ? b : a;
+    static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" } };
+    if (const auto s = switches.find(name); s != switches.end() && (word == "on" || word == "off")) {
+        if (name == "pt" && word == "on") set("lighting", "3");
+        else set(s->second, word == "on" ? "1" : "0");
+        return true;
+    }
+    static const std::vector<std::string> presets = { "low", "medium", "high", "ultra", "off" };   // (the row's values from 1)
+    const auto p = std::find(presets.begin(), presets.end(), word);
+    if (name != "preset" || p == presets.end()) return false;
+    set("preset", text(double(p - presets.begin() + 1)));
+    return true;
+}
+
 void run(const std::string &words) {
-    if (words.empty() || words == "on" || words == "off") {
-        open = words.empty() ? !open : words == "on";
+    if (chat_setting(words)) return;
+    if (words.empty() || words == "hide") {   // ("hide": shut, for /xirisvr hide)
+        open = words.empty() && !open;
         if (open) values_at = 0;
     } else if (words == "fps") {
         auto it = saved.find("show_fps");
         set("show_fps", it != saved.end() && it->second == "1" ? "0" : "1");
+    } else if (words == "lang") {
+        open = true, select_tab = tab_of("display"), values_at = 0;
+    } else if (!words.compare(0, 5, "lang ")) {
+        const std::string arg = words.substr(5);
+        const int l = parse_lang_word(arg);
+        if (l >= 0) set("panel_lang", text(l));
+        else xi12::log("native: panel: unknown language '%s' (use auto, en, zh or ja)", arg.c_str());
     } else if (words == "recenter") {
         send("headset recenter");
     } else if (words == "mouse-file") {
@@ -335,9 +404,9 @@ void run(const std::string &words) {
         set_character(words.substr(10));
     } else if (!words.compare(0, 7, "import ")) {
         import_from(wide(words.substr(7), CP_ACP));   // (the add-ons' paths are in the game's code page)
-    } else if (fork_light_command(words)) {   // (A's fork: light, target, spellfade)
-    } else if (const int tab = tab_of(words); tab >= 0) {
-        open = true, select_tab = tab, values_at = 0;
+    } else if (fork_light_command(words)) {   // (A's fork: light, target, named, spellfade)
+    } else if (int sub = -1, tab = tab_of(words, &sub); tab >= 0) {
+        open = true, select_tab = tab, select_sub = sub, values_at = 0;
     } else {
         open = !open;   // (any other word: as the command alone)
     }
@@ -423,9 +492,50 @@ void unfollow_game_mouse() {
     peek_slot = nullptr;   // (game_peek stays: the game's thread may still be inside peek)
 }
 
+std::wstring windows_fonts_dir() {
+    wchar_t fonts[MAX_PATH]{};
+    const UINT n = GetWindowsDirectoryW(fonts, MAX_PATH);
+    return std::wstring(fonts, n < MAX_PATH ? n : 0) + L"\\Fonts\\";
+}
+ImFont *load_base_font() {
+    ImGuiIO &io = ImGui::GetIO();
+    const std::wstring segoe = windows_fonts_dir() + L"segoeui.ttf";
+    ImFont *f = GetFileAttributesW(segoe.c_str()) != INVALID_FILE_ATTRIBUTES
+                    ? io.Fonts->AddFontFromFileTTF(narrow(segoe).c_str(), 16.0f)
+                    : nullptr;
+    return f ? f : io.Fonts->AddFontDefault();
+}
+ImFont *load_cjk_font(std::initializer_list<const wchar_t *> cjk_fonts) {
+    ImGuiIO &io = ImGui::GetIO();
+    ImFont *f = load_base_font();
+    const std::wstring dir = windows_fonts_dir();
+    ImFontConfig merge{};
+    merge.MergeMode = true;
+    for (const wchar_t *name : cjk_fonts) {
+        const std::wstring path = dir + name;
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES &&
+            io.Fonts->AddFontFromFileTTF(narrow(path).c_str(), 16.0f, &merge) != nullptr)
+            break;
+    }
+    return f;
+}
+void select_locale_font() {
+    ImGuiIO &io = ImGui::GetIO();
+    const Lang lang = active_lang();
+    if (lang == Lang::ZhCN) {
+        if (!font_zh) font_zh = load_cjk_font({L"msyh.ttc", L"simhei.ttf", L"Deng.ttf"});
+        io.FontDefault = font_zh ? font_zh : font_en;
+    } else if (lang == Lang::Ja) {
+        if (!font_ja) font_ja = load_cjk_font({L"YuGothM.ttc", L"YuGothR.ttc", L"meiryo.ttc", L"msgothic.ttc", L"msyh.ttc"});
+        io.FontDefault = font_ja ? font_ja : font_en;
+    } else {
+        io.FontDefault = font_en;
+    }
+}
 void make_context() {
     IMGUI_CHECKVERSION();
     context = ImGui::CreateContext();
+    panel_made = false;
     ImGuiIO &io = ImGui::GetIO();
     layout = narrow(folder + L"panel-layout.ini");
     io.IniFilename = layout.c_str();
@@ -433,11 +543,9 @@ void make_context() {
     io.BackendRendererName = "xiris_d3d8";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-    wchar_t fonts[MAX_PATH]{};
-    const UINT n = GetWindowsDirectoryW(fonts, MAX_PATH);
-    const std::wstring segoe = std::wstring(fonts, n < MAX_PATH ? n : 0) + L"\\Fonts\\segoeui.ttf";
-    if (GetFileAttributesW(segoe.c_str()) == INVALID_FILE_ATTRIBUTES || !io.Fonts->AddFontFromFileTTF(narrow(segoe).c_str(), 16.0f))
-        io.Fonts->AddFontDefault();
+    font_en = load_base_font();
+    font_zh = font_ja = nullptr;
+    io.FontDefault = font_en;
     QueryPerformanceFrequency(&ticks_per_second);
     QueryPerformanceCounter(&last_tick);
 }
@@ -453,8 +561,9 @@ void scale_to(unsigned height) {
         else if (scale_now) return;   // (minimized: as it was)
     }
     const UINT dpi = dpi_of && window ? dpi_of(window) : 0;
-    const double size = num(saved, "panel_size");   // (as the FPS counter: the panel's own, at once)
-    const float s = (std::max)(0.25f, (dpi ? dpi : 96) / 96.0f * float(height) / float(lines) * float(size > 0 ? size : 100) / 100.0f);
+    // (as the FPS counter: the panel's own, at once; held to the row's 50% to 200%, whatever the file says)
+    const double saved_size = num(saved, "panel_size"), size = saved_size > 0 ? std::clamp(saved_size, 50.0, 200.0) : 100;
+    const float s = (std::max)(0.25f, (dpi ? dpi : 96) / 96.0f * float(height) / float(lines) * float(size) / 100.0f);
     if (std::fabs(s - scale_now) < 0.01f) return;
     scale_now = s;
     ImGuiStyle style;
@@ -497,7 +606,7 @@ void mouse_in(unsigned width, unsigned height) {
 void help(const std::string &text) {
     if (text.empty()) return;
     ImGui::SameLine();
-    ImGui::TextDisabled("(?)");
+    ImGui::TextDisabled("?");   // (small, after the name: hovering it shows the help)
     if (ImGui::BeginItemTooltip()) {
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
         ImGui::TextUnformatted(text.c_str());
@@ -506,13 +615,67 @@ void help(const std::string &text) {
     }
 }
 bool right_clicked(const Row &r) { return !r.off && ImGui::IsItemClicked(ImGuiMouseButton_Right); }
+// A value as its row shows it: a slider's through its format, a switch's on or off, a choice's or a mode's name.
+std::string shown(const Row &r, const std::string &v) {
+    double n = 0;
+    if (!number(v, n)) return v;
+    char s[96];
+    switch (r.kind) {
+    case Kind::Toggle: return tr(n != 0 ? "On" : "Off");
+    case Kind::Slider: snprintf(s, sizeof s, r.fmt.empty() ? "%.3g" : r.fmt.c_str(), n * r.scale); return s;
+    case Kind::Modes: return n == 1 && !r.dlaa.empty() ? r.dlaa : n >= 0 && n <= 4 ? tr(DLSS_NAMES[int(n)]) : v;
+    case Kind::Choice:
+        for (const Item &it : r.items) if (it.value == n) return it.label;
+        return v;
+    default: return v;
+    }
+}
+// The reset mark beside a setting changed from its default: a small circling arrow; a click puts the default back.
+void reset_mark(const Row &r) {
+    if (!r.reset) return;
+    ImGui::SameLine();
+    const float size = ImGui::GetTextLineHeight(), height = ImGui::GetFrameHeight();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const bool hit = ImGui::InvisibleButton(("##reset_" + r.key).c_str(), ImVec2(size, height));
+    const bool hover = ImGui::IsItemHovered();
+    ImDrawList *draw = ImGui::GetWindowDrawList();
+    const ImU32 colour = ImGui::GetColorU32(hover ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    const ImVec2 mid(at.x + size * 0.5f, at.y + height * 0.5f);
+    const float pi = 3.14159265f, radius = size * 0.3f, from = -pi * 0.5f + 0.7f, line = (std::max)(1.0f, size * 0.09f);
+    draw->PathArcTo(mid, radius, from, from + pi * 1.6f, 16);
+    draw->PathStroke(colour, 0, line);
+    // the arrow at the arc's start, pointing back along it (anticlockwise)
+    const ImVec2 tip(mid.x + radius * std::cos(from), mid.y + radius * std::sin(from));
+    const ImVec2 along(std::sin(from), -std::cos(from)), out(std::cos(from), std::sin(from));
+    const float a = size * 0.22f;
+    draw->AddTriangleFilled(ImVec2(tip.x + along.x * a, tip.y + along.y * a), ImVec2(tip.x + out.x * a * 0.7f, tip.y + out.y * a * 0.7f),
+                            ImVec2(tip.x - out.x * a * 0.7f, tip.y - out.y * a * 0.7f), colour);
+    const std::string start = local(r.key) ? local_start(r.key) : r.key == "panel_lang" ? "0" : value("default_" + r.key);
+    if (hover) {
+        char tip_text[256];
+        snprintf(tip_text, sizeof tip_text, tr("Reset to %s"), shown(r, start).c_str());
+        ImGui::SetTooltip("%s", tip_text);
+    }
+    if (hit) to_default(r.key);
+}
 const Set set_fn = [](const std::string &key, const std::string &v) { set(key, v); };
 const Send send_fn = [](const std::string &line) { send(line); };
 
+// A dim line that wraps at the panel's edge rather than widening it (the panel sizes itself to its settings).
+void dim_line(const std::string &text) {
+    ImGui::PushTextWrapPos(0.f);
+    ImGui::TextDisabled("%s", text.c_str());
+    ImGui::PopTextWrapPos();
+}
 void row(const Row &r) {
-    if (r.kind == Kind::Heading) { ImGui::Separator(); ImGui::TextUnformatted(r.label.c_str()); return; }
-    if (r.kind == Kind::State) { ImGui::TextDisabled("%s", r.label.c_str()); return; }
-    const float indent = r.indent * 16 * scale_now;
+    if (r.kind == Kind::Heading) { ImGui::Spacing(); ImGui::SeparatorText(r.label.c_str()); return; }
+    if (r.kind == Kind::State) { dim_line(r.label); return; }
+    if (r.pair) {   // beside the switch before it, at the panel's middle when that is free
+        ImGui::SameLine();
+        const float x = ImGui::GetWindowPos().x + ImGui::GetStyle().WindowPadding.x + 300 * scale_now;
+        if (ImGui::GetCursorScreenPos().x < x) ImGui::SetCursorScreenPos(ImVec2(x, ImGui::GetCursorScreenPos().y));
+    }
+    const float indent = r.pair ? 0 : r.indent * 16 * scale_now;
     if (indent > 0) ImGui::Indent(indent);
     ImGui::BeginDisabled(r.off);
     const double current = num(values, r.key);
@@ -537,7 +700,8 @@ void row(const Row &r) {
         const bool opened = ImGui::BeginCombo(r.label.c_str(), preview.c_str());
         if (right_clicked(r)) to_default(r.key);
         if (opened) {
-            for (const Item &it : r.items) if (ImGui::Selectable(it.label.c_str(), it.value == current)) pick(r.key, it.value);
+            for (const Item &it : r.items)
+                if (ImGui::Selectable(it.label.c_str(), it.value == current, it.off ? ImGuiSelectableFlags_Disabled : 0)) pick(r.key, it.value);
             ImGui::EndCombo();
         }
         break;
@@ -545,7 +709,7 @@ void row(const Row &r) {
     case Kind::Modes: {
         ImGui::TextUnformatted(r.label.c_str());
         for (int i = 0; i < 5; ++i) {
-            const std::string name = (i == 1 && !r.dlaa.empty() ? r.dlaa : DLSS_NAMES[i]) + "##" + r.key;   // (FSR's Native AA in DLAA's place)
+            const std::string name = (i == 1 && !r.dlaa.empty() ? r.dlaa : std::string(tr(DLSS_NAMES[i]))) + "##" + r.key;   // (FSR's Native AA in DLAA's place)
             if (ImGui::RadioButton(name.c_str(), current == i)) pick(r.key, i);
             if (right_clicked(r)) to_default(r.key);
             if (i < 4) ImGui::SameLine();
@@ -569,30 +733,54 @@ void row(const Row &r) {
     }
     ImGui::EndDisabled();
     help(r.help);
-    if (!r.note.empty()) ImGui::TextDisabled("    %s", r.note.c_str());
+    reset_mark(r);
+    if (!r.note.empty()) {
+        const float in = ImGui::CalcTextSize("    ").x;
+        ImGui::Indent(in);
+        dim_line(r.note);
+        ImGui::Unindent(in);
+    }
     if (indent > 0) ImGui::Unindent(indent);
+}
+
+// A tab's rows; a fold's open or shut (its rows marked fine after it).
+void draw(const std::vector<Row> &list) {
+    bool fold = false, shut = false;
+    for (const Row &r : list) {
+        if (fold && !r.fine) { if (!shut) ImGui::TreePop(); fold = shut = false; }
+        if (r.kind == Kind::Fold) {
+            fold = true, shut = !ImGui::TreeNode((r.label + "###" + r.key).c_str());
+            continue;
+        }
+        if (!(r.fine && shut)) row(r);
+    }
+    if (fold && !shut) ImGui::TreePop();
 }
 
 void copy_row(ULONGLONG now) {
     if (character.empty()) return;
-    ImGui::TextDisabled("Settings for %s.", character.c_str());
+    ImGui::TextDisabled(tr("Settings for %s."), character.c_str());
     const auto &list = others(now);
     if (list.empty()) return;
     if (std::find(list.begin(), list.end(), copy_from) == list.end()) copy_from = list[0];
     ImGui::SameLine();
-    if (ImGui::BeginCombo("Copy From##xiris_copy", copy_from.c_str())) {
+    if (ImGui::BeginCombo((std::string(tr("Copy From")) + "##xiris_copy").c_str(), copy_from.c_str())) {
         for (const auto &n : list) if (ImGui::Selectable(n.c_str(), n == copy_from)) copy_from = n;
         ImGui::EndCombo();
     }
-    help("Another character's saved settings: the characters that changed a setting in XIris on this PC.");
+    help(tr("Another character's saved settings: the characters that changed a setting in XIris on this PC."));
     ImGui::SameLine();
-    if (ImGui::Button("Copy##xiris_copy")) ImGui::OpenPopup("##xiris_copy");
-    help("Replaces " + character + "'s settings with the chosen character's, at once and at every login. The VR tab's headset placement settings are kept.");
+    if (ImGui::Button((std::string(tr("Copy")) + "##xiris_copy").c_str())) ImGui::OpenPopup("##xiris_copy");
+    {
+        char tip[512];
+        snprintf(tip, sizeof tip, tr("Replaces %s's settings with the chosen character's, at once and at every login. The VR tab's headset placement settings are kept."), character.c_str());
+        help(tip);
+    }
     if (ImGui::BeginPopup("##xiris_copy")) {
-        ImGui::Text("Replace %s's settings with %s's?", character.c_str(), copy_from.c_str());
-        if (ImGui::Button("Copy Settings##xiris_copy")) { copy_settings(copy_from); ImGui::CloseCurrentPopup(); }
+        ImGui::Text(tr("Replace %s's settings with %s's?"), character.c_str(), copy_from.c_str());
+        if (ImGui::Button((std::string(tr("Copy Settings")) + "##xiris_copy").c_str())) { copy_settings(copy_from); ImGui::CloseCurrentPopup(); }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel##xiris_copy")) ImGui::CloseCurrentPopup();
+        if (ImGui::Button((std::string(tr("Cancel")) + "##xiris_copy").c_str())) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }
@@ -600,8 +788,12 @@ void copy_row(ULONGLONG now) {
 void panel_window(ULONGLONG now) {
     ImGui::SetNextWindowSize(ImVec2(560 * scale_now, 0), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("XIris", &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+        // ImGui measures a window it makes on one hidden frame, at almost no width when a saved size is in
+        // panel-layout.ini: the lines that wrap at the panel's edge break after every word there, so the first frame
+        // shown would be far too tall. One more hidden frame measures them at the panel's own width.
+        if (!panel_made) ImGui::GetCurrentWindow()->HiddenFramesCannotSkipItems = 2, panel_made = true;
         if (value("ready") != "1") {
-            ImGui::TextUnformatted("XIris is starting.");
+            ImGui::TextUnformatted(tr("XIris is starting."));
         } else {
             // What the game itself lacks, in the renderer's words: a zone it could not load, a game with 2 GB of memory.
             for (const char *k : {"state_zone_notice", "state_memory_notice"})
@@ -611,35 +803,58 @@ void panel_window(ULONGLONG now) {
                 bool restart = false;
                 const std::string t = helper_stopped(values, restart);
                 ImGui::TextWrapped("%s", t.c_str());
-                if (restart && ImGui::Button("Restart Lighting & Upscaling")) send("helper on");
+                if (restart && ImGui::Button(tr("Restart Lighting & Upscaling"))) send("helper on");
             }
+            draw(rows("top", values));   // XIris Graphics, Lighting, Quality
+            ImGui::Spacing();
+            const int mode = lighting(values);
+            bool sub_drawn = false;
             if (ImGui::BeginTabBar("##xiris_tabs")) {
                 const auto &all = tabs();
                 for (int i = 0; i < int(all.size()); ++i) {
+                    const bool lit = all[i].word == "lighting";   // (the lighting chosen: its name, and no tab while it is Off)
+                    if (lit && !mode) continue;
                     const bool away = all[i].vr && value("state_vr") != "1";   // (the VR tab outside the headset: there, greyed)
                     ImGui::BeginDisabled(away);
-                    const bool shown = ImGui::BeginTabItem(all[i].title.c_str(), nullptr, select_tab == i ? ImGuiTabItemFlags_SetSelected : 0);
+                    const std::string tab_label = (lit ? lighting_name(mode) : all[i].title) + "###tab_" + all[i].word;
+                    const bool shown = ImGui::BeginTabItem(tab_label.c_str(), nullptr, select_tab == i ? ImGuiTabItemFlags_SetSelected : 0);
                     ImGui::EndDisabled();
-                    if (shown) {
-                        for (const Row &r : rows(all[i].word, values)) row(r);
-                        ImGui::EndTabItem();
+                    if (!shown) continue;
+                    if (lit && ImGui::BeginTabBar("##xiris_lighting")) {
+                        sub_drawn = true;
+                        const auto &subs = subtabs();
+                        for (int j = 0; j < int(subs.size()); ++j) {
+                            if (subs[j].word == "quality" && mode != 3) continue;   // (path tracing's own)
+                            const std::string sub_label = subs[j].title + "###sub_" + subs[j].word;
+                            if (ImGui::BeginTabItem(sub_label.c_str(), nullptr, select_sub == j ? ImGuiTabItemFlags_SetSelected : 0)) {
+                                draw(rows(subs[j].word, values));
+                                ImGui::EndTabItem();
+                            }
+                        }
+                        ImGui::EndTabBar();
+                    } else if (!lit) {
+                        draw(rows(all[i].word, values));
                     }
+                    ImGui::EndTabItem();
                 }
                 ImGui::EndTabBar();
             }
+            // An inner tab asked for with the lighting tab waits until that tab's contents show: ImGui shows a newly picked
+            // tab's contents the frame after (with Lighting Off there is none to wait for).
             select_tab = -1;
+            if (sub_drawn || !mode) select_sub = -1;
             ImGui::Separator();
-            ImGui::TextDisabled("%s", save_failed ? "Changes could not be saved for the next start."
-                                      : character.empty() ? "Changes apply at once. Log in to save them for your character."
-                                      : "Changes apply at once and are saved. Right-click a setting to reset it.");
+            ImGui::TextDisabled("%s", save_failed ? tr("Changes could not be saved for the next start.")
+                                      : character.empty() ? tr("Changes apply at once. Log in to save them for your character.")
+                                      : tr("Changes apply at once and are saved. Right-click a setting to reset it."));
             ImGui::SameLine();
-            if (ImGui::Button("Reset to Defaults")) ImGui::OpenPopup("##xiris_reset");
-            help("Every setting back to XIris's starting values, at once and at the next start. The VR tab's headset placement settings are kept.");
+            if (ImGui::Button(tr("Reset to Defaults"))) ImGui::OpenPopup("##xiris_reset");
+            help(tr("Every setting back to XIris's starting values, at once and at the next start. The VR tab's headset placement settings are kept."));
             if (ImGui::BeginPopup("##xiris_reset")) {
-                ImGui::TextUnformatted("Put every setting back to XIris's starting values?");
-                if (ImGui::Button("Reset Everything##xiris_reset")) { reset_all(); ImGui::CloseCurrentPopup(); }
+                ImGui::TextUnformatted(tr("Put every setting back to XIris's starting values?"));
+                if (ImGui::Button((std::string(tr("Reset Everything")) + "##xiris_reset").c_str())) { reset_all(); ImGui::CloseCurrentPopup(); }
                 ImGui::SameLine();
-                if (ImGui::Button("Cancel##xiris_reset")) ImGui::CloseCurrentPopup();
+                if (ImGui::Button((std::string(tr("Cancel")) + "##xiris_reset").c_str())) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
             copy_row(now);
@@ -687,9 +902,11 @@ void init(HWND w, const std::wstring &dll_folder) {
     CreateDirectoryW((dll_folder + L"\\xiris").c_str(), nullptr);
     CreateDirectoryW(folder.c_str(), nullptr);
     CreateDirectoryW((folder + L"characters").c_str(), nullptr);
+    init_i18n(dll_folder);
     mouse_file_name = dll_folder + L"\\look-command-" + std::to_wstring(GetCurrentProcessId()) + L".txt.mouse";   // (look_settings.cpp's own_file)
     follow_game_mouse();
     xi12::native::look_settings_panel(&command);
+    applied = false, next_try = 0;   // a new graphics device starts from the start values: the character's are sent again
 }
 
 void shutdown() {
@@ -699,7 +916,7 @@ void shutdown() {
     if (!mouse_file.empty()) DeleteFileW(mouse_file.c_str());
     mouse_file.clear(), mouse_written = -1;
     if (context) ImGui::DestroyContext(context);
-    context = nullptr, scale_now = 0, window = nullptr;
+    context = nullptr, font_en = font_zh = font_ja = nullptr, scale_now = 0, window = nullptr;
 }
 
 int command(const char *words) {
@@ -731,6 +948,7 @@ ImDrawData *frame(unsigned width, unsigned height) {
     }
     if (!context) make_context();
     ImGui::SetCurrentContext(context);
+    select_locale_font();
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(width), float(height));
     LARGE_INTEGER t;

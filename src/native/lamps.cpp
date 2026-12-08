@@ -245,7 +245,7 @@ bool safehold_flicker_program(const uint32_t *words) {
         words[4]==0 && words[5]==0x15b && !(words[6]&255);
 }
 LampRegistry *LampRegistry::active_=nullptr;
-uintptr_t LampRegistry::interpreter_original_=0,LampRegistry::retire_original_=0,LampRegistry::body_original_=0;
+uintptr_t LampRegistry::interpreter_original_=0,LampRegistry::retire_original_=0,LampRegistry::body_original_=0,LampRegistry::generator_original_=0;
 // The actor-light copier (an actor vtable method shared by the actor classes): thiscall(actor, const D3DLIGHT8 *[4]),
 // copies each light (null: slot off) into actor slot 1..4 through a type-checked helper; a point keeps its colour,
 // position, range and attenuation verbatim. The four pointers come from the floor probe's light-reference converter:
@@ -294,7 +294,7 @@ void __fastcall LampRegistry::copy_body_lights(uintptr_t actor,void *,const uint
     reinterpret_cast<Original>(body_original_)(actor,lights);
 }
 bool LampRegistry::install(Hook &h,uintptr_t target,void *callback) {
-    // Both verified six-byte prefixes contain whole instructions and no relative operands.
+    // Each verified six-byte prefix holds whole instructions and no relative operands.
     auto memory=static_cast<uint8_t *>(VirtualAlloc(nullptr,32,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     if(!memory) return false;
     memcpy(memory,reinterpret_cast<void *>(target),6);jump(memory+6,uintptr_t(memory)+6,target+6);
@@ -317,11 +317,18 @@ bool LampRegistry::init(Renderer &r) {
     interpreter_original_=interpreter_hook_.trampoline;
     if(!install(retire_hook_,layout_.retire,reinterpret_cast<void *>(&retire))) { remove(interpreter_hook_);active_=nullptr;return false; }
     retire_original_=retire_hook_.trampoline;installed_=true;
+    // A generator's own op stream, which makes its elements and stops making them while its box is out of the game's
+    // view. Without it a lit lantern's flame copied into its dark copies stops being made while the lit lantern is off
+    // the screen.
+    if(const auto run=discover_generator_run(text); run && install(generator_hook_,run,reinterpret_cast<void *>(&run_generator))) {
+        generator_original_=generator_hook_.trampoline;
+        log("native: lamps: generators' own op stream hooked at +0x%x",unsigned(run-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))));
+    } else log("native: lamps: generators' own op stream %s; a lantern's copied flame shows only while the lit lantern is in view",run ? "not hooked" : "not found");
     log("native: M2 authored lamp observer enabled; original scheduler/publication retained");return true;
 }
 void LampRegistry::shutdown() {
     if(!installed_) return;
-    remove(interpreter_hook_);remove(retire_hook_);remove(body_hook_);body_keys_.clear();active_=nullptr;installed_=false;
+    remove(interpreter_hook_);remove(retire_hook_);remove(body_hook_);remove(generator_hook_);body_keys_.clear();active_=nullptr;installed_=false;
     log("native: M2 lamps stopped; generations=%llu retirements=%llu snapshots=%llu",next_generation_,retirements_,snapshots_);
     sources_.clear();bound_.clear();resolved_={};
 }
@@ -392,11 +399,11 @@ LampSource &LampRegistry::touch(uintptr_t object,uintptr_t generator) {
 uint32_t __fastcall LampRegistry::interpret(uintptr_t generator,void *,uintptr_t element) {
     auto self=active_;
     uint64_t generation=0;
-    bool flame=false;
+    int32_t flame=-1;
     if(self && rd<uintptr_t>(element)==self->layout_.point_vtable) generation=self->touch(element,generator).generation;
-    else if(self) { self->meet(generator); flame=self->last_flame_>=0; }
+    else if(self) { self->meet(generator); flame=self->last_flame_; }
     using Original=uint32_t(__thiscall *)(uintptr_t,uintptr_t);
-    const bool outer=running_flame_;
+    const int32_t outer=running_flame_;
     running_flame_=flame;
     const auto result=reinterpret_cast<Original>(interpreter_original_)(generator,element);
     running_flame_=outer;
@@ -404,6 +411,14 @@ uint32_t __fastcall LampRegistry::interpret(uintptr_t generator,void *,uintptr_t
         auto i=self->sources_.find(element);
         if(i!=self->sources_.end() && i->second.generation==generation) self->capture(i->second);
     }
+    return result;
+}
+uint32_t __fastcall LampRegistry::run_generator(uintptr_t generator,void *,uint32_t arg) {
+    const int32_t outer=running_flame_;
+    running_flame_=active_ ? active_->listed_flame(generator) : -1;   // (listed before its first element runs: the lit lantern may never have been in view)
+    using Original=uint32_t(__thiscall *)(uintptr_t,uint32_t);
+    const auto result=reinterpret_cast<Original>(generator_original_)(generator,arg);
+    running_flame_=outer;
     return result;
 }
 LampRegistry::File *LampRegistry::file_of(uintptr_t root) {
@@ -501,11 +516,14 @@ int32_t LampRegistry::list(uintptr_t root,uint32_t tag,uint32_t folder,uint32_t 
         LampFlame &f=flames_[i];
         if(f.shown==shown && f.sheet==sheet && f.at.x==at.x && f.at.y==at.y && f.at.z==at.z) {
             if(glow!=GlowLamp && f.glow!=glow) { f.glow=glow;++flames_version_; }   // (first met as the game ran it, then read whole)
+            // (recalled from an earlier session without its names, then met in its part's file: its names now)
+            if(f.folder==fourcc("lrnd") && folder!=f.folder) { f.tag=tag;f.folder=folder;f.lamp=flame_is_lamp(shown,sheet,folder);++flames_version_; }
             return int32_t(i);
         }
     }
     LampFlame f;
     f.id=++next_flame_;f.root=root;f.tag=tag;f.folder=folder;f.shown=shown;f.sheet=sheet;f.switched=switched;f.at=at;f.glow=glow;
+    f.lamp=flame_is_lamp(shown,sheet,folder);
     flames_.push_back(f);++flames_version_;
     return int32_t(flames_.size()-1);
 }
@@ -607,22 +625,27 @@ void LampRegistry::meet(uintptr_t generator) {
     const auto frame=renderer_ ? renderer_->frame : 0;
     if(generator==last_met_) { if(last_flame_>=0) flames_[size_t(last_flame_)].seen_frame=frame; return; }
     if(files_.empty()) return;   // (no light has shown the layout to hold here yet, or which files are scenery's)
+    const int32_t listed=listed_flame(generator);
+    last_met_=generator;last_flame_=listed;
+    if(listed>=0) {
+        LampFlame &f=flames_[size_t(listed)];
+        f.seen_frame=frame;
+        if(!f.ran) { f.ran=true;++flames_version_; }
+    }
+}
+int32_t LampRegistry::listed_flame(uintptr_t generator) {
+    if(files_.empty()) return -1;
     auto &m=met(generator);
     if(!m.listed) {
         m.listed=true;
         HitchScope hitch(g_hitch.lamps);
-        Reader &readable=frame_reader(frame);Setup setup{};uint32_t tags[8]{};uintptr_t root=0;
+        Reader &readable=frame_reader(renderer_ ? renderer_->frame : 0);Setup setup{};uint32_t tags[8]{};uintptr_t root=0;
         if(read_setup(readable,generator,layout_.stream,setup) && placed(setup)) {
             const unsigned levels=chain(readable,generator,tags,root);
             if(levels && file_of(root)) m.flame=flame(root,tags,levels,setup.shown,setup.makes==0x0e,setup.at);
         }
     }
-    last_met_=generator;last_flame_=m.flame;
-    if(m.flame>=0) {
-        LampFlame &f=flames_[size_t(m.flame)];
-        f.seen_frame=frame;
-        if(!f.ran) { f.ran=true;++flames_version_; }
-    }
+    return m.flame;
 }
 LampRegistry::Met &LampRegistry::met(uintptr_t generator) {
     const auto tag=rd<uint32_t>(generator+kName);const auto setup_at=rd<uintptr_t>(generator+layout_.stream-4);

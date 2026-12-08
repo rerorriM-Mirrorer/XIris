@@ -1,6 +1,8 @@
 #pragma once
 #include "scenery_assets.hpp"
+#include "flame_table.hpp"
 #include <cstdio>
+#include <memory_resource>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -44,6 +46,7 @@ struct LampFlame {
     bool ran=false;                    // the game has run it (or a copy of it) since the zone was entered
     bool learned=false;                // a town part's, and in the file of what earlier sessions learned (or from it)
     uint8_t glow=GlowLamp;             // what it is painted as (LampGlow; a lamp where its file was not read whole)
+    bool lamp=false;                   // a flame or a lamp by the whole game's list (flame_is_lamp; look's lamps_flames)
     // The light the game gives this flame's lamp when its part of the town is loaded, at full strength (power 0: none
     // known): its reach, its power, its colour, and whether it has no schedule (lit by day as at night). Our lamp for
     // it carries this light while the part is not loaded.
@@ -98,27 +101,33 @@ public:
     bool observing_bodies() const { return body_hook_.target!=0; }
     const std::array<uint32_t,4> *body_keys(uintptr_t actor) const { const auto i=body_keys_.find(actor);return i==body_keys_.end()?nullptr:&i->second; }
     uint32_t body_slots() const { return body_slots_; } // actor offset of copied light slot 1 (stride 0x68)
-    // True while the game runs the op stream of a lamp's flame or glow of a scenery data file (a listed flame): the
-    // effects' distance fade (Device's effect_distance) lets such lamps fade out farther away.
-    static bool running_flame() { return running_flame_; }
+    // True while the game runs the op stream of a lamp's flame or glow of a scenery data file (a listed flame), an
+    // element's or its generator's own (the one that makes the elements): the effects' distance fade (Device's
+    // effect_distance) lets such lamps fade out farther away.
+    static bool running_flame() { return running_flame_>=0; }
+    // ... which flame (its index in flames(); -1: none): a lit lantern's flame copied into its dark copies stays in the
+    // game's view tests (Device's flame_kept).
+    static int32_t running_flame_index() { return running_flame_; }
     // Whether a generator is such a lamp's, run or not (the game's emitter range, Device's lamp_emitter_distance).
     // Lists and marks nothing.
     static bool zone_lamp(uintptr_t generator);
     // The listed flame a generator the game ran is (its index in flames(); -1: none, or not met yet). Lists nothing.
     static int32_t flame_of(uintptr_t generator);
 private:
-    static inline bool running_flame_=false;
+    static inline int32_t running_flame_=-1;
     struct Hook { uintptr_t target=0,trampoline=0; void *callback=nullptr; uint8_t saved[6]{}; };
     struct Bound { uint32_t key=0; unsigned sources=0; uint8_t pools=0; LampSource source{}; D3DLIGHT8 light{}; bool ready=false; };
     Renderer *renderer_=nullptr;
     LampLayout layout_{};
-    Hook interpreter_hook_{},retire_hook_{},body_hook_{};
+    Hook interpreter_hook_{},retire_hook_{},body_hook_{},generator_hook_{};
     std::unordered_map<uintptr_t,std::array<uint32_t,4>> body_keys_;
     uint32_t body_slots_=0;
     static uintptr_t body_original_;
     static void __fastcall copy_body_lights(uintptr_t actor,void *,const uintptr_t *lights);
     std::unordered_map<uintptr_t,LampSource> sources_;
-    std::unordered_map<uint32_t,Bound> bound_;
+    // Made anew in every begin(): its records come from a pool that keeps them, not from the heap each frame.
+    std::pmr::unsynchronized_pool_resource bound_pool_;
+    std::pmr::unordered_map<uint32_t,Bound> bound_{&bound_pool_};
     std::array<std::array<uint32_t,256>,2> references_{};
     // Each pool reference resolved once per frame in begin(); pieces share their lamps, so look-ups are per piece.
     std::array<std::array<const Bound *,256>,2> resolved_{};
@@ -126,8 +135,9 @@ private:
     uint64_t next_generation_=0,epoch_=0,retirements_=0,snapshots_=0;
     bool installed_=false,eye_fade_=true;   // native.vr_lamp_fade (0: eyes keep the unfaded lamp power)
     static LampRegistry *active_;
-    static uintptr_t interpreter_original_,retire_original_;
+    static uintptr_t interpreter_original_,retire_original_,generator_original_;
     static uint32_t __fastcall interpret(uintptr_t generator,void *,uintptr_t element);
+    static uint32_t __fastcall run_generator(uintptr_t generator,void *,uint32_t arg);
     static void __fastcall retire(uintptr_t object,void *);
     // Flames. A scenery data file, known by its top resource (and that one's name and first link, should the game put
     // another file at the same address): `generators` holds every generator of it once it is read whole.
@@ -169,6 +179,9 @@ private:
     int32_t flame(uintptr_t root,const uint32_t tags[8],unsigned levels,uint32_t shown,bool sheet,const DirectX::XMFLOAT3 &at,uint8_t glow=GlowLamp);
     Met &met(uintptr_t generator);   // its entry (anew when its name or setup block changed)
     static bool picture_tags(const uint32_t tags[8],unsigned levels);   // a placed picture's chain of names (not weather's)
+    // The listed flame a generator is (its index in flames(); -1: none): looked up once, by its name and setup block,
+    // and listed where it is a placed picture or picture sheet of a scenery data file. Marks nothing as run or seen.
+    int32_t listed_flame(uintptr_t generator);
     void meet(uintptr_t generator);
     static bool install(Hook &hook,uintptr_t target,void *callback);
     static void remove(Hook &hook);

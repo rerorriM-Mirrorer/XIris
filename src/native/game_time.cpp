@@ -51,6 +51,32 @@ const char *other_frame_tool() {
 }
 }
 
+size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t answer) {
+    const auto calls = tick_calls(text, ticks);
+    uint8_t pad_bytes[2][5];
+    bool ok = !calls.empty();
+    for (int i = 0; i < 2; ++i) {
+        const uintptr_t pad = ticks[i] + kTickLength;
+        std::memcpy(pad_bytes[i], reinterpret_cast<const void *>(pad), 5);
+        uint8_t jump[5] = {0xE9};
+        const uint32_t to = uint32_t(answer - (pad + 5));
+        std::memcpy(jump + 1, &to, 4);
+        ok = ok && game::write_code(pad, jump, 5);
+    }
+    size_t moved = 0;
+    for (; ok && moved < calls.size(); ++moved) {
+        const uintptr_t tick = text.branch(calls[moved]);
+        if (!move_call(calls[moved], tick, tick + kTickLength)) { ok = false; break; }
+    }
+    if (ok) return moved;
+    while (moved--) {   // all or none (a call that failed stays as it was)
+        const uintptr_t entry = text.branch(calls[moved]);
+        move_call(calls[moved], entry, entry - kTickLength);
+    }
+    for (int i = 0; i < 2; ++i) game::write_code(ticks[i] + kTickLength, pad_bytes[i], 5);
+    return 0;
+}
+
 bool GameTime::installed_ = false, GameTime::other_tool_ = false;
 const char *GameTime::why_ = "not started";
 unsigned GameTime::routines_ = 0;
@@ -81,31 +107,9 @@ void GameTime::init() {
     std::string left_out;
     unsigned present = 0;
     const unsigned in = smooth_install(text, sites_.app_slot, sites_.tick, present, left_out);
-    // The tick functions: a jump to ours in the padding after each, then the game's calls of them sent to that jump. The
-    // functions stay as the game has them: other tools find them by their first bytes (Nameplate, TrueFPS). The calls are
-    // found now, after smooth motion has taken the ones it answers itself.
-    const auto calls = tick_calls(text, sites_.tick);
-    uint8_t pad_bytes[2][5];
-    bool ok = !calls.empty();
-    for (int i = 0; i < 2; ++i) {
-        const uintptr_t pad = sites_.tick[i] + kTickLength;
-        std::memcpy(pad_bytes[i], reinterpret_cast<const void *>(pad), 5);
-        uint8_t jump[5] = {0xE9};
-        const uint32_t to = uint32_t(reinterpret_cast<uintptr_t>(&tick_stub) - (pad + 5));
-        std::memcpy(jump + 1, &to, 4);
-        ok = ok && game::write_code(pad, jump, 5);
-    }
-    size_t moved = 0;
-    for (; ok && moved < calls.size(); ++moved) {
-        const uintptr_t tick = text.branch(calls[moved]);
-        if (!move_call(calls[moved], tick, tick + kTickLength)) { ok = false; break; }
-    }
-    if (!ok) {   // all or none (a call that failed stays as it was)
-        while (moved--) {
-            const uintptr_t entry = text.branch(calls[moved]);
-            move_call(calls[moved], entry, entry - kTickLength);
-        }
-        for (int i = 0; i < 2; ++i) game::write_code(sites_.tick[i] + kTickLength, pad_bytes[i], 5);
+    // The tick functions answer through ours. The calls are found now, after smooth motion has taken the ones it answers itself.
+    const size_t calls = tick_calls_move(text, sites_.tick, reinterpret_cast<uintptr_t>(&tick_stub));
+    if (!calls) {
         why_ = "its tick functions could not be written";
         log("native: frame rate: the game's timing stays as it has it (its tick functions could not be written)"); return;
     }
@@ -126,7 +130,7 @@ void GameTime::init() {
     why_ = nullptr;
     log("native: frame rate: XIris keeps the game's time (tick functions at RVA 0x%X and 0x%X, their %zu calls, movement at "
         "0x%X; %s); smooth motion: %u of the %u routines this client has%s%s", unsigned(sites_.tick[0] - base),
-        unsigned(sites_.tick[1] - base), calls.size(), unsigned(sites_.move - base),
+        unsigned(sites_.tick[1] - base), calls, unsigned(sites_.move - base),
         timer_ ? "high-resolution timer" : "no high-resolution timer: Sleep", in, present,
         left_out.empty() ? "" : "; left as the game has them: ", left_out.c_str());
     routines_ = present;

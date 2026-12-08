@@ -18,7 +18,6 @@ NVSDK_NGX_PerfQuality_Value quality(unsigned mode) {
 bool Sr::fail(const char *what, unsigned result) {
     result_ = result;
     snprintf(why_text_, sizeof why_text_, "%s (0x%08X)", what, result);
-    why_ = why_text_;
     if (FILE *log = ngx_log()) {
         fprintf(log, "sr: %s\n", why_text_);
         fflush(log);
@@ -47,7 +46,6 @@ bool Sr::start(Ngx &ngx) {
     if (NVSDK_NGX_FAILED(r))
         return fail("NGX gave no parameter block", unsigned(r));
     params_ = params;
-    why_ = "started";
     return true;
 }
 
@@ -93,7 +91,6 @@ bool Sr::create(ID3D12GraphicsCommandList *list, unsigned render_w, unsigned ren
     render_w_ = render_w, render_h_ = render_h, output_w_ = output_w, output_h_ = output_h;
     preset_ = mode == SrPerformance ? NVSDK_NGX_DLSS_Hint_Render_Preset_M : NVSDK_NGX_DLSS_Hint_Render_Preset_K;
     result_ = unsigned(r);
-    why_ = "in use";
     return true;
 }
 
@@ -138,6 +135,5 @@ void Sr::shutdown() {
         NVSDK_NGX_D3D12_DestroyParameters(P(params_));
     params_ = nullptr;
     ngx_ = nullptr;
-    why_ = "not started";
 }
 }

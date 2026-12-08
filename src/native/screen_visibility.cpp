@@ -1,6 +1,6 @@
 #include "screen_visibility.hpp"
 #include "client_discovery.hpp"
-#if defined(XI12_SCENE_DEBUG) && defined(XI12_ACTOR_HANDOFF)
+#ifdef XI12_SCENE_DEBUG
 #include "character_eye_visibility.hpp"
 #endif
 #include "native.hpp"
@@ -858,7 +858,7 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
     OtherCaller *oc = kind == Other ? other_caller(caller) : nullptr;
     if (oc)
         ++oc->tests;
-    if (frame >= logged + 1800) {
+    if (mode == 2 && frame >= logged + 1800) {   // (the audit's: in play these lines pushed useful ones out of the log)
         logged = frame;
         log_stats("running");
     }
@@ -924,7 +924,7 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
     active = &ctx;
     const uint32_t answer = game();
     active = nullptr;
-#if defined(XI12_SCENE_DEBUG) && defined(XI12_ACTOR_HANDOFF)
+#ifdef XI12_SCENE_DEBUG
     if(mode==2 && (kind==Character || kind==Door || kind==Glow)){
         float depth;memcpy(&depth,&z,4);
         static uint32_t logged_w=0,logged_h=0;

@@ -67,6 +67,9 @@ int main() {
         CHECK(same(shape, 0, s[0].vertices.data(), 192) && same(shape, 192, s[0].indices.data(), 24));
         CHECK(same(shape, part, s[3].vertices.data(), 192) && same(shape, part + 192, s[3].indices.data(), 24));
         CHECK(at<uint32_t>(shape, 24) == 0xFFFFFFFF && at<float>(shape, 48 + 28) == 1.f);   // colour at +24, uv at +28
+        // the bounds: a sphere round both squares (the side-2 one reaches 2, 2)
+        CHECK(close_to(shape.bounds[0], 1) && close_to(shape.bounds[1], 1) && close_to(shape.bounds[2], 0) &&
+              close_to(shape.bounds[3], std::sqrt(2.f)));
     }
     // Poses: the vertices and indices once, then every pose asked for (pose k at pose_offset + k x vertices x 12); a still
     // part in the same shape has none.
@@ -83,6 +86,8 @@ int main() {
         CHECK(shape.bytes.size() == 2 * (192 + 24) + 3 * 48);
         CHECK(same(shape, 192, s[0].indices.data(), 24));
         CHECK(same(shape, 0, s[0].vertices.data(), 192));   // the attribute stream keeps the vertices' own positions
+        // the bounds take in every pose sent (pose 2 lifted by 2)
+        CHECK(close_to(shape.bounds[0], 0.5f) && close_to(shape.bounds[1], 1.5f) && close_to(shape.bounds[3], std::sqrt(2.5f)));
         // M4: the one pose it wants, as a single block.
         CHECK(!pack_rt_shape(s, t.data(), 2, 1, false, shape));
         CHECK(shape.geometry[0].pose_offset == 216 && same(shape, 216, s[0].poses[2].data(), 48));

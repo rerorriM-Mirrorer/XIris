@@ -1,11 +1,12 @@
 #include "scene_registry.hpp"
-#if defined(XI12_ACTOR_HANDOFF) && !defined(XI12_TEST_ACTOR_ANIMATION)
+#ifndef XI12_TEST_ACTOR_ANIMATION
 #include "actor_handoff.hpp"
 #endif
 #include "scene_actor_visibility.hpp"
 #include "lamps.hpp"
 #include "xi.hpp"
 #include <algorithm>
+#include <new>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -53,7 +54,7 @@ uint64_t key(SceneFamily family, uintptr_t p) {
     return (uint64_t(unsigned(family) + 1) << 56) | p;
 }
 XMFLOAT4X4 identity() { XMFLOAT4X4 m; XMStoreFloat4x4(&m, XMMatrixIdentity()); return m; }
-#if defined(XI12_SCENE_DEBUG) || defined(XI12_SCENE_INSPECTOR)
+#ifdef XI12_SCENE_DEBUG
 const char *families[]{"scenery", "wind", "fixed", "transport", "actor"};
 #endif
 // Exponent-bit tests: std::isfinite on float is an out-of-line call in this build (_fdtest), and the moving-zone pass
@@ -312,7 +313,10 @@ void SceneRegistry::clear() {
     empty_zone_since = 0;
     retirements += objects.size(); objects.clear(); actor_objects.clear(); assets.clear(); surface_assets.clear(); area_inputs.clear(); local_inputs.clear(); ++local_generation;
     local_light_tables={}; view_grid={}; view_ready=false; view_distance_only=false; view_has_lists=false; view_error_logged=false; view_native_list=0; view_list_found=0;
-    view_compare_frame=view_audit_frame=UINT64_MAX;view_compare_list=UINTPTR_MAX;view_eye_ready[0]=view_eye_ready[1]=false;
+    view_audit_frame=UINT64_MAX;view_eye_ready[0]=view_eye_ready[1]=false;
+#ifdef XI12_SCENE_DEBUG
+    view_compare_frame=UINT64_MAX;view_compare_list=UINTPTR_MAX;
+#endif
     if(lamps) lamps->new_scene();
     ++pool_generation; if(lamps) lamps->begin(pool_generation,frame,local_light_tables,scenery_layout,input_layout);
 #ifdef XI12_SCENE_DEBUG
@@ -324,7 +328,7 @@ void SceneRegistry::clear() {
 #ifdef XI12_SCENE_DEBUG
     texture_check_ticks=texture_check_max=0;texture_check_samples=texture_check_slots=0;
 #endif
-    static_bounds_any = false; max_own_distance = 0; state_key_ready = false; grid_epoch = UINT64_MAX;
+    max_own_distance = 0; state_key_ready = false; grid_epoch = UINT64_MAX;
     renderer = 0; pools = {}; in_world = false; ++epoch;
 }
 SceneObject &SceneRegistry::touch(SceneFamily family, uintptr_t producer, uint32_t id) {
@@ -396,6 +400,113 @@ uint64_t lamp_glass_surfaces(const std::vector<std::vector<XMFLOAT3>> &surfaces,
     for(const int i:which) if(i>=0) mask|=uint64_t(1)<<i;
     return mask;
 }
+std::vector<ModelLamp> model_lamps(const std::vector<LampModelPiece> &pieces,const std::vector<XMFLOAT3> &lamps,
+    const std::vector<XMFLOAT3> &flames,const std::vector<XMFLOAT3> &lights) {
+    constexpr float kMargin=0.1f,kAgree=0.3f,kLong=8.f,kAcross=3.2f,kSame=2.f,kOwn=4.f;
+    constexpr size_t kCopies=3,kDarkEach=8;
+    const auto d2=[](const XMFLOAT3 &a,const XMFLOAT3 &b) { const float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z; return x*x+y*y+z*z; };
+    const auto near_any=[&](const std::vector<XMFLOAT3> &list,const XMFLOAT3 &at,float reach) {
+        return std::any_of(list.begin(),list.end(),[&](const XMFLOAT3 &p) { return d2(p,at)<=reach*reach; });
+    };
+    const auto axis=[](const LampModelPiece &p,int a) { return sqrtf(p.world.m[a][0]*p.world.m[a][0]+p.world.m[a][1]*p.world.m[a][1]+p.world.m[a][2]*p.world.m[a][2]); };
+    const auto origin=[](const LampModelPiece &p) { return XMFLOAT3{p.world._41,p.world._42,p.world._43}; };
+    std::map<std::string,std::vector<uint32_t>> models;   // the lamp-sized models: their copies (in order: the same lamps every time)
+    for(uint32_t i=0;i<pieces.size();++i) {
+        const auto &p=pieces[i];
+        if(!p.model || !p.model[0]) continue;
+        float side[3]{axis(p,0)*(p.hi.x-p.lo.x),axis(p,1)*(p.hi.y-p.lo.y),axis(p,2)*(p.hi.z-p.lo.z)};
+        std::sort(side,side+3);
+        if(side[0]>=0 && side[2]<=kLong && side[1]<=kAcross) models[p.model].push_back(i);
+    }
+    struct Held { uint32_t piece,lamp; XMFLOAT3 local; };
+    struct Place { XMFLOAT3 local; std::vector<Held> holders; };
+    std::vector<Held> held;
+    std::vector<Place> places;
+    std::vector<ModelLamp> out;
+    for(const auto &[name,copies]:models) {
+        if(copies.size()<=kCopies) continue;   // (3 copies lit and one dark at least)
+        held.clear(); places.clear();
+        for(const uint32_t i:copies) {   // the lit lamps each copy holds, where in the model
+            const auto &p=pieces[i];
+            const XMMATRIX world=XMLoadFloat4x4(&p.world);
+            XMVECTOR det;
+            const XMMATRIX inverse=XMMatrixInverse(&det,world);
+            if(!(fabsf(XMVectorGetX(det))>1e-12f)) continue;
+            const float m[3]{kMargin/axis(p,0),kMargin/axis(p,1),kMargin/axis(p,2)};
+            const float fx=(std::max)(fabsf(p.lo.x),fabsf(p.hi.x))*axis(p,0),fy=(std::max)(fabsf(p.lo.y),fabsf(p.hi.y))*axis(p,1),
+                fz=(std::max)(fabsf(p.lo.z),fabsf(p.hi.z))*axis(p,2),reach=kMargin+sqrtf(fx*fx+fy*fy+fz*fz);   // (its box's farthest corner)
+            for(uint32_t k=0;k<lamps.size();++k) {
+                if(d2(lamps[k],origin(p))>reach*reach) continue;
+                XMFLOAT3 q; XMStoreFloat3(&q,XMVector3TransformCoord(XMLoadFloat3(&lamps[k]),inverse));
+                if(q.x>=p.lo.x-m[0] && q.x<=p.hi.x+m[0] && q.y>=p.lo.y-m[1] && q.y<=p.hi.y+m[1] && q.z>=p.lo.z-m[2] && q.z<=p.hi.z+m[2])
+                    held.push_back({i,k,q});
+            }
+        }
+        size_t holding=0;   // (the copies holding any lit lamp)
+        for(size_t k=0;k<held.size();++k) holding+=std::none_of(held.begin(),held.begin()+k,[&](const Held &x) { return x.piece==held[k].piece; });
+        for(const Held &h:held) {   // the places of the model 3 copies or more hold a lamp at
+            if(std::any_of(places.begin(),places.end(),[&](const Place &s) { return d2(s.local,h.local)<=kAgree*kAgree; })) continue;
+            Place s{h.local,{}};
+            for(const Held &g:held) if(d2(g.local,h.local)<=kAgree*kAgree &&
+                std::none_of(s.holders.begin(),s.holders.end(),[&](const Held &x) { return x.piece==g.piece; })) s.holders.push_back(g);
+            // ... more than half the copies holding a lamp anywhere in it (a box the game drops around this and that, a
+            // table or a wall, holds lamps all over), and at most 8 copies without one for each with (a column or pole
+            // placed 200 times, 3 of them with a lamp by them; a lamp's model: Gusgen Mines' 282 lamps, 112 lit).
+            if(s.holders.size()>=kCopies && 2*s.holders.size()>holding && copies.size()-s.holders.size()<=kDarkEach*s.holders.size())
+                places.push_back(std::move(s));
+        }
+        for(const uint32_t i:copies) for(const Place &s:places) {   // the copies dark there
+            if(std::any_of(s.holders.begin(),s.holders.end(),[&](const Held &x) { return x.piece==i; })) continue;
+            XMFLOAT3 at; XMStoreFloat3(&at,XMVector3TransformCoord(XMLoadFloat3(&s.local),XMLoadFloat4x4(&pieces[i].world)));
+            if(!std::isfinite(at.x+at.y+at.z) || near_any(flames,at,kSame) || near_any(lights,at,kOwn) ||
+                std::any_of(out.begin(),out.end(),[&](const ModelLamp &l) { return d2(l.at,at)<=kSame*kSame; })) continue;
+            const Held *twin=&s.holders[0];
+            for(const Held &x:s.holders) if(d2(origin(pieces[x.piece]),origin(pieces[i]))<d2(origin(pieces[twin->piece]),origin(pieces[i]))) twin=&x;
+            out.push_back({i,twin->lamp,twin->piece,at});
+        }
+    }
+    return out;
+}
+bool lamp_copy_place(const XMFLOAT4X4 &lit,const XMFLOAT4X4 &dark,const XMFLOAT3 &at,XMFLOAT3 &out) {
+    XMVECTOR det;
+    const XMMATRIX back=XMMatrixInverse(&det,XMLoadFloat4x4(&lit));
+    if(!(fabsf(XMVectorGetX(det))>1e-12f)) return false;
+    XMStoreFloat3(&out,XMVector3TransformCoord(XMVector3TransformCoord(XMLoadFloat3(&at),back),XMLoadFloat4x4(&dark)));
+    return std::isfinite(out.x+out.y+out.z);
+}
+bool moved_draw_world(const XMFLOAT4X4 &world,const XMFLOAT4X4 &view,const XMFLOAT4X4 &camera,const XMFLOAT3 &offset,XMFLOAT4X4 &out) {
+    XMVECTOR det;
+    const XMMATRIX v=XMLoadFloat4x4(&view),back=XMMatrixInverse(&det,v);
+    if(!(fabsf(XMVectorGetX(det))>1e-12f)) return false;
+    // (in the view's space the place moves by the offset turned as the camera turns the world: then back out of the view)
+    const XMVECTOR seen=XMVector3TransformNormal(XMLoadFloat3(&offset),XMLoadFloat4x4(&camera));
+    XMStoreFloat4x4(&out,XMLoadFloat4x4(&world)*v*XMMatrixTranslationFromVector(seen)*back);
+    return true;
+}
+bool unpushed_card(const XMFLOAT4X4 &built,const XMFLOAT3 &centre,bool flip,float cutoff,XMFLOAT4X4 &out) {
+    // (the push: depth to -cutoff, x, y, width and height times cutoff/depth, y turned over)
+    const float d=centre.z;
+    if(!(cutoff>0) || !(fabsf(d)<cutoff) || d==0 || !(fabsf(built._43+cutoff)<=cutoff*1e-3f)) return false;
+    const float s=cutoff/d;
+    out=built; out._11/=s; out._22/=s;
+    out._41=centre.x; out._42=flip?-centre.y:centre.y; out._43=flip?-d:d;
+    return true;
+}
+bool card_draw_world(const XMFLOAT4X4 &world,const XMFLOAT4X4 &built,const XMFLOAT4X4 &card,XMFLOAT4X4 &out) {
+    if(!memcmp(&world,&built,sizeof world)) { out=card; return true; }   // (the card's own draw: a flat card has no inverse)
+    XMVECTOR det;
+    const XMMATRIX back=XMMatrixInverse(&det,XMLoadFloat4x4(&built));
+    if(!(fabsf(XMVectorGetX(det))>1e-12f)) return false;
+    XMStoreFloat4x4(&out,XMLoadFloat4x4(&world)*back*XMLoadFloat4x4(&card));
+    return true;
+}
+bool ball_in_view(const XMFLOAT3 &at,float reach,const XMFLOAT4X4 &view,const XMFLOAT4X4 &projection) {
+    if(fabsf(projection._34)!=1.f) return true;
+    XMFLOAT4 c;   // (w: the distance ahead of the camera; a side of the view is the plane x = w, its normal (_11, _31 + _34))
+    XMStoreFloat4(&c,XMVector4Transform(XMVectorSetW(XMVector3TransformCoord(XMLoadFloat3(&at),XMLoadFloat4x4(&view)),1.f),XMLoadFloat4x4(&projection)));
+    const float x=reach*(fabsf(projection._11)+fabsf(projection._31)+1.f),y=reach*(fabsf(projection._22)+fabsf(projection._32)+1.f);
+    return c.w>-reach && c.x-c.w<=x && -c.x-c.w<=x && c.y-c.w<=y && -c.y-c.w<=y;
+}
 namespace {
 int64_t lamp_cell(float v) { return int64_t(std::floor(v*8.f)); }
 uint64_t lamp_key(int64_t x,int64_t y,int64_t z) { return uint64_t(x&0x1fffff)|uint64_t(y&0x1fffff)<<21|uint64_t(z&0x1fffff)<<42; }
@@ -410,6 +521,10 @@ void SceneRegistry::lamp_places_fresh() const {
     if(hash==lamp_places_hash && lamp_places_size==flames.size()) return;
     lamp_places_hash=hash; lamp_places_size=flames.size(); ++lamp_places_stamp; lamp_places.clear();
     for(uint32_t i=0;i<flames.size();++i) lamp_places.emplace(lamp_key(lamp_cell(flames[i].at.x),lamp_cell(flames[i].at.y),lamp_cell(flames[i].at.z)),i);
+}
+void SceneRegistry::set_model_lamp_places(const std::vector<XMFLOAT3> &places) {
+    if(places.size()==model_lamp_places.size() && (places.empty() || !memcmp(places.data(),model_lamp_places.data(),places.size()*sizeof(XMFLOAT3)))) return;
+    model_lamp_places=places; ++lamp_places_stamp;
 }
 uint64_t SceneRegistry::lamp_glass(const SceneObject &o,const SceneryAsset &asset) const {
     if(!lamp_glass_on || !lamps || o.moving) return 0;
@@ -429,9 +544,9 @@ uint64_t SceneRegistry::lamp_glass(const SceneObject &o,const SceneryAsset &asse
     }
     constexpr float kLocal=1.5f;
     std::vector<XMFLOAT3> near_lamps;
-    for(const auto &f:flames)
-        if(f.at.x>=lo.x-kLocal && f.at.x<=hi.x+kLocal && f.at.y>=lo.y-kLocal && f.at.y<=hi.y+kLocal && f.at.z>=lo.z-kLocal && f.at.z<=hi.z+kLocal)
-            near_lamps.push_back(f.at);
+    const auto within=[&](const XMFLOAT3 &a) { return a.x>=lo.x-kLocal && a.x<=hi.x+kLocal && a.y>=lo.y-kLocal && a.y<=hi.y+kLocal && a.z>=lo.z-kLocal && a.z<=hi.z+kLocal; };
+    for(const auto &f:flames) if(within(f.at)) near_lamps.push_back(f.at);
+    for(const auto &a:model_lamp_places) if(within(a)) near_lamps.push_back(a);   // (a dark copy's lamp of ours: its glass too)
     if(near_lamps.empty()) return 0;
     std::vector<std::vector<XMFLOAT3>> corners((std::min)(asset.surfaces.size(),size_t(64)));
     for(size_t i=0;i<corners.size();++i) {
@@ -529,7 +644,6 @@ void SceneRegistry::compare_native_instance(uintptr_t p) {
         }
     }
 }
-#endif
 void SceneRegistry::compare_native_draw(uintptr_t p,bool fallback) {
     if(!view_compare || !view_ready || view_native_drawn.size()!=size_t(pools[0].count)+pools[1].count) return;
     for(unsigned n=0;n<pools.size();++n) {const auto &pool=pools[n];
@@ -544,10 +658,8 @@ void SceneRegistry::compare_view() {
     const float dx=view_native_eye.x-view_compare_eye.x,dy=view_native_eye.y-view_compare_eye.y,dz=view_native_eye.z-view_compare_eye.z;
     if(view_compare_frame!=UINT64_MAX && frame-view_compare_frame<15 && view_native_list==view_compare_list && dx*dx+dy*dy+dz*dz<.25f) return;
     view_compare_frame=frame;view_compare_list=view_native_list;view_compare_eye=view_native_eye;
-#ifdef XI12_SCENE_DEBUG
     static unsigned audit_logs=0;
     if(audit_logs++<8) log("native: M1 audit compare frame=%llu registry=%p native_instances=%u native_api=%u owned_visits=%u",frame,this,view_native_instances,view_native_api_visits,view_owned_selection_visits);
-#endif
     std::vector<uint8_t> native;
     const auto &pool=pools[0];
     const bool readable=scene_view_native_members(view_has_lists?view_native_list:0,pool.placements,pool.count,layout.placement_step,native);
@@ -572,10 +684,8 @@ void SceneRegistry::compare_view() {
         const bool game_draw=view_native_drawn[index]!=0,owned_draw=view_owned_drawn[index]!=0;
         game_draw_count+=game_draw;owned_draw_count+=owned_draw;
         if(game_draw && !selected)++game_draw_outside_policy;
-#ifdef XI12_SCENE_DEBUG
         const bool visited=index<view_native_visited.size() && view_native_visited[index]!=0;
         game_visit_count+=visited;game_visit_outside_policy+=visited && !selected;policy_not_visited+=selected && !visited;
-#endif
         if(game_draw && !owned_draw){game_draw_only.push_back(index);game_draw_only_fallback+=view_native_fallback[index]!=0;}
         if(owned_draw && !game_draw)owned_draw_only.push_back(index);
     }
@@ -589,42 +699,39 @@ void SceneRegistry::compare_view() {
     for(size_t i=0;i<game_draw_only.size();++i)fprintf(f,"%s%u",i?";":"",game_draw_only[i]);
     fprintf(f,"\",\"");for(size_t i=0;i<owned_draw_only.size();++i)fprintf(f,"%s%u",i?";":"",owned_draw_only[i]);
     fprintf(f,"\",%u,%u,%u,%u,%s,\"",game_draw_only_fallback,view_native_instances,view_native_api_visits,view_owned_selection_visits,readable?"compared":"native_list_unreadable");
-#ifdef XI12_SCENE_DEBUG
     unsigned stages[7]{};for(auto i:game_draw_only) if(i<view_owned_stage.size() && view_owned_stage[i]<7) ++stages[view_owned_stage[i]];
     for(unsigned i=0;i<7;++i)fprintf(f,"%s%u",i?";":"",stages[i]);
-#endif
     fprintf(f,"\",%u,%u,%u,%u\n",game_draw_outside_policy,game_visit_count,game_visit_outside_policy,policy_not_visited);fclose(f);
 }
-void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
-#ifdef XI12_SCENE_DEBUG
-    begin_impl<true>(light, current_frame);
-#else
-    begin_impl<false>(light, current_frame);
 #endif
-}
 // The frame's read of the game's scene reads its memory unchecked, and a model or placement the game frees in the middle of
 // a change can be met before a full pass lets it go (crashes in Escha - Zi'Tah and Rolanberry). A fault
 // there drops our scene instead of taking the game down; it is read anew from the game's own lists the next frame.
-static bool scene_read(SceneRegistry &registry, const ZoneLight *light, uint64_t frame) {
-    __try { registry.begin(light, frame); return true; }
-    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { return false; }
+// So does a read the 32-bit game has no memory left for (its copies of the models' vertices).
+static bool scene_read_whole(SceneRegistry &registry, const ZoneLight *light, uint64_t frame) {
+    try { registry.begin(light, frame); return true; }
+    catch (const std::bad_alloc &) { return false; }
+}
+static const char *scene_read(SceneRegistry &registry, const ZoneLight *light, uint64_t frame) {
+    __try { return scene_read_whole(registry, light, frame) ? nullptr : "had no memory left"; }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { return "met memory the game had freed"; }
 }
 bool SceneRegistry::begin_guarded(const ZoneLight *light, uint64_t current_frame) {
-    if (scene_read(*this, light, current_frame)) return true;
+    if (current_frame < read_retry) return false;
+    const char *fault = scene_read(*this, light, current_frame);
+    if (!fault) { read_run = 0; return true; }
     ++read_faults;
+    // One fault is read anew the next frame. Faults in a row wait longer each time (2, 4 ... 32 frames): the piece the
+    // game freed can stay in its lists for seconds, and a whole zone read every frame until then is a frozen game.
+    read_retry = current_frame + (1ull << (std::min)(read_run++, 5u));
     if (read_faults <= 8 || read_faults % 600 == 0)
-        log("native: the scene read met memory the game had freed (frame %llu, %u so far): the scene is read anew", current_frame, read_faults);
+        log("native: the scene read %s (frame %llu, %u so far): the scene is read anew at frame %llu", fault, current_frame, read_faults, read_retry);
     clear();
     return false;
 }
-#if defined(XI12_SCENE_DEBUG) || defined(XI12_SCENE_INSPECTOR)
-void SceneRegistry::begin_inspection(const ZoneLight *light, uint64_t current_frame) {
-    begin_impl<true>(light, current_frame);
-}
-#endif
-template<bool Inspection> void SceneRegistry::begin_impl(const ZoneLight *light, uint64_t current_frame) {
+void SceneRegistry::begin(const ZoneLight *light, uint64_t current_frame) {
     frame = current_frame; ++snapshot;
-#if defined(XI12_SCENE_DEBUG) && defined(XI12_SCENE_ACTOR_POSE)
+#ifdef XI12_SCENE_DEBUG
     if (lamp_caster_test) for (auto &[key, object] : actor_objects) if (object->entity_id == lamp_caster_test) request_lamp_caster(*object);
 #endif
     if (!light || !light->player || !layout.placement_step) { if (in_world) clear(); return; }
@@ -715,11 +822,11 @@ template<bool Inspection> void SceneRegistry::begin_impl(const ZoneLight *light,
         view_audit_frame=frame;const auto count=size_t(pools[0].count)+pools[1].count;
         view_owned_drawn.assign(count,0);view_eye_drawn[0].assign(count,0);view_eye_drawn[1].assign(count,0);
         view_clip_ready[0]=view_clip_ready[1]=view_clip_ready[2]=false;
-        if(view_compare) {view_native_drawn.assign(count,0);view_native_fallback.assign(count,0);view_native_instances=view_native_api_visits=view_owned_selection_visits=0;
 #ifdef XI12_SCENE_DEBUG
+        if(view_compare) {view_native_drawn.assign(count,0);view_native_fallback.assign(count,0);view_native_instances=view_native_api_visits=view_owned_selection_visits=0;
             view_owned_stage.assign(count,0);view_native_visited.assign(count,0);
-#endif
         }
+#endif
     }
     // A full pass reads every placement. Between full passes only what the game can change is re-read: the game
     // rewrites placement states only in its state pass, which runs on every zone load and building interior load
@@ -893,8 +1000,7 @@ void SceneRegistry::full_pass(const ZoneLight &light) {
 // read once is only re-placed each frame: world, origin, view origin and bounds, and its lamps (they flicker). Swaying
 // pieces too: their pose follows the game's live wind phase, which the views read where they draw (wind_phase), as in
 // ordinary zones. A piece not yet read (or dormant at the last full pass) is read in full.
-// Every active piece is dynamic: never in the still grid or the merged sun-shadow mesh; views and shadow maps take
-// each piece at its current place.
+// Every active piece is dynamic: never in the still grid; views take each piece at its current place.
 void SceneRegistry::moving_pass() {
     if (!pool_moving[0] && !pool_moving[1]) return;
     LARGE_INTEGER start, end;
@@ -914,9 +1020,6 @@ void SceneRegistry::moving_pass() {
             if (slot->listed != snapshot) { slot->listed = snapshot; dynamic.push_back(slot); }
         }
     }
-    // A piece read in full, or a different number of active pieces: the set a merged moving caster mesh was built from
-    // is no longer the set the views see (SceneryRenderer::moving_casters_current).
-    if (reread || pieces != moving_active) { ++moving_layout; moving_active = pieces; }
     QueryPerformanceCounter(&end);
     moving_ticks += end.QuadPart - start.QuadPart; moving_ticks_max = (std::max)(moving_ticks_max, end.QuadPart - start.QuadPart);
     moving_reread += reread;
@@ -1126,11 +1229,10 @@ void SceneRegistry::register_draw_sources(SceneObject &o) {
 }
 #endif
 void SceneRegistry::build_grid() {
-    grid = {}; static_bounds_any = false; max_own_distance = 0; lit.clear();
+    grid = {}; max_own_distance = 0; lit.clear();
     if (!incremental) return;   // every frame is a full pass: views walk every object
     std::vector<const SceneObject *> members;
     float x0 = FLT_MAX, z0 = FLT_MAX, x1 = -FLT_MAX, z1 = -FLT_MAX;
-    auto lower = XMVectorReplicate(FLT_MAX), upper = XMVectorReplicate(-FLT_MAX);
     const auto origin = [&](const SceneObject &o) { return view_ready ? o.view_origin : o.origin; };
     for (auto *o : slots) {
         if (!o || o->dynamic || !o->owned) continue;
@@ -1140,11 +1242,9 @@ void SceneRegistry::build_grid() {
         if (!std::isfinite(p.x) || !std::isfinite(p.z)) continue;
         members.push_back(o);
         x0 = (std::min)(x0, p.x); x1 = (std::max)(x1, p.x); z0 = (std::min)(z0, p.z); z1 = (std::max)(z1, p.z);
-        lower = XMVectorMin(lower, XMLoadFloat3(&o->world_bounds.min)); upper = XMVectorMax(upper, XMLoadFloat3(&o->world_bounds.max));
         if (o->view_own_distance) max_own_distance = (std::max)(max_own_distance, o->view_distance_squared);
     }
     if (members.empty()) return;
-    XMStoreFloat3(&static_bounds.min, lower); XMStoreFloat3(&static_bounds.max, upper); static_bounds_any = true;
     // About 128 cells along the longer side, none smaller than 8 units.
     grid.cell = (std::max)(8.f, (std::max)(x1 - x0, z1 - z0) / 128.f);
     grid.origin_x = x0; grid.origin_z = z0;
@@ -1601,7 +1701,6 @@ SceneObject &SceneRegistry::observe_body(uintptr_t e, uintptr_t actor, bool moun
         if (o.actor != actor) {
             if (actor) ++actor_reloads;
             ++o.asset_generation;
-#ifdef XI12_SCENE_ACTOR_POSE
             // Retain copied data, but never revive source identities after a
             // selector release/reload even when the legacy handoff is off.
             o.native_ready = false; o.native_ready_model = 0;
@@ -1611,7 +1710,6 @@ SceneObject &SceneRegistry::observe_body(uintptr_t e, uintptr_t actor, bool moun
             o.shared_pose.reset(); o.owned_pose_model = o.owned_assets_model = 0;
             o.owned_assets_owner = o.owned_assets_revision = 0;
             o.owned_pose_frame = o.owned_pose_tick = UINT64_MAX;
-#endif
         }
         o.asset_producer = "logical appearance input + resident handoff model / owned CPU geometry copy";
         o.actor = actor;
@@ -1637,7 +1735,6 @@ SceneObject &SceneRegistry::observe_body(uintptr_t e, uintptr_t actor, bool moun
         o.model = mount ? 0 : rd<uint16_t>(e + entity_layout.appearance);
         if (!mount && o.appearance_fingerprint != appearance) {
             o.appearance_fingerprint = appearance; ++o.asset_generation; o.empty_interaction = false; o.interaction_proxy = false;
-#ifdef XI12_SCENE_ACTOR_POSE
             o.native_ready = false; o.native_ready_model = 0;
 #ifdef XI12_SCENE_DEBUG
             o.first_pose_qpc = o.first_assets_qpc = 0;
@@ -1647,15 +1744,10 @@ SceneObject &SceneRegistry::observe_body(uintptr_t e, uintptr_t actor, bool moun
             o.owned_materials = {};
             o.actorless_continuity = false;
             o.shared_pose.reset(); o.owned_pose_model = o.owned_assets_model = 0; o.owned_assets_owner = o.owned_assets_revision = 0; o.owned_pose_frame = o.owned_pose_tick = UINT64_MAX; o.actor_ticks = 0;
-#endif
         }
-#ifdef XI12_SCENE_ACTOR_POSE
         if (!schedule_actor_pose)
-#endif
             o.pose_producer = "existing CPU handoff / resident shadow deformation; no independent animation";
-#ifdef XI12_SCENE_ACTOR_POSE
         if (!o.owned_materials.current(o.actor,o.owned_assets_model,actor_scene_ticks))
-#endif
             o.material_producer = "handoff pass factors/textures fingerprint; original lighting still game-owned";
         if (actor) {
             actors[actor] = o.key;
@@ -1672,7 +1764,7 @@ SceneObject &SceneRegistry::observe_body(uintptr_t e, uintptr_t actor, bool moun
         XMStoreFloat4x4(&o.world, XMMatrixTranslation(o.origin.x, o.origin.y, o.origin.z));
         return o;
 }
-#if defined(XI12_SCENE_DEBUG) || defined(XI12_SCENE_INSPECTOR)
+#ifdef XI12_SCENE_DEBUG
 void SceneRegistry::finish() {
     for (auto &[k, o] : objects) if (o.family == SceneFamily::Actor) {
         if (o.empty_interaction) { o.status = SceneStatus::Empty; o.reason = "empty-interaction; original query and gameplay callbacks retained"; }
@@ -1688,7 +1780,7 @@ SceneObject *SceneRegistry::actor_record(uintptr_t actor) {
     const auto o = objects.find(i->second);
     return o != objects.end() && o->second.actor == actor ? &o->second : nullptr;
 }
-#if defined(XI12_SCENE_DEBUG) || defined(XI12_SCENE_INSPECTOR)
+#ifdef XI12_SCENE_DEBUG
 void SceneRegistry::model_visit(uintptr_t actor) {
     if (auto *o = actor_record(actor)) o->model_visit_frame = frame;
 }
@@ -1702,7 +1794,6 @@ void SceneRegistry::actor_interaction_proxy(uintptr_t actor) {
         o->interaction_proxy = true;
 }
 #endif
-#ifdef XI12_SCENE_ACTOR_POSE
 void SceneRegistry::actor_scene_begin(float delta) {
     ++actor_scene_ticks; actor_scene_delta = delta;
 }
@@ -1905,7 +1996,7 @@ static uint32_t unadmitted_player(const SceneRegistry &r, uintptr_t actor, uint3
     return id && id < 0x1000000u && r.draw_probe_unadmitted_lines < 1500 ? id : 0;
 }
 void SceneRegistry::actor_sky_transform(uintptr_t actor) {
-#if defined(XI12_ACTOR_HANDOFF) && !defined(XI12_TEST_ACTOR_ANIMATION)
+#ifndef XI12_TEST_ACTOR_ANIMATION
     if (auto *o = actor_record(actor)) ActorHandoff::scene_sky_transform(*o);
 #else
     (void)actor;   // the registry tests build without the body handoff (as the include above)
@@ -1994,8 +2085,8 @@ void SceneRegistry::actor_readiness(uintptr_t actor, bool ready) {
     // The game's IsReadComplete (0x100D12E0 in build 0x6A7297F5): a pending body change (+0x8A4), any resource the
     // body has requested and not yet loaded (the list at +0x7E4), the model and one more resource. A body that keeps
     // its model and only waits for a newly requested file (the motion of a weapon draw or sheathe, an emote, a mount;
-    // 2 to 3 frames) is still drawn and posed by the game meanwhile. Our copy of that body stays: the eye and
-    // shadow views keep it, taken from the game's motion while the capture succeeds and moving on our clock when it
+    // 2 to 3 frames) is still drawn and posed by the game meanwhile. Our copy of that body stays: the eye
+    // views keep it, taken from the game's motion while the capture succeeds and moving on our clock when it
     // does not (actor_pose_snapshot; the game can start a new motion in the wait), the main view leaves
     // those frames to the game, and the game's next pose replaces ours. Releasing it here took the body out of both
     // eyes for those frames.
@@ -2025,10 +2116,7 @@ bool SceneRegistry::actor_inputs_ready(uintptr_t actor, uintptr_t model) {
 bool SceneRegistry::actor_background_consumer(const SceneObject &o) const {
     if (!actor_consumers) return true;
     if (o.lamp_caster_frame != UINT64_MAX && o.lamp_caster_frame + 1 >= frame) return true;
-    if (actor_eye_consumer && (o.actor || vr_keep_unloaded_characters)) return true;
-    if (o.entity == actor_local_entity) return actor_local_caster;
-    const auto index = rd<uint32_t>(o.entity + 0x74);
-    return index >= entity_ranges.players && index < entity_ranges.players_end ? actor_remote_caster : actor_npc_caster;
+    return actor_eye_consumer && (o.actor || vr_keep_unloaded_characters);
 }
 void SceneRegistry::actor_tick(uintptr_t actor, uint32_t model, uint32_t manager, uint32_t motion_start) {
     if (!roster_ready) return;
@@ -2153,7 +2241,7 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
         if (!o->owned_animation || o->owned_pose_model != model) {
             auto animation = std::make_unique<OwnedActorAnimation>();
             if (!animation->capture(uint32_t(actor), model, manager, motion_start, &cause)) { o->pose_cause = cause; return; }
-#if defined(XI12_ACTOR_HANDOFF) && !defined(XI12_TEST_ACTOR_ANIMATION)
+#ifndef XI12_TEST_ACTOR_ANIMATION
             if (share_actor_pose) pose = ActorHandoff::scene_shared_pose(*o, model, tick);
 #endif
             if (!pose) pose = animation->evaluate(model);
@@ -2161,7 +2249,7 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
             o->owned_animation = std::move(animation); o->owned_pose_model = model;
         } else {
             if (!o->owned_animation->capture(uint32_t(actor), model, manager, motion_start, &cause)) { o->pose_cause = cause; return; }
-#if defined(XI12_ACTOR_HANDOFF) && !defined(XI12_TEST_ACTOR_ANIMATION)
+#ifndef XI12_TEST_ACTOR_ANIMATION
             if (share_actor_pose) pose = ActorHandoff::scene_shared_pose(*o, model, tick);
 #endif
             if (!pose) pose = o->owned_animation->evaluate(model);
@@ -2197,7 +2285,11 @@ void SceneRegistry::actor_pose_snapshot(uintptr_t actor, uint32_t model, uint32_
 }
 bool SceneRegistry::actor_assets_needed(uintptr_t actor, uintptr_t model, uint64_t owner, uint64_t revision) {
     const auto *o = actor_record(actor);
-    return o && model && (!o->owned_assets || o->owned_assets_model != model || o->owned_assets_owner != owner || o->owned_assets_revision != revision);
+    if (!o || !model) return false;
+    // Refused lately for what its own data holds: reading it all again every tick would end the same way.
+    if (o->refused_assets_model == model && o->refused_assets_owner == owner && o->refused_assets_revision == revision &&
+        o->actor_ticks - o->refused_assets_tick < 30) return false;
+    return !o->owned_assets || o->owned_assets_model != model || o->owned_assets_owner != owner || o->owned_assets_revision != revision;
 }
 void SceneRegistry::actor_assets_snapshot(uintptr_t actor, uintptr_t model, uint64_t owner, uint64_t revision, std::shared_ptr<OwnedActorAssets> assets) {
     if (auto *o = actor_record(actor); o && model && assets && !assets->parts.empty()) {
@@ -2237,8 +2329,11 @@ const char *SceneRegistry::actor_cause(const SceneObject &o) const {
 void SceneRegistry::actor_excluded(uintptr_t actor, const char *cause) {
     if (auto *o = actor_record(actor)) o->pose_cause = cause;
 }
-void SceneRegistry::actor_assets_refused(uintptr_t actor, const char *cause) {
-    if (auto *o = actor_record(actor)) o->assets_cause = cause;
+void SceneRegistry::actor_assets_refused(uintptr_t actor, const char *cause, uintptr_t model, uint64_t owner, uint64_t revision) {
+    auto *o = actor_record(actor);
+    if (!o) return;
+    o->assets_cause = cause;
+    o->refused_assets_model = model; o->refused_assets_owner = owner; o->refused_assets_revision = revision; o->refused_assets_tick = o->actor_ticks;
 }
 void SceneRegistry::step_actor_cloth(SceneObject &o) {
     const auto &assets = *o.owned_assets;
@@ -2342,18 +2437,15 @@ void SceneRegistry::deform_actor_snapshot(SceneObject &o) {
     deformation->assets_owner = o.owned_assets_owner;
     deformation->assets_revision = o.owned_assets_revision; o.owned_deformation = std::move(deformation);
 }
-#endif
 void SceneRegistry::resource_retired(uintptr_t actor) {
     if (auto *o = actor_record(actor)) {
         ++o->asset_generation; o->actor = 0;
-#ifdef XI12_SCENE_ACTOR_POSE
         o->native_ready = false; o->native_ready_model = 0;
         o->owned_materials.release();
         o->shared_pose.reset(); o->owned_pose_model = o->owned_assets_model = 0; o->owned_assets_owner = o->owned_assets_revision = 0; o->owned_pose_frame = o->owned_pose_tick = UINT64_MAX;
-#endif
     }
 }
-#if defined(XI12_SCENE_DEBUG) || defined(XI12_SCENE_INSPECTOR)
+#ifdef XI12_SCENE_DEBUG
 void SceneRegistry::actor_geometry(uintptr_t actor, uintptr_t model, std::shared_ptr<SceneGeometry> geometry, uint64_t material) {
     auto *record = actor_record(actor); if (!record || !geometry || geometry->triangles.empty()) return;
     auto &o = *record;
@@ -2363,8 +2455,6 @@ void SceneRegistry::actor_geometry(uintptr_t actor, uintptr_t model, std::shared
     o.pose_frame = frame; o.geometry_asset_generation = o.asset_generation; o.world_space_geometry = true; o.geometry_origin = o.origin;
     if (o.material_fingerprint != material) { o.material_fingerprint = material; ++o.material_version; }
 }
-#endif
-#ifdef XI12_SCENE_DEBUG
 void SceneRegistry::observe_draw(VertexBuffer8 *buffer, const D3DMATRIX &world) {
     XMFLOAT4X4 matrix; memcpy(&matrix, &world, 64);
     const auto i = draw_sources.find(source_key(uintptr_t(buffer), matrix));
@@ -2386,7 +2476,7 @@ void SceneRegistry::reset_entity(uintptr_t entity) {
         actor_objects.erase(mount); objects.erase(mount);
     } // its mount goes with it
 }
-#if defined(XI12_SCENE_DEBUG) || defined(XI12_SCENE_INSPECTOR)
+#ifdef XI12_SCENE_DEBUG
 void SceneRegistry::dump(const std::wstring &path) const {
     FILE *f = _wfopen(path.c_str(), L"w"); if (!f) return;
     SceneStatusCounts counts{};
@@ -2394,9 +2484,7 @@ void SceneRegistry::dump(const std::wstring &path) const {
     for (const auto &[k,o] : objects) { ++counts[unsigned(o.status)]; hidden += o.hidden; evicted += o.family == SceneFamily::Actor && !o.actor; drawn += o.game_draw_frame == frame; unlocated += o.family == SceneFamily::Actor && !o.transform_frame; }
     fprintf(f, "{\"interaction_proxies\":%zu,", counts[4]);
     fprintf(f, "\"pending_texture_slots\":%zu,", pending_texture_slots.size());
-#ifdef XI12_SCENE_ACTOR_POSE
     fprintf(f, "\"actor_update_ticks\":%llu,\"actor_pose_evaluations\":%llu,\"actor_look_steps\":%llu,", actor_update_ticks, actor_pose_evaluations, actor_look_steps);
-#endif
     fprintf(f, "\"draw_comparison\":\"positive buffer/world or native handoff submit matches only; null is unqualified, not GPU visibility\",\"model_limit\":%d,\"model_selected\":%d,", entity_layout.budget_limit ? rd<int32_t>(entity_layout.budget_limit) : -1, entity_layout.budget_count ? rd<int32_t>(entity_layout.budget_count) : -1);
     fprintf(f, "\"renderer\":%u,\"epoch\":%llu,\"frame\":%llu,\"objects\":%zu,\"current\":%zu,\"stale\":%zu,\"unsupported\":%zu,\"empty\":%zu,\"hidden\":%zu,\"actorless\":%zu,\"game_drawn\":%zu,\"unlocated\":%zu,\"resets\":%llu,\"retirements\":%llu,\"actor_reloads\":%llu,\"coverage\":\"%s\",\"incremental\":%s,\"full_passes\":%llu,\"dynamic\":%zu,\"lit\":%zu,\"grid_members\":%zu,\"entries\":[\n", unsigned(renderer), epoch, frame, objects.size(), counts[0],counts[1],counts[2],counts[3],hidden,evicted,drawn,unlocated,resets,retirements,actor_reloads,coverage_reason,incremental?"true":"false",full_passes,dynamic.size(),lit.size(),grid.members.size());
     bool first = true;
@@ -2406,10 +2494,7 @@ void SceneRegistry::dump(const std::wstring &path) const {
         fprintf(f, "],\"hidden_at_draw\":%s,\"base_hidden\":%s,\"native_hide_word\":%u,\"native_hide_known\":%s,\"native_hidden\":%s,\"classification\":\"%s\"", o.hidden_at_draw?"true":"false", o.base_hidden?"true":"false", unsigned(o.native_hide_word), o.native_hide_known?"true":"false", o.native_hidden?"true":"false", o.empty_interaction?"empty-interaction":o.interaction_proxy?"interaction-proxy":"unclassified");
         if (o.local_light_count || o.eye_local_light_count)
             fprintf(f, ",\"light_keys\":[%u,%u,%u,%u],\"light_count\":%u,\"eye_light_keys\":[%u,%u,%u,%u],\"eye_light_count\":%u", o.local_light_keys[0], o.local_light_keys[1], o.local_light_keys[2], o.local_light_keys[3], o.local_light_count, o.eye_local_light_keys[0], o.eye_local_light_keys[1], o.eye_local_light_keys[2], o.eye_local_light_keys[3], o.eye_local_light_count);
-#if defined(XI12_SCENE_ACTOR_POSE) && defined(XI12_SCENE_DEBUG)
-#ifdef XI12_ACTOR_HANDOFF
         actor_view_fade_dump(f,o); // Primary runtime registry; normal confirmation uses standard transport, not a detached inspector.
-#endif
         fprintf(f, ",\"owned_pose_frame\":%lld,\"owned_pose_bones\":%zu,\"owned_pose_hash\":%llu", o.owned_pose_frame == UINT64_MAX ? -1ll : static_cast<long long>(o.owned_pose_frame), o.owned_pose ? o.owned_pose->matrices.size() / 16 : 0, o.owned_pose ? scene_hash(o.owned_pose->matrices.data(), o.owned_pose->matrices.size() * sizeof(float)) : 0);
         fprintf(f, ",\"actor_ticks\":%llu,\"owned_pose_tick\":%lld,\"native_ready\":%s,\"native_ready_model\":%u", o.actor_ticks, o.owned_pose_tick == UINT64_MAX ? -1ll : static_cast<long long>(o.owned_pose_tick), o.native_ready?"true":"false", unsigned(o.native_ready_model));
         fprintf(f, ",\"consumer_returns\":%llu,\"consumer_return_misses\":%llu", o.consumer_returns, o.consumer_return_misses);
@@ -2501,7 +2586,7 @@ void SceneRegistry::dump(const std::wstring &path) const {
         }
         fprintf(f, ",\"cloth_before\":{\"parity_samples\":%llu,\"parity_samples_over_one_cm\":%llu,\"parity_max_cm\":%.9g,\"parity_last_cm\":%.9g}", o.cloth_parity_before.samples, o.cloth_parity_before.over_one_cm, o.cloth_parity_before.max_cm, o.cloth_parity_before.last_cm);
         fprintf(f, ",\"parity\":{\"samples\":%llu,\"samples_over_one_cm\":%llu,\"max_cm\":%.9g,\"last_cm\":%.9g,\"max_matrix_error\":%.9g,\"rejoin_first_cm\":%.9g}", o.parity.samples, o.parity.over_one_cm, o.parity.max_cm, o.parity.last_cm, o.parity.max_matrix_error, o.parity.rejoin_first_cm);
-#if defined(XI12_ACTOR_HANDOFF) && !defined(XI12_TEST_ACTOR_ANIMATION)
+#ifndef XI12_TEST_ACTOR_ANIMATION
         ActorHandoff::scene_shared_dump(f, o);
 #endif
         { const auto *cause = actor_cause(o); fprintf(f, ",\"owned_cause\":\"%s\"", cause ? cause : ""); }
@@ -2539,11 +2624,8 @@ void SceneRegistry::dump(const std::wstring &path) const {
                 fprintf(f, ",\"pose_compared_words\":%zu,\"pose_unequal_words\":%zu,\"pose_max_abs_error\":%.9g,\"pose_all_finite\":%s", o.owned_pose->matrices.size(), unequal, max_error, finite?"true":"false");
             }
         }
-#endif
         fprintf(f, ",\"owned_scenery\":%s",o.owned?"true":"false");
-#ifdef XI12_SCENE_DEBUG
         fprintf(f, ",\"rigid_native_calls\":%llu,\"rigid_suppressed_draws\":%llu",o.rigid_native_calls,o.rigid_suppressed_draws);
-#endif
         fprintf(f, ",\"lod_assets\":[%u,%u,%u],\"lod_distance\":[%.7g,%.7g],\"reverse_cull\":%s,\"alpha_mode\":%d,\"area\":%u,\"admission\":\"%s\",\"local_light_ids\":[%u,%u,%u,%u],\"local_lights_ready\":%s,\"local_light_count\":%u,\"eye_local_lights_ready\":%s,\"eye_local_light_count\":%u", o.lods[0] ? unsigned(o.lods[0]->source) : 0, o.lods[1] ? unsigned(o.lods[1]->source) : 0, o.lods[2] ? unsigned(o.lods[2]->source) : 0, o.lod_distance[0], o.lod_distance[1], o.reverse_cull?"true":"false", o.alpha_mode, unsigned(o.area), o.admission==SceneryAdmission::NotScenery?"not_scenery":o.admission==SceneryAdmission::Dormant?"dormant":o.admission==SceneryAdmission::Fixed?"fixed":"ordinary",o.local_light_ids[0],o.local_light_ids[1],o.local_light_ids[2],o.local_light_ids[3],o.local_lights_ready?"true":"false",o.local_light_count,o.eye_local_lights_ready?"true":"false",o.eye_local_light_count);
         if (o.family == SceneFamily::Wind) {
             // The sway pose the views draw now: the phase is read live, so no full pass is needed to see it move.
@@ -2563,12 +2645,9 @@ void SceneRegistry::dump(const std::wstring &path) const {
             first_surface = false;
         }
         fprintf(f, "],\"bounds\":[%.9g,%.9g,%.9g,%.9g,%.9g,%.9g],\"groups\":%u,\"parts\":%u,\"plain_primitives\":%llu,\"bump_primitives\":%llu,\"header_hex\":\"", a->bounds.min.x,a->bounds.min.y,a->bounds.min.z,a->bounds.max.x,a->bounds.max.y,a->bounds.max.z,a->groups, a->parts, a->plain_primitives, a->bump_primitives);
-#ifdef XI12_SCENE_DEBUG
         for (auto b : a->header_bytes) fprintf(f, "%02x", b);
-#endif
         fprintf(f, "\"}"); first = false;
     }
-#ifdef XI12_SCENE_DEBUG   // the Step 4 probe uses debug-only helpers; the normal build's inspector dump goes without it
     // Step 4 probe: every roster entity's actor slots (+0xA0..+0xD0) with class, links and model, and the actor
     // updates turned away above. Pointers are only followed after VirtualQuery says the page is readable.
     fprintf(f, "],\"entity_actors\":["); first = true;
@@ -2608,7 +2687,6 @@ void SceneRegistry::dump(const std::wstring &path) const {
             readable(a, 4) ? unsigned(rd<uintptr_t>(a)) : 0u);
         first = false;
     }
-#endif
     fprintf(f, "],\"area_inputs\":["); first = true;
     for (const auto &[area, input] : area_inputs) {
         const auto &d = input.shader_directional.Diffuse; const auto &v = input.shader_directional.Direction; const auto &a = input.shader_ambient;

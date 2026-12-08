@@ -50,11 +50,12 @@ bool start(const wchar_t *directory) {
     if (previous) return previous==1;
     SYSTEMTIME now{}; GetSystemTime(&now);
     wchar_t prefix[MAX_PATH]{};
-    const int n=swprintf_s(prefix,L"%s\\shutdown-%04u%02u%02u-%02u%02u%02u-%03u-%lu",
+    // (_TRUNCATE: a name too long answers -1; swprintf_s ends the program instead, so a long folder closed the game at start)
+    const int n=_snwprintf_s(prefix,_countof(prefix),_TRUNCATE,L"%s\\shutdown-%04u%02u%02u-%02u%02u%02u-%03u-%lu",
         directory,now.wYear,now.wMonth,now.wDay,now.wHour,now.wMinute,now.wSecond,now.wMilliseconds,GetCurrentProcessId());
-    if (n<0 || swprintf_s(dump_path,L"%s.dmp",prefix)<0) { InterlockedExchange(&active,-1); return false; }
+    if (n<0 || _snwprintf_s(dump_path,_countof(dump_path),_TRUNCATE,L"%s.dmp",prefix)<0) { InterlockedExchange(&active,-1); return false; }
     wchar_t log_path[MAX_PATH]{};
-    if (swprintf_s(log_path,L"%s.log",prefix)<0) { InterlockedExchange(&active,-1); return false; }
+    if (_snwprintf_s(log_path,_countof(log_path),_TRUNCATE,L"%s.log",prefix)<0) { InterlockedExchange(&active,-1); return false; }
     trace=CreateFileW(log_path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if (trace==INVALID_HANDLE_VALUE) { InterlockedExchange(&active,-1); return false; }
     const HMODULE library=LoadLibraryExW(L"dbghelp.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);

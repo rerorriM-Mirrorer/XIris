@@ -20,6 +20,7 @@ FramePresenter presenter_;
 Microsoft::WRL::ComPtr<IDirect3DTexture8> framegen_real_[FramePresenter::kSlots], framegen_made_[FramePresenter::kSlots][look::max_between];
 bool framegen_failed_=false;        // the presenter could not start: not tried again until the setting changes
 unsigned framegen_made_frame_=0;    // the made frames the last frame showed (the limit holds the game at 1 / (this + 1) then)
+int window_place_=0;                // the game's window at the last Present: 0 in front, 1 behind another, 2 minimised (changes logged: issue 56)
 unsigned framegen_count_=0;         // the made frames this frame's hand-off asked for (Slot::between)
 bool framegen_cut_=false;           // this frame's hand-off starts its motion afresh: nothing to show between
 UINT helper_between_more_srv_[look::max_between-1]{UINT_MAX,UINT_MAX};   // 3x and 4x: the generation's other made frames
@@ -223,6 +224,7 @@ uint32_t helper_serial_=0;                      // the last "helper on|mark" act
 bool helper_rearm_=false;                       // a new try asked for after a failure
 unsigned helper_auto_tries_=0;                  // new tries made unasked since the last one asked for (three at most)
 ULONGLONG helper_dead_since_=0;                 // when the helper was first seen stopped (GetTickCount64; 0: it is not)
+ULONGLONG helper_ready_since_=0;                // ... and since when it has been at work (0: it is not)
 bool helper_handed_=false;                      // this frame's window pass reads the helper's result
 const char *helper_gate_="off";                 // the gate's last answer (one log line when it changes)
 uint64_t helper_frames_=0, helper_handoffs_=0;  // frames that wanted the helper, and those handed off
@@ -244,7 +246,8 @@ std::unique_ptr<RtAssets> sun_assets_;
 float sun_light_[3]{};
 uint64_t sun_light_frame_=UINT64_MAX;
 // The zone's sun or moon as we shade and trace with it this frame (look_shape_sun; with our own light, where the game's
-// arc gives the light): its colour times sun_fade_ (the horizon fade), toward sun_ray_ (the game's direction, or
+// arc gives the light): its colour times sun_fade_ (the horizon fade; with GI, times the share that is no cave's,
+// 1-cave_share_), toward sun_ray_ (the game's direction, or
 // the crawl's try-outs'; sun_ray_view_ in the world view's space, sun_ray_shaped_ when it is not the game's).
 // sun_light_ and its colour stay the game's: a character's copy of the sun is recognised against them.
 float sun_fade_=1.f,sun_ray_[3]{},sun_ray_view_[3]{};
@@ -261,6 +264,14 @@ uint64_t sun_held_frame_=0,sun_held_epoch_=0;
 float sun_along_=-1.f;
 bool sun_swinging_=false;
 float sun_held_eye_[3]{},sun_held_forward_[3]{};
+// A weather blend between the sun and a cave's light (the game steps its light's direction through it, about half a
+// degree at a time): the sun's last way and fade before it, kept for the zone, are traced through a blend and fade with it;
+// toward the sun it goes out and comes back only when the blend ends. sun_up_: how much of the sun is shown, moving at
+// most from none to all in 2 s either way (the server can turn a blend back before it ends: the game's marker then jumps),
+// never up in a blend toward the cave, down to none in one toward the sun, else up to all.
+float sun_kept_ray_[3]{},sun_kept_fade_=0.f,sun_up_=1.f;
+bool sun_kept_=false,sun_kept_arc_=false,sun_off_arc_said_=false;   // (... whether that way was on the game's arc)
+uint64_t sun_kept_epoch_=UINT64_MAX,sun_up_tick_=0;
 RtAssets::SunStats sun_stats_{};   // what was sent to the helper this frame
 double sun_publish_ms_=0, sun_publish_most_=0;   // the time choosing them took since the last log line: total, the most
 unsigned sun_publish_frames_=0;
@@ -355,6 +366,126 @@ std::vector<uint8_t> flame_by_;
 std::vector<const LampLight *> lights_with_flame_;
 std::vector<AddedLamp> added_lamps_;
 std::vector<uint32_t> crystal_lamps_;   // glowing crystals of a kind the game lights none of: a light of their own (lamps_crystals)
+// Flame-first lamps (lamps_flames, a trial beside the rules above). The lamps of the whole game's list (LampFlame::lamp):
+// each the listed flames within 2 units of its first (a sheet before a flat picture: the flame before its glow), worked
+// out anew when the flames change; and per flame of the zone, whatever it shows, the lamp whose first flame stands
+// within 2 units of it (-1: none), so that the rules above give way to a lamp lit this way. A lamp is lit so once the
+// game has drawn one of its pictures in this zone (effect_flame_note); until then it stays with the rules above.
+// Each kind of such flame (what it shows, sheet or flat, and its folder): the brightest the game has drawn one, and its
+// share of that now, which is its lamps' share of full strength (the game dims and hides a lamp's picture by its own
+// schedule), as kind_gain_ is for the game's lights; 1 until there is a reading. A frame's reading of a kind, the
+// first of these that holds: how bright the game drew one of it within 20 units of the camera (farther off the game
+// fades a picture by the camera's distance); none, where one of it within 20 units stands well inside the picture, is
+// run by the game and has not been drawn for a second (by day the game goes on running a lamp's picture and draws
+// nothing of it: Upper Jeuno's street lamps at a held 12:00; it does the same for a picture behind the camera, which
+// is no reading); full, where it drew one farther off at a twentieth of the kind's brightest or more; none, where such
+// an undrawn one stands farther off, no farther than it has been drawn from (and half a unit). A frame with none of those leaves the
+// share as it was.
+// A lamp's light stands where the game draws its flame (`from`: the place of its first picture that has been drawn and
+// that picture's drawn offset, FlameDrawn::off; worked out again when it has moved a twentieth of a unit), not at the
+// picture's own place: the lamp's glass, as a rule (Lower Jeuno's street lamps).
+// Where that is at a face of a small piece of scenery instead (within a tenth of a unit of the face, or outside
+// it; the piece at most 3.2 units any way, its middle within a unit: a wall lantern whose pictures the game places on
+// the wall it hangs from), it moves to the piece's middle along that way only, and is as wide as the piece (`width`), so
+// that its own body never blocks it, as a crystal's: left on the wall, the light skimmed along it (North Gustaberg's
+// gate lanterns). The middle every way is wrong: a lamp's piece has its arm in it. A brazier's flame stands more than
+// a unit above its stand's middle and keeps its own place.
+// A lamp the game has a light of its own for (one within 4 units of where its flame is drawn) keeps that light, its
+// colour, reach and strength as the game has them, moved to the flame: the game's lights stand where they look right
+// with no shadows (Whitegate's hanging lamps: 1.3 units under the glass), and are a better guide to a lamp's strength
+// than its picture's size (Castle Oztroja's torches: reach 9, power 11; by their flame's size reach 5, power 3). The
+// same for the light the rules above give a dark copy of a lit lamp, its twin's. A lamp with neither in the frame's
+// list gets a light of its own: the game's for its kind where the game lights that kind anywhere, else by its picture.
+// `kind_reach`, `kind_power`, `kind_colour`: the light the game gives its first flame's kind where it lights it
+// (flame_kind_of; 0: nowhere, and its own light is sized by its picture, or in its picture's colour, `tint`: its first
+// picture's as the game draws it, eased; another of its pictures' only until that one is drawn. A lamp's own light in
+// the game's colour for its kind matches its lit neighbours: Whitegate's wall lamps, half of them lit by the game).
+// A lamp with no light of the game's first takes its nearest neighbour's of its own kind that has one, within 40 units:
+// that light as it is in this frame, colour, reach and strength, so the two come on together and look alike (the game
+// shows a lamp's picture before it lights the lamp, and brings its lamps of one kind on at different moments: of two
+// lamps at one door the one with a light of its own came on first). Without such a neighbour its share of full
+// strength is the game's schedule for its kind's lights in this zone where there is a reading (kind_gain_), else its
+// picture's.
+struct FlameLamp { uint32_t first=0; std::vector<uint32_t> flames; float tint[3]{}; DirectX::XMFLOAT3 at{},from{};
+                   float width=0,kind_reach=0,kind_power=0,kind_colour[3]{}; bool placed=false; };
+std::vector<FlameLamp> flame_lamps_;
+std::vector<int32_t> flame_lamp_of_;
+std::vector<uint8_t> flame_glow_;   // (per flame of the zone: a painted glow of the list, not a flame: FlameKindName::glow)
+uint32_t flame_lamps_version_=UINT32_MAX;
+uint64_t flame_lamps_passes_=UINT64_MAX;   // (the scene's pieces they were placed by: its full pass)
+// And what any copy of the kind shows, known once the game has drawn one of it in this zone (`drawn`): how far above
+// its own place it is drawn (`rise`; every copy the same, which way it is turned or not: a pillar's fire 10.9 units up),
+// its size and its colour. A lamp the game has run and not drawn yet is lit by these, at once: its light is there
+// before it comes into view. Not one the server switches, and not a spare at the zone's middle (49 such places in 20
+// zones, which the game moves or switches on by event).
+struct FlameKind { float most=0,share=1,reading=-1; bool off_near=false,far_on=false,off_far=false; uint64_t read_frame=UINT64_MAX;
+                   bool drawn=false; float rise=0,size=0,tint[3]{}; };
+std::unordered_map<uint64_t,FlameKind> flame_kinds_;
+std::unordered_map<uint32_t,float> flame_lamp_power_;   // each such lamp's power (by its first flame's number), eased
+// Since the last 600-frame line: the fewest and most lamps lit this way in a frame, the most that took the place of a
+// light of the game's, and the most pictures in view the game ran without drawing them.
+uint32_t flame_lamps_least_=UINT32_MAX,flame_lamps_most_=0,flame_lamps_took_most_=0,flame_off_most_=0;
+// Lamps the game leaves dark on copies of a lamp's model (lamps_models; model_lamps): each in its scene piece (its key and
+// model), where, and its twin (a light of zone_lights_); worked out anew when the lamp pairing or the zone's pieces change.
+struct PieceLamp { uint64_t piece=0; uint32_t twin=0; DirectX::XMFLOAT3 at{}; char model[17]{}; };
+std::vector<PieceLamp> piece_lamps_;
+uint64_t piece_lamps_inputs_=UINT64_MAX;   // (what they were worked out from: the scene's full pass, the flames, the lights)
+std::unordered_map<uint64_t,float> piece_lamp_power_;   // each one's power (by its piece's key), eased
+std::string piece_lamps_said_="-";   // (what the log last said of them: once a zone, and again when they change)
+uint32_t piece_lamps_runs_=0; double piece_lamps_most_ms_=0;   // (since the last 600-frame line: how often worked out, the slowest)
+// ... and the game's flame in them: each picture of a lit copy's lamp (the game's flames within 1 unit of it, by their index
+// in the lamp registry's list) with, for each dark copy that copies that lamp, the copy's piece and how far the picture
+// moves to stand at the same place of the dark copy (lamp_copy_place). While the game draws such a picture, its draws are
+// drawn again moved by each (effect_order_dispatch sets flame_copies_now_; the draw calls: flame_copy_draws).
+struct FlameCopy { uint64_t piece=0; DirectX::XMFLOAT3 offset{},at{}; };   // (at: where it stands, for the view test)
+std::unordered_map<uint32_t,std::vector<FlameCopy>> flame_copies_;
+uint32_t flame_copies_version_=0;   // (the lamp registry's list they index: none until it is worked out again once it changes)
+const std::vector<FlameCopy> *flame_copies_now_=nullptr;
+bool flame_copying_=false;
+// (since the last 600-frame line: the copies drawn, the lit pictures' draws they came from, draws not copied: a draw
+// whose corners are on the screen already, or through a shader of the game's, does not move with its world matrix, and
+// copies left out as out of the camera's view)
+uint64_t flame_copy_draws_=0,flame_copy_sources_=0,flame_copy_unmoved_=0,flame_copy_unseen_=0;
+// (and the lit pictures' draws whose card the game had pushed out: copied from the card put back, or not copied)
+uint64_t flame_copy_put_back_=0,flame_copy_pushed_=0;
+// The lit picture's card as its copies take it, noted after the game's matrix builder (effect_element_matrix). The builder
+// pushes a card within 0.2 of the camera's plane out to that depth along the eye's line, scaled alike (discover_card_push):
+// right for a card in the camera's face, but a lit lantern beside or just behind the camera then put its copies tens of
+// units away, as a glow on a wall or the floor that moved as the camera turned. kind 1: put back (unpushed_card); 2: moved
+// and the push not known, so no copies; 0: as built. Set again for each element the effect dispatch draws.
+struct FlameCard { uint8_t kind=0; DirectX::XMFLOAT4X4 built{},card{}; };
+FlameCard flame_card_{};
+void note_flame_card(uintptr_t element,uint32_t flags,const float *m) {
+    const bool flip=(flags&4) && (flags&8);
+    flame_card_.kind=0;
+    if (!(((flags&1) && !(flags&0x1c0)) || flip)) return;   // (the builder's other way: placed otherwise, never pushed)
+    const auto *c=reinterpret_cast<const float *>(element+0x188);   // (its centre in the camera's space, as the builder reads it)
+    const DirectX::XMFLOAT3 centre{c[0],c[1],c[2]};
+    if (m[12]==centre.x && m[14]==(flip ? -centre.z : centre.z)) return;   // (at its own place)
+    memcpy(&flame_card_.built,m,64);
+    flame_card_.kind=unpushed_card(flame_card_.built,centre,flip,card_push_cutoff,flame_card_.card) ? 1 : 2;
+}
+// The copies of the picture the game is drawing (`flame`: its index in the lamp registry's list), none: nullptr.
+const std::vector<FlameCopy> *flame_copies_of(int32_t flame) const {
+    if (flame<0 || flame_copies_.empty() || !look_used_.look || !look_used_.lamps_models || !scenery_ || !scenery_->registry.lamps ||
+        scenery_->registry.lamps->flames_version()!=flame_copies_version_) return nullptr;
+    const auto found=flame_copies_.find(uint32_t(flame));
+    return found!=flame_copies_.end() ? &found->second : nullptr;
+}
+// A glowing crystal's light is a ball this many units across at its pictures' place, nothing in which blocks it (the
+// shaders' lamp_stop): the crystal around that place.
+static constexpr float kCrystalWidth=3.f;
+// A crystal's light colour, its brightest channel 1: its kind's as the game draws it (crystal_kind_colours_), pale blue
+// until one is seen.
+std::array<float,3> crystal_colour(uint64_t kind) const {
+    std::array<float,3> c{0.55f,0.75f,1.f};
+    const auto seen=crystal_kind_colours_.find(kind);
+    if (seen==crystal_kind_colours_.end()) return c;
+    const auto &s=seen->second;
+    const float most=(std::max)(s[0],(std::max)(s[1],s[2]));
+    if (most>0) for (int i=0;i<3;++i) c[i]=s[i]/most;
+    return c;
+}
 bool lamp_halo_hidden_=false;   // this effect draw is a lamp's glow card, not drawn (lamp_halos off; effect_order_dispatch)
 // A lamp's glow card (lamp_halos off): a card kept turned to the screen whose generator is a placed flat picture of a kind
 // that is a light source's (flame_by_ bit 4, from the lamp pairing), so a fountain's spray, smoke or a spell keeps its own.
@@ -379,9 +510,25 @@ bool sun_celestial_=false;       // this frame's zone light is the sun or moon (
 // indoor zones draw no dome. Latched for the zone (scene epoch), so a hitch's frame without the dome changes nothing.
 bool sun_areas_=false,sun_sky_seen_=false,sun_areas_said_=false;
 uint64_t sun_sky_epoch_=UINT64_MAX;
-// ... and where it is not (a cave's, an indoor zone's fixed light), with "lamps indoors" on and our own light in use: that
-// light is kept as the game draws it. Our scenery, trees and the game's lit layers do not take it as our sun, nor do
-// characters (they keep the game's light there, its lamps' too); our lamps light the rest. One log line at each change.
+// How much of this frame's zone light is a cave's fixed light: 0 the sun or moon, 1 a cave's or indoor zone's, between
+// while the game's weather blend moves from one to the other (the game's own marker, ZoneEnvironment::zone_kind; where it
+// was not found, judged as before: the arc or the game's sky 0, else 1). Toward 1: every spot counts as closed in (Cave
+// Brightness lights it through the meters), and with GI the fixed light is no sun; no darker nights, shafts, mist or
+// streaks come of it. One log line at each change of kind and at each quarter of a blend between kinds. The marker jumps
+// when the server turns a blend back before it ends: within a zone, the marker's share is followed at most from none to
+// all in 2 s (the game's own blends move under a tenth of that). Through a blend toward the sun it never falls: there is no
+// sun until that blend ends (sun_up_), so the cave's light stays until then and hands over to the sun in those 2 s.
+float cave_share_=0.f;
+uint64_t cave_share_epoch_=UINT64_MAX,cave_share_tick_=0;
+ZoneLightKind cave_kind_{};   // ... and the game's word it came from (the panel's line)
+int cave_said_=-1;
+// Al'Taieu (zone 33): the game marks its light fixed, but it is open ground under the game's sky. It keeps the rule from
+// before the marker: its fixed light traced as its sun, held where the zone puts it (sun_areas_), no darker nights.
+static constexpr int cave_open_zone_=33;
+// ... and where it is (half or more), without GI (shadow maps, or rays with GI off) and our own light in use: that light
+// is kept as the game draws it, at Cave Brightness. Our scenery, trees and the game's lit layers do not take it as our
+// sun, nor do characters (they keep the game's fixed light); our lamps light everything, characters too
+// (sun_lamps_only_), with the game's lamps of our list left out of the characters' own lighting. One log line at each change.
 bool sun_fixed_kept_=false,sun_fixed_said_=false;
 // A character's draw under our own light on everything (prepare; device.cpp): which of its game lights that are no copy
 // of the zone's are left out: bit 0 the covered light (straight down), bit 1 any other directional light (a lamp's, a
@@ -391,6 +538,7 @@ uint64_t body_roof_out_=0,body_other_out_=0,body_kept_=0;
 float body_out_sample_[6]{},body_kept_sample_[6]{};   // the last one left out, and kept: direction (world), colour
 LARGE_INTEGER lamp_eased_at_{};   // when the lamps' power was last eased (look_lamps_frame)
 bool sun_draw_lamps_=false;      // prepare: this character draw writes the lamp surface as a fourth target
+bool sun_lamps_only_=false;      // ... and takes no other share (sun_body_draw: a zone whose fixed light the game keeps)
 uint64_t ff_lamps_bound_=0;      // the frame (plus 1) whose lamps the bound fixed-function constants left out; 0: none
 uint64_t lamp_ff_out_=0,lamp_ff_kept_=0;   // a character's game lamps left out, and kept (not in the list), since the last 600-frame line
 bool own_lamp(const D3DVECTOR &at) const { return frame_lamp_count_ && frame_lamp_lookup_.contains(at.x,at.y,at.z); }
@@ -484,9 +632,9 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
     for (unsigned i=0;i<3;++i) bounce_least_[i]=bounce_sky_[i]*look_used_.min_light;
     if (look_used_.sun_darkness) look_move_light(bounce_sky_,bounce_sun_,look_used_.sun_darkness);
     for (float &c:bounce_sky_) c*=look_used_.bounce_sky;
-    // The try-out in a zone without a sun or moon: its fixed light is no sun for the meters and there is no sky over
-    // it; lamps and torches alone light them.
-    if (!celestial) for (unsigned i=0;i<3;++i) bounce_sun_[i]=bounce_sky_[i]=0.f;
+    // A cave's fixed light is no sun for the meters (sun_fade_ took it out) and there is no sky over it: the game's light
+    // (Cave Brightness) and lamps light them there.
+    for (float &c:bounce_sky_) c*=1.f-cave_share_;
     // (On arriving the helper measures every meter over sixteen jobs: read them once it says all are lit, in this zone.)
     const uint32_t ready=link.bounce_ready();
     const bool lit=bounce_frame_ && r_.frame-bounce_frame_<=30 && bounce_epoch_==scene.epoch && bounce_spacing_==spacing &&
@@ -515,10 +663,10 @@ void look_bounce_frame(const SceneRegistry &scene,const ZoneLight &light,bool ow
             log("native: native.rt_lamps_enclosed_sky = %s not understood (0.005 to 0.5); 0.01",text.c_str());
             return 0.01f;
         }();
-        const bool closed=look_used_.lamps_enclosed && !(look_used_.lamps_indoors && !celestial);
-        b.closed_edge=closed ? closed_edge : 0.f; b.closed_light=look_used_.lamps_indoor_light;
+        const bool closed=look_used_.lamps_enclosed && !sun_fixed_kept_;
+        b.closed_edge=closed ? closed_edge : 0.f; b.closed_light=look_used_.cave_light;
         // Its check view: violet where no sky is seen, by the rule's edge or, with the game's own light made ours, the
-        // edge at which that light (Indoor Ambient Fill) fades out.
+        // edge at which that light (Cave Brightness) fades out.
         b.closed_view=look_used_.view!=ViewClosed ? 0.f : closed ? closed_edge : look_used_.bounce_ours ? look_fill_edge() : 0.f;
         scenery_->color.bounce(&b);
         // The same for the game's own lit draws, by the main view our scenery is about to be drawn with. Not in the
@@ -563,9 +711,11 @@ void look_bounce_slot(look::Slot &slot) {
     }
     memcpy(slot.bounce_sun,bounce_sun_,sizeof slot.bounce_sun); memcpy(slot.bounce_sky,bounce_sky_,sizeof slot.bounce_sky);
     slot.bounce_back=look_used_.bounce_back; slot.bounce_colour=look_used_.bounce_colour; slot.bounce_speed=look_used_.bounce_speed;
-    // The game's own light made ours: how much of each piece's game light a closed-in surface takes, and the share of
-    // open sky round it at which it takes none.
-    slot.bounce_fill=look_used_.bounce_ours ? look_used_.bounce_fill : 0.f; slot.bounce_fill_edge=look_fill_edge();
+    // The game's own light made ours: how much of each piece's game light a closed-in surface takes (Cave Brightness, in
+    // caves only: open zones are lit as before it), the share of open sky round it at which it takes none, and how much of a
+    // cave the zone is (every spot closed in there).
+    slot.bounce_fill=look_used_.bounce_ours ? look_used_.cave_light*cave_share_ : 0.f; slot.bounce_fill_edge=look_fill_edge();
+    slot.cave=look_used_.bounce_ours ? cave_share_ : 0.f;
     slot.bounce_view=look_used_.view==ViewBounceMeters ? uint32_t(look::BounceViewMeters) : look_used_.view==ViewBounceRays ? uint32_t(look::BounceViewRays) :
                      look_used_.view==ViewTruth ? uint32_t(look::BounceViewTrue) : 0u;
     slot.lamp_gain=look_used_.bounce_lamps ? look_used_.bounce_lamp_strength : 0.f;   // lamps and torches in the meters
@@ -585,7 +735,7 @@ void look_bounce_slot(look::Slot &slot) {
 // look_glow_note keeps each big card's scale as built this frame; the game builds several before it draws them, and
 // changing the element's own matrix there does not reach the draw: both found by testing). Small cards (flames, sparks,
 // spells) and the sky's are left alone.
-D3DMATRIX glow_view_{};                       // this frame's main camera (look_glow_view)
+D3DMATRIX glow_view_{},glow_projection_{};    // this frame's main camera and its projection (look_glow_view)
 uint64_t glow_view_frame_=UINT64_MAX,glow_logged_frame_=0;
 struct GlowCard { float at[3]{},wide=0,tall=0; uint32_t still=0; uint64_t seen=0; };
 std::vector<GlowCard> glow_cards_;            // the big cards seen lately, by their place in the world
@@ -610,7 +760,7 @@ void look_glow_note(const float *m) {
 // At the zone-light frame entry (motion_capture's place): the main camera, and every 600 frames what was done.
 void look_glow_view() {
     if (!look_used_.look) return;
-    glow_view_=xf_[0]; glow_view_frame_=r_.frame;
+    glow_view_=xf_[0]; glow_projection_=xf_[1]; glow_view_frame_=r_.frame;
     if (r_.frame<glow_logged_frame_+600) return;
     glow_logged_frame_=r_.frame;
     if (glow_upright_ || glow_hidden_ || glow_waiting_)
@@ -724,7 +874,10 @@ void look_lamps_frame(bool own) {
         if (bounce_lamp_epoch_!=sun_epoch_) {
             bounce_lamp_power_.clear(); lamp_kept_.clear(); lamp_kind_.clear(); lamp_last_.clear(); added_lamp_power_.clear(); added_at_once_.clear(); crystal_npc_power_.clear();
             zone_lights_.clear(); lamp_kinds_.clear(); flame_by_.clear(); lights_with_flame_.clear(); added_lamps_.clear(); lamp_pairing_version_=UINT32_MAX;
-            kind_gain_.clear();
+            kind_gain_.clear(); crystal_kind_colours_.clear();
+            flame_drawn_.clear(); flame_kinds_.clear(); flame_lamp_power_.clear(); flame_lamps_.clear(); flame_lamp_of_.clear(); flame_lamps_version_=UINT32_MAX;
+            piece_lamps_.clear(); piece_lamp_power_.clear(); piece_lamps_inputs_=UINT64_MAX; piece_lamps_said_="-"; flame_copies_.clear();
+            scenery_->registry.set_model_lamp_places({});
             bounce_lamp_epoch_=sun_epoch_;
         }
         // A town's part swapped: the second pool's light references now stand for the new part's lights, and a record
@@ -831,6 +984,7 @@ void look_lamps_frame(bool own) {
             take(key,own_strength);
         }
         for (unsigned k=0;k<3;++k) { lamp_kinds_least_[k]=(std::min)(lamp_kinds_least_[k],kinds[k]); lamp_kinds_most_[k]=(std::max)(lamp_kinds_most_[k],kinds[k]); }
+        const size_t game_lights=nearest.size();   // (the list so far: the game's lights, each at the game's own place)
         // The lamps you can see, with lamps as our own lights. The game's
         // data names every lamp's flame and glow (the lamp registry's flames: the placed pictures of the zone's scenery
         // data files, read whole when a file is loaded), and the game's authors hung each lamp's light a unit or two
@@ -943,10 +1097,21 @@ void look_lamps_frame(bool own) {
                     return false;
                 }),added_lamps_.end());
                 // Glowing crystals (lamps_crystals) whose kind has no light of the game's by any of them, so no twin to
-                // borrow from: one light each (a crystal's pictures within 2 units are one crystal).
+                // borrow from: one light each (a crystal's pictures within 2 units are one crystal). Not those that look
+                // wrong lit, chosen by eye in each zone: by what they show, and where a kind of that name lights well
+                // elsewhere, also their generator's folder. Cermet Headstones and their like (lig1; ligh in zcry), Pso'Xja's
+                // and the Shrouded Maw's small crystals, the Chamber of Oracles' (cry1 and cry2 in evnt), Provenance's.
+                struct NoLight { char shown[5],folder[5]; };
+                static constexpr NoLight kNoOwnLight[]{{"lig1",""},{"ligh","zcry"},{"dcr1",""},{"myo1",""},{"myo2",""},{"ecy1",""},
+                    {"kab1",""},{"tna1",""},{"panh",""},{"pah2",""},{"pah3",""},{"dcry",""},{"dmy0",""},{"cry1","evnt"},{"cry2","evnt"},
+                    {"fla1",""},{"glo1",""}};
+                const auto no_own_light=[](const LampFlame &f) {
+                    for (const NoLight &k:kNoOwnLight) if (!memcmp(&f.shown,k.shown,4) && (!k.folder[0] || !memcmp(&f.folder,k.folder,4))) return true;
+                    return false;
+                };
                 crystal_lamps_.clear();
                 if (glows&2) for (size_t i=0;i<n;++i) {
-                    if (flames[i].glow!=GlowCrystal || (flame_by_[i]&4)) continue;
+                    if (flames[i].glow!=GlowCrystal || (flame_by_[i]&4) || no_own_light(flames[i])) continue;
                     bool taken=false;
                     for (const uint32_t c:crystal_lamps_) if (d2(flames[c].at,flames[i].at)<=kSame) { taken=true; break; }
                     if (!taken) crystal_lamps_.push_back(uint32_t(i));
@@ -971,22 +1136,262 @@ void look_lamps_frame(bool own) {
             // carries the same light when its part is not loaded.
             for (const LampLight *z:lights_with_flame_) if (z->part && z->lit && z->full>0 && z->colour[0]+z->colour[1]+z->colour[2]>0)
                 for (unsigned k=0;k<z->lamp_flame_count;++k) registry->flame_light(z->lamp_flames[k],z->light.Range,z->full,z->colour,z->always);
+            // Lamps the game leaves dark on copies of a lamp's model (lamps_models): a lantern whose other copies in the zone
+            // hold a lit lamp at one place of the model (each lit lamp at the flame its light is lit from, or the flame of a
+            // lamp of ours), where a copy has neither picture nor light (model_lamps). Upper Jeuno's wall lanterns: 5 of 16.
+            // (Not every time the pairing is: a ship's light that moves asks for that twice a second.)
+            uint64_t inputs=1469598103934665603ull;
+            for (const uint64_t v:{uint64_t(scenery_->registry.full_passes),uint64_t(registry->flames_version()),uint64_t(zone_lights_.size()),
+                uint64_t(lights_with_flame_.size()),uint64_t(look_used_.lamps_add ? added_lamps_.size()+1 : 0)}) inputs=(inputs^v)*1099511628211ull;
+            if (!look_used_.lamps_models) { piece_lamps_.clear(); piece_lamps_inputs_=UINT64_MAX; flame_copies_.clear(); scenery_->registry.set_model_lamp_places({}); }
+            else if (piece_lamps_inputs_!=inputs) {
+                piece_lamps_inputs_=inputs;
+                LARGE_INTEGER started; QueryPerformanceCounter(&started);
+                ULONG64 cycles_from=0; QueryThreadCycleTime(GetCurrentThread(),&cycles_from);   // (its own work, apart from waits for the processor)
+                static thread_local std::vector<LampModelPiece> pieces;
+                static thread_local std::vector<uint64_t> keys;
+                static thread_local std::vector<DirectX::XMFLOAT3> lit,all_flames,lights;
+                static thread_local std::vector<uint32_t> twins;
+                pieces.clear(); keys.clear(); lit.clear(); all_flames.clear(); lights.clear(); twins.clear();
+                for (const SceneObject *o:scenery_->registry.slots) {   // (a moving zone's pieces, a ship's, are left out)
+                    if (!o || o->moving || (o->family!=SceneFamily::Scenery && o->family!=SceneFamily::Wind)) continue;
+                    const SceneryAsset *a=o->lods[0].get();
+                    if (!a || !a->covered || a->empty || !(a->bounds.min.x<=a->bounds.max.x)) continue;
+                    pieces.push_back({a->name,o->world,a->bounds.min,a->bounds.max}); keys.push_back(o->key);
+                }
+                for (const auto &[key,z]:zone_lights_) if (z.scenery) {
+                    lights.push_back(z.at);
+                    if (z.flame>=0 && size_t(z.flame)<flames.size()) { lit.push_back(flames[size_t(z.flame)].at); twins.push_back(key); }
+                }
+                if (look_used_.lamps_add) for (const AddedLamp &a:added_lamps_) { lit.push_back(flames[a.flame].at); twins.push_back(a.twin); }
+                for (const LampFlame &f:flames) all_flames.push_back(f.at);
+                const auto found=model_lamps(pieces,lit,all_flames,lights);
+                piece_lamps_.clear();
+                std::map<std::string,uint32_t> models;
+                for (const ModelLamp &m:found) {
+                    PieceLamp l{keys[m.piece],twins[m.twin],m.at};
+                    strncpy_s(l.model,pieces[m.piece].model,_TRUNCATE);
+                    for (size_t k=strlen(l.model);k && l.model[k-1]==' ';--k) l.model[k-1]=0;   // (the game pads its names)
+                    piece_lamps_.push_back(l); ++models[l.model];
+                }
+                // The game's flame in them: the pictures of the lit copy each copies (within 1 unit of its lamp: a lantern's
+                // flame and glow card stand 0 to 1 unit apart, mostly within 0.5), at the same place of the dark copy.
+                constexpr float kOwnPictures=1.f;
+                flame_copies_.clear(); flame_copies_version_=registry->flames_version();
+                size_t copied=0;
+                for (const ModelLamp &m:found) {
+                    const DirectX::XMFLOAT3 &source=lit[m.twin];
+                    for (uint32_t i=0;i<flames.size();++i) {
+                        if (d2(flames[i].at,source)>kOwnPictures*kOwnPictures) continue;
+                        DirectX::XMFLOAT3 to;
+                        if (!lamp_copy_place(pieces[m.from].world,pieces[m.piece].world,flames[i].at,to)) continue;
+                        flame_copies_[i].push_back({keys[m.piece],{to.x-flames[i].at.x,to.y-flames[i].at.y,to.z-flames[i].at.z},to});
+                        ++copied;
+                    }
+                }
+                {   // (their glass found as a flame's: lamps_body lights it evenly, as their lit copies')
+                    std::vector<DirectX::XMFLOAT3> places;
+                    for (const PieceLamp &l:piece_lamps_) places.push_back(l.at);
+                    scenery_->registry.set_model_lamp_places(places);
+                }
+                LARGE_INTEGER ended,rate; QueryPerformanceCounter(&ended); QueryPerformanceFrequency(&rate);
+                ULONG64 cycles_to=0; QueryThreadCycleTime(GetCurrentThread(),&cycles_to);
+                const double took=double(ended.QuadPart-started.QuadPart)*1000.0/double(rate.QuadPart);
+                ++piece_lamps_runs_; piece_lamps_most_ms_=(std::max)(piece_lamps_most_ms_,took);
+                std::string which;
+                for (const auto &[name,count]:models) which+=(which.empty() ? "" : ", ")+name+" x"+std::to_string(count);
+                if (which!=piece_lamps_said_) {   // (once a zone, and again when they change)
+                    log("native: lamps you see: %zu lamps the game leaves dark on copies of a lamp's model given a light%s%s, and the game's flame "
+                        "as their lit copies' (%zu copies of %zu pictures) (of %zu pieces and %zu lit lamps, in %.2f ms, %.2f million processor cycles of its own)",
+                        found.size(),which.empty() ? "" : ": ",which.c_str(),copied,flame_copies_.size(),pieces.size(),lit.size(),took,double(cycles_to-cycles_from)/1e6);
+                    piece_lamps_said_=which;
+                }
+            }
+            // Flame-first lamps (lamps_flames): this frame's, each with its light, and which lamps they are.
+            // (`glow`: its largest painted glow as drawn, which its light is held to, lamp_cap; `held`: it was)
+            struct FlameLit { uint32_t lamp; float size,share,reach,power,took_reach,took_power; bool on,took,twin; float glow; bool held; };
+            static thread_local std::vector<FlameLit> flame_lit;
+            flame_lit.clear();
+            uint32_t flame_off=0;   // (pictures in view the game runs and does not draw)
+            if (look_used_.lamps_flames) {
+                const auto flame_kind=[&](const LampFlame &f) { return kind_of(f)^(uint64_t(f.folder)*0x9e3779b97f4a7c15ull); };
+                // The small still pieces of the scene, each as its box in the world, and a lamp's light placed by them (see FlameLamp).
+                struct SmallPiece { DirectX::XMFLOAT3 lo,hi; };
+                static thread_local std::vector<SmallPiece> boxes;   // (`small` is a macro of windows.h)
+                constexpr float kSmall=3.2f,kAtFace=0.3f,kOnFace=0.1f,kMiddleNear=1.f,kPlacedAnew=0.05f;
+                const auto place=[&](FlameLamp &l,const DirectX::XMFLOAT3 &own) {
+                    l.from=own; l.placed=true; l.at=own; l.width=0;
+                    float least=FLT_MAX;
+                    for (const SmallPiece &p:boxes) {
+                        if (own.x<p.lo.x-kAtFace || own.x>p.hi.x+kAtFace || own.y<p.lo.y-kAtFace || own.y>p.hi.y+kAtFace ||
+                            own.z<p.lo.z-kAtFace || own.z>p.hi.z+kAtFace) continue;
+                        const DirectX::XMFLOAT3 middle{(p.lo.x+p.hi.x)/2,(p.lo.y+p.hi.y)/2,(p.lo.z+p.hi.z)/2};
+                        const float x=p.hi.x-p.lo.x,y=p.hi.y-p.lo.y,z=p.hi.z-p.lo.z,across=x*x+y*y+z*z;
+                        if (d2(middle,own)>kMiddleNear*kMiddleNear || across>=least) continue;   // (the smallest such piece)
+                        const auto in=[&](float own,float lo,float hi) { return own<lo+kOnFace || own>hi-kOnFace ? (lo+hi)/2 : own; };
+                        least=across; l.at={in(own.x,p.lo.x,p.hi.x),in(own.y,p.lo.y,p.hi.y),in(own.z,p.lo.z,p.hi.z)};
+                        l.width=d2(l.at,own)>0 ? (std::max)(x,(std::max)(y,z)) : 0.f;
+                    }
+                    const LampFlame &f=flames[l.first];
+                    if (const FlameKindName *k=flame_kind_of(f.shown,f.sheet,f.folder)) { l.kind_reach=k->reach; l.kind_power=k->power; memcpy(l.kind_colour,k->colour,sizeof l.kind_colour); }
+                };
+                if (flame_lamps_version_!=registry->flames_version() || flame_lamp_of_.size()!=flames.size() ||
+                    flame_lamps_passes_!=scenery_->registry.full_passes) {
+                    flame_lamps_version_=registry->flames_version(); flame_lamps_passes_=scenery_->registry.full_passes;
+                    const size_t n=flames.size();
+                    std::vector<FlameLamp> was; was.swap(flame_lamps_);
+                    flame_lamp_of_.assign(n,-1);
+                    flame_glow_.assign(n,0);
+                    for (size_t i=0;i<n;++i) if (flames[i].lamp)
+                        if (const FlameKindName *k=flame_kind_of(flames[i].shown,flames[i].sheet,flames[i].folder)) flame_glow_[i]=k->glow;
+                    for (int pass=0;pass<2;++pass) for (size_t i=0;i<n;++i) {
+                        if (!flames[i].lamp || flames[i].sheet!=(pass==0)) continue;
+                        int32_t lamp=-1;
+                        for (size_t k=0;k<flame_lamps_.size();++k) if (d2(flames[flame_lamps_[k].first].at,flames[i].at)<=kSame) { lamp=int32_t(k); break; }
+                        if (lamp<0) { lamp=int32_t(flame_lamps_.size()); flame_lamps_.push_back({uint32_t(i)}); }
+                        flame_lamp_of_[i]=lamp; flame_lamps_[size_t(lamp)].flames.push_back(uint32_t(i));
+                    }
+                    for (size_t i=0;i<n;++i) if (flame_lamp_of_[i]<0) for (size_t k=0;k<flame_lamps_.size();++k)
+                        if (d2(flames[flame_lamps_[k].first].at,flames[i].at)<=kSame) { flame_lamp_of_[i]=int32_t(k); break; }
+                    // (a lamp keeps the colour it was last drawn in: by its first flame's number, which stays its own)
+                    for (FlameLamp &l:flame_lamps_) for (const FlameLamp &w:was)
+                        if (size_t(w.first)<n && w.tint[0]+w.tint[1]+w.tint[2]>0 && flames[l.first].id==flames[w.first].id) { memcpy(l.tint,w.tint,sizeof l.tint); break; }
+                    // (each one's light is placed anew, by the scene's pieces as they are now)
+                    boxes.clear();
+                    for (const SceneObject *o:scenery_->registry.slots) {
+                        if (!o || o->moving || (o->family!=SceneFamily::Scenery && o->family!=SceneFamily::Wind)) continue;
+                        const SceneryAsset *a=o->lods[0].get();
+                        if (!a || !a->covered || a->empty || !(a->bounds.min.x<=a->bounds.max.x)) continue;
+                        const DirectX::XMMATRIX world=DirectX::XMLoadFloat4x4(&o->world);
+                        SmallPiece p{{FLT_MAX,FLT_MAX,FLT_MAX},{-FLT_MAX,-FLT_MAX,-FLT_MAX}};
+                        for (unsigned c=0;c<8;++c) {
+                            DirectX::XMFLOAT3 w;
+                            DirectX::XMStoreFloat3(&w,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(c&1 ? a->bounds.max.x : a->bounds.min.x,
+                                c&2 ? a->bounds.max.y : a->bounds.min.y,c&4 ? a->bounds.max.z : a->bounds.min.z,1.f),world));
+                            p.lo={(std::min)(p.lo.x,w.x),(std::min)(p.lo.y,w.y),(std::min)(p.lo.z,w.z)};
+                            p.hi={(std::max)(p.hi.x,w.x),(std::max)(p.hi.y,w.y),(std::max)(p.hi.z,w.z)};
+                        }
+                        if ((std::max)(p.hi.x-p.lo.x,(std::max)(p.hi.y-p.lo.y,p.hi.z-p.lo.z))<=kSmall) boxes.push_back(p);   // (also not one that is no number)
+                    }
+                }
+                constexpr float kNear=20.f,kInside=0.85f,kSeenFrom=0.5f,kMissed=1.f; constexpr uint32_t kSwitchedKept=90;
+                const bool camera=glow_view_frame_!=UINT64_MAX && glow_view_frame_+2>r_.frame;
+                const DirectX::XMMATRIX view=DirectX::XMLoadFloat4x4(reinterpret_cast<const DirectX::XMFLOAT4X4 *>(&glow_view_));
+                if (camera) for (const FlameLamp &l:flame_lamps_) for (const uint32_t i:l.flames) {   // (the kinds' readings: see flame_kinds_)
+                    const LampFlame &f=flames[i];
+                    const auto d=flame_drawn_.find(f.id);
+                    if (d==flame_drawn_.end()) continue;
+                    FlameDrawn &drawn=d->second;
+                    FlameKind &kind=flame_kinds_[flame_kind(f)];
+                    DirectX::XMFLOAT3 v; DirectX::XMStoreFloat3(&v,DirectX::XMVector3TransformCoord(DirectX::XMLoadFloat3(&f.at),view));
+                    const float away=sqrtf(v.x*v.x+v.y*v.y+v.z*v.z);
+                    const auto read=[&] { if (kind.read_frame!=r_.frame) { kind.read_frame=r_.frame; kind.reading=-1; kind.off_near=kind.far_on=kind.off_far=false; } };
+                    if (drawn.frame+2>r_.frame) {
+                        drawn.missed=0; drawn.seen_from=(std::max)(drawn.seen_from,away); kind.most=(std::max)(kind.most,drawn.now);
+                        read();
+                        if (away<=kNear) kind.reading=(std::max)(kind.reading,drawn.now);
+                        else if (drawn.now>=0.05f*kind.most) kind.far_on=true;
+                        continue;
+                    }
+                    // (Before the camera by the projection's own sign: the game looks along the view's -z.)
+                    const float ahead=v.z*glow_projection_._34;
+                    const bool inside=!f.switched && f.seen_frame+2>r_.frame && ahead>1.f && fabsf(v.x*glow_projection_._11)<kInside*ahead &&
+                        fabsf(v.y*glow_projection_._22)<kInside*ahead && away<=drawn.seen_from+kSeenFrom;
+                    drawn.missed=inside ? drawn.missed+float((std::min)((std::max)(passed,0.0),0.1)) : 0.f;   // (seconds)
+                    if (drawn.missed>=kMissed) { ++flame_off; read(); (away<=kNear ? kind.off_near : kind.off_far)=true; }
+                }
+                for (auto &[key,kind]:flame_kinds_) if (kind.read_frame==r_.frame && kind.most>0) {
+                    float share=0;
+                    if (kind.reading>=0) share=(std::min)(kind.reading/kind.most,1.f);
+                    else if (kind.off_near) share=0;
+                    else if (kind.far_on) share=1;
+                    else if (!kind.off_far) continue;   // (only a faint far draw: no reading)
+                    kind.share+=(share-kind.share)*ease;
+                }
+                for (uint32_t k=0;k<flame_lamps_.size();++k) {
+                    FlameLamp &l=flame_lamps_[k];
+                    const LampFlame &first=flames[l.first];
+                    // Its share: its first flame's kind's (the flame or glow itself; a lantern's glass is drawn another way),
+                    // or, while that one has not been drawn, the most of its other pictures' kinds.
+                    float size=0,glow=0,share=0,brightest=0,now[3]{}; bool drawn_once=false,lately=false,first_drawn=false,own_drawn=false,first_now=false;
+                    DirectX::XMFLOAT3 own=first.at;   // (where its flame is drawn: its first picture with a drawn place)
+                    for (const uint32_t i:l.flames) {
+                        const auto d=flame_drawn_.find(flames[i].id);
+                        if (d==flame_drawn_.end()) continue;
+                        const FlameDrawn &drawn=d->second;
+                        drawn_once=true; lately=lately || drawn.frame+kSwitchedKept>r_.frame;
+                        if (drawn.placed && !own_drawn) {
+                            own_drawn=true; own={flames[i].at.x+drawn.off[0],flames[i].at.y+drawn.off[1],flames[i].at.z+drawn.off[2]};
+                        }
+                        size=(std::max)(size,drawn.size);
+                        if (flame_glow_[i]) glow=(std::max)(glow,drawn.size);
+                        const auto kind=flame_kinds_.find(flame_kind(flames[i]));
+                        if (kind!=flame_kinds_.end() && !first_drawn) {
+                            if (i==l.first) { share=kind->second.share; first_drawn=true; } else share=(std::max)(share,kind->second.share);
+                        }
+                        const float most=(std::max)(drawn.colour[0],(std::max)(drawn.colour[1],drawn.colour[2]));
+                        // (however faint: a small flame's sheet is drawn at a hundredth of a lamp glow's level, Castle Oztroja's torches)
+                        // Its first picture's colour; another's (the brightest) only in a frame without that one.
+                        if (drawn.frame+2>r_.frame && most>0 && (i==l.first || (!first_now && most>brightest))) {
+                            brightest=most; first_now=i==l.first; for (int c=0;c<3;++c) now[c]=drawn.colour[c]/most;
+                        }
+                        if (kind!=flame_kinds_.end() && i==l.first && drawn.placed) {   // (what every copy of its kind shows: see FlameKind)
+                            FlameKind &k=kind->second;
+                            k.drawn=true; k.rise=-drawn.off[1]; k.size=(std::max)(k.size,drawn.size);
+                            if (l.tint[0]+l.tint[1]+l.tint[2]>0) memcpy(k.tint,l.tint,sizeof k.tint);
+                        }
+                    }
+                    if (const bool had=l.tint[0]+l.tint[1]+l.tint[2]>0; brightest>0 && (first_now || !had))   // (eased: a fire's frames differ)
+                        for (int c=0;c<3;++c) l.tint[c]=had ? l.tint[c]+(now[c]-l.tint[c])*0.05f : now[c];
+                    if (const auto g=kind_gain_.find(kind_of(first)); g!=kind_gain_.end()) share=g->second;   // (see FlameLamp)
+                    // Not drawn yet: as its kind's drawn copies, where the game has run it.
+                    if (!drawn_once && first.ran && !first.switched && !(fabsf(first.at.x)<0.5f && fabsf(first.at.z)<0.5f))
+                        if (const auto kind=flame_kinds_.find(flame_kind(first)); kind!=flame_kinds_.end() && kind->second.drawn) {
+                            const FlameKind &k=kind->second;
+                            drawn_once=true; size=k.size; own.y=first.at.y-k.rise;
+                            if (flame_glow_[l.first]) glow=k.size;
+                            if (!kind_gain_.count(kind_of(first))) share=k.share;
+                            if (!(l.tint[0]+l.tint[1]+l.tint[2]>0)) memcpy(l.tint,k.tint,sizeof l.tint);
+                        }
+                    // (One the server switches: only while the game has drawn it within the last 90 frames.)
+                    if (!drawn_once || (first.switched && !lately) || !(l.tint[0]+l.tint[1]+l.tint[2]>0)) continue;
+                    if (!l.placed || d2(own,l.from)>kPlacedAnew*kPlacedAnew) place(l,own);
+                    // Its own light, where the game has none for it: its kind's in the whole game, else by its picture's size
+                    // (no draw of it had its corners in memory: a middle lamp's).
+                    float reach=l.kind_reach,full=l.kind_power;
+                    const float kind_reach=reach,kind_full=full;
+                    if (reach>0 && full>0) lamp_cap(glow,reach,full);
+                    else lamp_of_size(size>0 ? size : kMiddleLamp,reach,full);
+                    const bool held=kind_reach>0 && kind_full>0 && (reach<kind_reach || full<kind_full);
+                    const float raw=full*share;
+                    const auto found=flame_lamp_power_.find(first.id);
+                    float &power=found!=flame_lamp_power_.end() ? found->second : (flame_lamp_power_[first.id]=raw);
+                    power+=(raw-power)*ease;
+                    // (On: at a twentieth of its full strength or more; at a held 12:00 the game still draws Upper Jeuno's
+                    // glows at about 2 %. On or off, a light of the game's own at it is moved to its flame, below.)
+                    flame_lit.push_back({k,size,share,reach,power,0.f,0.f,power>0.05f*full,false,false,glow,held});
+                }
+            }
+            // (A glowing crystal's light, the game's or ours, is as wide as the crystal: nothing inside it blocks it.)
+            const auto width_of=[](const LampFlame &f) { return f.glow==GlowCrystal ? kCrystalWidth : 0.f; };
             if (look_used_.lamps_place) for (Near &e:nearest) for (const LampLight *z:lights_with_flame_) if (d2(z->at,e.point)<=kMoved) {
                 const DirectX::XMFLOAT3 &at=flames[size_t(z->flame)].at;
-                e.lamp.at[0]=at.x; e.lamp.at[1]=at.y; e.lamp.at[2]=at.z;
+                e.lamp.at[0]=at.x; e.lamp.at[1]=at.y; e.lamp.at[2]=at.z; e.lamp.size=width_of(flames[size_t(z->flame)]);
                 e.kind=1; ++moved;
                 break;
             }
+            // The twin's light at full strength, times its schedule's share now: its kind's newest reading (its own may
+            // be as old as the last time the game ran it), 1 for a light with no schedule.
+            const auto share=[&](uint64_t kind,float fallback) { const auto g=kind_gain_.find(kind); return g!=kind_gain_.end() ? g->second : fallback; };
+            const auto share_of=[&](const LampLight &t) { return t.always ? 1.f : t.flame>=0 && size_t(t.flame)<flames.size() ? share(kind_of(flames[size_t(t.flame)]),t.gain) : t.gain; };
+            const size_t added_from=nearest.size();
             if (look_used_.lamps_add) for (const AddedLamp &a:added_lamps_) {
                 const LampFlame &f=flames[a.flame];
                 if (f.switched && !f.ran) continue;   // (one the server switches, not seen lit since the zone was entered)
                 const auto twin=zone_lights_.find(a.twin);
                 if (twin==zone_lights_.end() || !twin->second.lit) continue;
                 const LampLight &t=twin->second;
-                // The twin's light at full strength, times its schedule's share now: its kind's newest reading (its own may
-                // be as old as the last time the game ran it), 1 for a light with no schedule.
-                const auto share=[&](uint64_t kind,float fallback) { const auto g=kind_gain_.find(kind); return g!=kind_gain_.end() ? g->second : fallback; };
-                const float twin_share=t.always ? 1.f : t.flame>=0 && size_t(t.flame)<flames.size() ? share(kind_of(flames[size_t(t.flame)]),t.gain) : t.gain;
+                const float twin_share=share_of(t);
                 float raw=t.full*twin_share,reach=t.light.Range,colour[3]{t.colour[0],t.colour[1],t.colour[2]};
                 if (!(reach>0) || !std::isfinite(raw) || !(colour[0]+colour[1]+colour[2]>0)) continue;
                 if (f.own_power>0) {   // a part's lamp: the light the game gives it when its part is loaded, on its own schedule
@@ -997,22 +1402,112 @@ void look_lamps_frame(bool own) {
                 float &power=found!=added_lamp_power_.end() ? found->second : (added_lamp_power_[f.id]=added_at_once_.erase(f.id) ? raw : 0.f);
                 power+=(raw-power)*ease;
                 if (!(power>1e-4f)) continue;
-                nearest.push_back({0.f,{{f.at.x,f.at.y,f.at.z},reach,{colour[0]*power,colour[1]*power,colour[2]*power},0.f},f.at,2});
+                nearest.push_back({0.f,{{f.at.x,f.at.y,f.at.z},reach,{colour[0]*power,colour[1]*power,colour[2]*power},width_of(f)},f.at,2});
                 ++added;
             }
-            // A crystal's own light: pale blue, always on, a little weaker and shorter than a street torch's (reach 10,
-            // power 7). shortcut: one colour for every crystal; read each crystal's texture colour if players ask for it.
+            const size_t added_to=nearest.size();
+            for (const PieceLamp &l:piece_lamps_) {   // (lamps_models: its twin's light, as a lamp without a light's; not while its piece is hidden)
+                const auto piece=scenery_->registry.objects.find(l.piece);
+                const auto twin=zone_lights_.find(l.twin);
+                if (piece==scenery_->registry.objects.end() || piece->second.hidden || twin==zone_lights_.end() || !twin->second.lit) continue;
+                const LampLight &t=twin->second;
+                const float raw=t.full*share_of(t),reach=t.light.Range;
+                if (!(reach>0) || !std::isfinite(raw) || !(t.colour[0]+t.colour[1]+t.colour[2]>0)) continue;
+                float &power=piece_lamp_power_.try_emplace(l.piece,0.f).first->second;   // (from dark, it fades in)
+                power+=(raw-power)*ease;
+                if (!(power>1e-4f)) continue;
+                const float width=t.flame>=0 && size_t(t.flame)<flames.size() ? width_of(flames[size_t(t.flame)]) : 0.f;
+                nearest.push_back({0.f,{{l.at.x,l.at.y,l.at.z},reach,{t.colour[0]*power,t.colour[1]*power,t.colour[2]*power},width},l.at,2});
+                ++added;
+            }
+            // A crystal's own light: always on, a little weaker and shorter than a street torch's (reach 10, power 7), in
+            // the colour of the game's lights at the zone's other crystals where it has any (a Cloister's arena crystals:
+            // its element's), else its kind's as the game draws it (crystal_kind_colours_; pale blue until one is drawn).
+            float zone_crystals[3]{};
+            if (look_used_.lamps_crystals && !crystal_lamps_.empty()) for (const LampLight *z:lights_with_flame_)
+                if (size_t(z->flame)<flames.size() && flames[size_t(z->flame)].glow==GlowCrystal) for (int i=0;i<3;++i) zone_crystals[i]+=z->colour[i];
+            const float zone_most=(std::max)(zone_crystals[0],(std::max)(zone_crystals[1],zone_crystals[2]));
             if (look_used_.lamps_crystals) for (const uint32_t c:crystal_lamps_) {
                 if (size_t(c)>=flames.size()) continue;
                 const LampFlame &f=flames[c];
                 if (f.switched && !f.ran) continue;
-                constexpr float kReach=8.f,kPower=4.f,kColour[3]{0.55f,0.75f,1.f};
+                constexpr float kReach=8.f,kPower=4.f;
                 const auto found=added_lamp_power_.find(f.id);
                 float &power=found!=added_lamp_power_.end() ? found->second : (added_lamp_power_[f.id]=0.f);
                 power+=(kPower-power)*ease;
                 if (!(power>1e-4f)) continue;
-                nearest.push_back({0.f,{{f.at.x,f.at.y,f.at.z},kReach,{kColour[0]*power,kColour[1]*power,kColour[2]*power},0.f},f.at,2});
+                auto colour=crystal_colour(kind_of(f));
+                if (zone_most>0) for (int i=0;i<3;++i) colour[i]=zone_crystals[i]/zone_most;
+                nearest.push_back({0.f,{{f.at.x,f.at.y,f.at.z},kReach,{colour[0]*power,colour[1]*power,colour[2]*power},kCrystalWidth},f.at,2});
                 ++added;
+            }
+            // Flame-first lamps into the list: the nearest light of the game's within 4 units of one, or its twin's the
+            // rules above gave it, is that lamp's, and is moved to where its flame is drawn (the game's own lighting
+            // still leaves it out, by the place the game has it at); a lamp with neither in the list, and on, gets a
+            // light of our own.
+            uint32_t flame_took=0;
+            if (!flame_lit.empty()) {
+                // Each such light is the lamp's nearest to it, and of a lamp's the nearest: a hearth 3 units from a desk lamp
+                // took that lamp's light, whichever of the two came first (Southern San d'Oria's houses).
+                static thread_local std::vector<size_t> light_of;   // (per lamp of the frame: its light in the list)
+                static thread_local std::vector<float> light_away;
+                light_of.assign(flame_lit.size(),SIZE_MAX); light_away.assign(flame_lit.size(),FLT_MAX);
+                constexpr float kTakes=4.f*4.f;
+                for (size_t e=0;e<added_to;++e) {
+                    if (e>=game_lights && e<added_from) continue;
+                    size_t lamp=SIZE_MAX; float least=kTakes;
+                    for (size_t j=0;j<flame_lit.size();++j)
+                        if (const float d=d2(nearest[e].point,flame_lamps_[flame_lit[j].lamp].at); d<=least) { lamp=j; least=d; }
+                    if (lamp!=SIZE_MAX && least<light_away[lamp]) { light_of[lamp]=e; light_away[lamp]=least; }
+                }
+                // (a light of the game's held to its lamp's painted glow: its strength as it is in this frame, and its reach)
+                const auto hold=[](float glow,look::Lamp &light) {
+                    const float now=(std::max)(light.colour[0],(std::max)(light.colour[1],light.colour[2]));
+                    float reach=light.reach,power=now;
+                    lamp_cap(glow,reach,power);
+                    const bool held=reach<light.reach || power<now;
+                    if (power<now) for (float &c:light.colour) c*=power/now;
+                    light.reach=reach;
+                    return held;
+                };
+                for (size_t j=0;j<flame_lit.size();++j) {
+                    FlameLit &l=flame_lit[j];
+                    const FlameLamp &lamp=flame_lamps_[l.lamp];
+                    const DirectX::XMFLOAT3 &at=lamp.at;
+                    const size_t best=light_of[j];
+                    if (best!=SIZE_MAX) {
+                        Near &e=nearest[best];
+                        l.took=true; l.held=hold(l.glow,e.lamp); l.took_reach=e.lamp.reach;
+                        l.took_power=(std::max)(e.lamp.colour[0],(std::max)(e.lamp.colour[1],e.lamp.colour[2]));
+                        e.lamp.at[0]=at.x; e.lamp.at[1]=at.y; e.lamp.at[2]=at.z; e.lamp.size=lamp.width; e.kind=1; ++flame_took;
+                        continue;
+                    }
+                    // Its nearest neighbour of its kind with a light of the game's (see FlameLamp).
+                    size_t twin=SIZE_MAX; float least=40.f*40.f;
+                    const LampFlame &f=flames[lamp.first];
+                    for (size_t k=0;k<flame_lit.size();++k) {
+                        if (light_of[k]==SIZE_MAX) continue;
+                        const FlameLamp &other=flame_lamps_[flame_lit[k].lamp];
+                        const LampFlame &g=flames[other.first];
+                        if (g.shown!=f.shown || g.sheet!=f.sheet || g.folder!=f.folder) continue;
+                        if (const float d=d2(other.at,at); d<least) { twin=k; least=d; }
+                    }
+                    if (twin!=SIZE_MAX) {
+                        look::Lamp as=nearest[light_of[twin]].lamp;   // (a copy: the list grows)
+                        l.twin=true; l.held=hold(l.glow,as); l.took_reach=as.reach; l.took_power=(std::max)(as.colour[0],(std::max)(as.colour[1],as.colour[2]));
+                        as.at[0]=at.x; as.at[1]=at.y; as.at[2]=at.z; as.size=lamp.width;
+                        if (l.took_power>1e-4f) nearest.push_back({0.f,as,at,2});
+                    } else if (l.on) {
+                        const float *colour=lamp.kind_colour[0]+lamp.kind_colour[1]+lamp.kind_colour[2]>0 ? lamp.kind_colour : lamp.tint;
+                        nearest.push_back({0.f,{{at.x,at.y,at.z},l.reach,{colour[0]*l.power,colour[1]*l.power,colour[2]*l.power},lamp.width},at,2});
+                    }
+                }
+                // (one that is off and has no light of the game's: not lit)
+                flame_lit.erase(std::remove_if(flame_lit.begin(),flame_lit.end(),[](const FlameLit &l) { return !l.took && !l.twin && !l.on; }),flame_lit.end());
+            }
+            if (look_used_.lamps_flames) {
+                flame_lamps_least_=(std::min)(flame_lamps_least_,uint32_t(flame_lit.size())); flame_lamps_most_=(std::max)(flame_lamps_most_,uint32_t(flame_lit.size()));
+                flame_lamps_took_most_=(std::max)(flame_lamps_took_most_,flame_took); flame_off_most_=(std::max)(flame_off_most_,flame_off);
             }
             if (lamp_restarts_!=registry->restarts()) {   // the game's lamp objects started anew: nothing may have blinked
                 if (lamp_restarts_) log("native: lamps you see: the game's lamp objects started anew (a part of the zone swapped): this frame's list "
@@ -1059,22 +1554,100 @@ void look_lamps_frame(bool own) {
                         !ours ? ((flame_by_[i]&14)==4 ? " (a lamp of ours stands within 2 units)" : "") :
                         f.switched && !f.ran ? ", the server switches it and it has not been seen lit" : ", GIVEN A LIGHT",ran);
                 }
+                for (const FlameLit &l:flame_lit) {   // (lamps_flames: each lamp lit from its own picture)
+                    const FlameLamp &lamp=flame_lamps_[l.lamp];
+                    const LampFlame &f=flames[lamp.first];
+                    const float away=sqrtf(d2(f.at,light_centre_));
+                    if (away>150.f) continue;
+                    name(f.folder,a); name(f.tag,b); name(f.shown,c);
+                    char took[160];
+                    const bool by_kind=lamp.kind_reach>0 && lamp.kind_power>0,kind_colour=lamp.kind_colour[0]+lamp.kind_colour[1]+lamp.kind_colour[2]>0;
+                    const float *own_colour=kind_colour ? lamp.kind_colour : lamp.tint;
+                    snprintf(took,sizeof took,"a light of its own, %s, %s",by_kind ? "as strong as the game lights its kind elsewhere" : "sized by its picture",
+                        kind_colour ? "in the game's colour for its kind" : "in its picture's colour");
+                    if (l.took) snprintf(took,sizeof took,"NOT USED: the game's light for it or its twin's (reach %.1f, strength %.2f) stands at its flame",l.took_reach,l.took_power);
+                    if (l.twin) snprintf(took,sizeof took,"NOT USED: a light of its own, its nearest lit neighbour's of its kind as it is now (reach %.1f, strength %.2f)",l.took_reach,l.took_power);
+                    // (its first picture as the game last drew it: how long ago, and how bright against its kind's brightest)
+                    char last[64]="";
+                    if (const auto d=flame_drawn_.find(f.id); d!=flame_drawn_.end()) {
+                        const auto kind=flame_kinds_.find(kind_of(f)^(uint64_t(f.folder)*0x9e3779b97f4a7c15ull));
+                        snprintf(last,sizeof last,"; last drawn %llu frames ago at %.0f %% of its kind's brightest",
+                            static_cast<unsigned long long>(r_.frame-d->second.frame),
+                            kind!=flame_kinds_.end() && kind->second.most>0 ? 100.f*d->second.now/kind->second.most : 0.f);
+                    }
+                    log("native: lamps you see: list: flame-first: %s/%s shows %s at %.2f %.2f %.2f, %.1f units from you, %zu pictures, drawn %.2f units "
+                        "across, at %.1f %% of full: reach %.1f, power %.2f, colour %.2f %.2f %.2f, %s%s",a,b,c,f.at.x,f.at.y,f.at.z,away,lamp.flames.size(),
+                        l.size,100.f*l.share,l.reach,l.power,own_colour[0],own_colour[1],own_colour[2],took,last);
+                    if (d2(lamp.from,f.at)>0.01f)
+                        log("native: lamps you see: list: flame-first: ... its flame is drawn at %.2f %.2f %.2f, %.2f units from its place",
+                            lamp.from.x,lamp.from.y,lamp.from.z,sqrtf(d2(lamp.from,f.at)));
+                    if (const auto d=flame_drawn_.find(f.id); d!=flame_drawn_.end() && d->second.elsewhere)
+                        log("native: lamps you see: list: flame-first: ... DRAWN AT OTHER PLACES TOO (%u draws so far): one light, at the first place drawn",
+                            d->second.elsewhere);
+                    if (l.held) {
+                        float most_reach=FLT_MAX,most_power=FLT_MAX;
+                        lamp_cap(l.glow,most_reach,most_power);
+                        log("native: lamps you see: list: flame-first: ... HELD to its painted glow, %.2f units across: no more than reach %.1f, power %.2f",
+                            l.glow,most_reach,most_power);
+                    }
+                    if (lamp.width>0)
+                        log("native: lamps you see: list: flame-first: ... its light moved off the wall into its lantern, %.2f %.2f %.2f, %.2f units wide",
+                            lamp.at.x,lamp.at.y,lamp.at.z,lamp.width);
+                }
+                // (... and each lamp of the list within 40 units that is not lit this way, picture by picture: what the game drew of it)
+                if (look_used_.lamps_flames) for (size_t k=0;k<flame_lamps_.size();++k) {
+                    const FlameLamp &lamp=flame_lamps_[k];
+                    const float away=sqrtf(d2(flames[lamp.first].at,light_centre_));
+                    bool lit=false;
+                    for (const FlameLit &l:flame_lit) lit=lit || l.lamp==k;
+                    if (lit || away>40.f) continue;
+                    for (const uint32_t i:lamp.flames) {
+                        const LampFlame &f=flames[i];
+                        name(f.folder,a); name(f.tag,b); name(f.shown,c);
+                        const auto d=flame_drawn_.find(f.id);
+                        const auto kind=flame_kinds_.find(kind_of(f)^(uint64_t(f.folder)*0x9e3779b97f4a7c15ull));
+                        char drew[200]="the game's draws of it never seen";
+                        if (d!=flame_drawn_.end())
+                            snprintf(drew,sizeof drew,"last drawn %llu frames ago in colour %.3f %.3f %.3f, %.2f units across; its kind at %.1f %% of full",
+                                static_cast<unsigned long long>(r_.frame-d->second.frame),d->second.colour[0],d->second.colour[1],d->second.colour[2],
+                                d->second.size,kind!=flame_kinds_.end() ? 100.f*kind->second.share : -1.f);
+                        log("native: lamps you see: list: flame-first: NOT LIT: %s/%s shows %s (%s) at %.2f %.2f %.2f, %.1f units from you%s%s: %s; "
+                            "last run %llu frames ago",a,b,c,f.sheet ? "sheet" : "picture",f.at.x,f.at.y,f.at.z,away,i==lamp.first ? ", its lamp's first" : "",
+                            f.switched ? ", one the server switches" : "",drew,f.ran ? static_cast<unsigned long long>(r_.frame-f.seen_frame) : 0ull);
+                    }
+                }
+                for (const PieceLamp &l:piece_lamps_) {
+                    const float away=sqrtf(d2(l.at,light_centre_));
+                    const auto twin=zone_lights_.find(l.twin);
+                    if (away<=40.f && twin!=zone_lights_.end())
+                        log("native: lamps you see: list: a copy of lamp model %s at %.2f %.2f %.2f, %.1f units from you, dark in the game: GIVEN A LIGHT "
+                            "(its twin's, at %.1f %.1f %.1f)",l.model,l.at.x,l.at.y,l.at.z,away,twin->second.at.x,twin->second.at.y,twin->second.at.z);
+                }
             }
         }
-        // Home Point crystals (lamps_crystals): an NPC whose look is the Home Point's model (51; the look is the server's,
-        // the same on every client) gives a glowing crystal's light, from just above its tip: bodies cast in the lamps'
-        // rays, so from inside its own body the light would reach nothing. (+y is down: the tip is about 3 units up.)
-        // shortcut: Home Points only; add Survival Guides and waypoints by their models once someone logs them.
+        // Crystal NPCs (lamps_crystals), by their look's model (the server's, the same on every client): Home Points (51;
+        // also the beastmen strongholds' Huge Crystals), Ethereal Ingresses (2492), Waypoints (2420) and Veridical
+        // Confluxes (2402, 2321). Each lights from its crystal's middle, `middle` units above its place (+y is down), as a
+        // light `width` units across, the crystal's size, so its own body never blocks it (the shaders' lamp_stop), in
+        // the crystal's colour. (Measured in game: a Home Point's pale blue crystal floats from 0.1 to 2.2 units up; an
+        // Ingress is a white swirl; a Waypoint is a small gold frame whose essence, a blue glow at its lower tip, floats
+        // 0.7 up (by noon and by night 0 red, 0.42 green to 1 blue over what is around it; a little red added, as it
+        // looks); a Conflux's pink core glows between its two halves, 2 up; the [S] zones' Confluxes glow violet.)
+        struct CrystalModel { uint16_t model; float middle,width,colour[3]; };
+        static constexpr CrystalModel kCrystalModels[]{{51,1.2f,2.4f,{0.55f,0.75f,1.f}},{2492,1.8f,2.f,{1.f,0.9f,0.8f}},
+            {2420,0.7f,1.6f,{0.3f,0.45f,1.f}},{2402,2.f,4.5f,{1.f,0.58f,0.79f}},{2321,2.f,4.5f,{0.7f,0.5f,1.f}}};
         if (look_used_.lamps_crystals) for (const auto &[key,o]:scenery_->registry.actor_objects) {
-            constexpr uint16_t kHomePoint=51;
-            constexpr float kAbove=3.3f,kReach=10.f,kPower=4.f,kColour[3]{0.55f,0.75f,1.f};
-            if (!o || o->hidden || o->model!=kHomePoint || o->entity_id<0x1000000) continue;   // (an NPC's server id: never a player)
+            if (!o || o->hidden || o->entity_id<0x1000000) continue;   // (an NPC's server id: never a player)
+            const auto m=std::find_if(std::begin(kCrystalModels),std::end(kCrystalModels),[&](const CrystalModel &c) { return c.model==o->model; });
+            if (m==std::end(kCrystalModels)) continue;
+            constexpr float kReach=10.f,kPower=4.f;
             const auto found=crystal_npc_power_.find(key);
             float &power=found!=crystal_npc_power_.end() ? found->second : (crystal_npc_power_[key]=0.f);
             power+=(kPower-power)*ease;
             if (!(power>1e-4f)) continue;
-            const DirectX::XMFLOAT3 at{o->origin.x,o->origin.y-kAbove,o->origin.z};
-            nearest.push_back({0.f,{{at.x,at.y,at.z},kReach,{kColour[0]*power,kColour[1]*power,kColour[2]*power},0.f},at,2});
+            const float *colour=m->colour;
+            const DirectX::XMFLOAT3 at{o->origin.x,o->origin.y-m->middle,o->origin.z};
+            nearest.push_back({0.f,{{at.x,at.y,at.z},kReach,{colour[0]*power,colour[1]*power,colour[2]*power},m->width},at,2});
             ++added;
         }
         lamps_moved_least_=(std::min)(lamps_moved_least_,moved); lamps_moved_most_=(std::max)(lamps_moved_most_,moved);
@@ -1118,7 +1691,8 @@ void look_lamps_slot(look::Slot &slot) {
     if ((slot.lamp_gain>0 || slot.lamp_direct>0) && frame_lamps_frame_==r_.frame) {
         for (uint32_t i=0;i<frame_lamp_count_;++i) {
             slot.lamp[i]=frame_lamps_[i];
-            if (slot.lamp_direct>0) { slot.lamp[i].reach*=look_used_.lamp_reach; slot.lamp[i].size=look_used_.lamp_size; }
+            // (a crystal's light keeps its own width, the crystal's: the shaders' lamp_stop ends its rays at its edge)
+            if (slot.lamp_direct>0) { slot.lamp[i].reach*=look_used_.lamp_reach; slot.lamp[i].size=(std::max)(look_used_.lamp_size,frame_lamps_[i].size); }
             slot.lamp_kinds[i/16]|=uint32_t(frame_lamp_kinds_[i]&3)<<(2*(i%16));
         }
         slot.lamp_count=frame_lamp_count_;
@@ -1177,6 +1751,14 @@ uint32_t ff_shape_bound_=0;      // ... and the shaped light they were built wit
 // The tuning tab's characters in shade this frame (with our own light in use), and what the bound constants were built
 // with (its value, the draw's colour sources).
 float sun_body_shade_=0.f, ff_shade_bound_=0.f;
+// A character's draw in a zone whose fixed light the game keeps, in a frame of our own light: the share of the game's
+// ambient and directional light it keeps (Cave Brightness); 1 for any other draw. And as bound.
+float ff_fixed_bound_=1.f;
+float body_fixed_light() const {
+    const bool eye=independent_view_target_ && (independent_view_target_->view_id==1 || independent_view_target_->view_id==2);
+    if (!sun_fixed_kept_ || sun_light_frame_!=r_.frame || (!body_scope_actor_ && !(eye && sun_body_view_))) return 1.f;
+    return look_used_.cave_light;
+}
 uint32_t ff_shade_sources_=0;
 bool sun_char_ambient_off_=false, ff_ambient_off_bound_=false;   // the check "characters' ambient light off" this frame; as bound
 bool sun_bound_=false;           // the bound targets include the sun's two pictures
@@ -1207,8 +1789,7 @@ static constexpr uint32_t kSunBodyAdd=0x80000000u;
 static constexpr uint32_t kSunNoCopy=0x40000000u;
 bool sun_zone_dim() const { return sun_body_brightness(sun_light_diffuse_)<kSunZoneFloor; }
 bool sun_layer_=false;
-bool sun_layer_kind_=false;   // ("sun gamelayers": this draw is of the layers' kind, whatever its lights)
-uint64_t layers_hidden_=0;   // (... and those not drawn since the last line)
+uint64_t layers_hidden_=0;   // ("sun gamelayers" off: draws of the layers' kind not drawn since the last line)
 bool eye_layer_=false;   // ... in VR: its copy into both eyes takes the share (the draw into the game's own picture none)
 bool sun_game_light_off_=false, ff_layer_off_bound_=false;
 float sun_layer_darkness_=0.f;
@@ -1217,6 +1798,13 @@ uint64_t sun_layer_draws_=0;
 // the directional light nearest the zone light's direction (degrees off it, and its brightness as a share of it).
 uint64_t sun_layer_misses_=0;
 float sun_layer_miss_off_=360.f,sun_layer_miss_share_=0.f;
+// ... and our bodies' draws (sun_body_material_copies): the copies' brightness as a share of the zone light's; draws with
+// no copy, those of them with a light in its direction (left out by brightness: their shares), the nearest light of the
+// rest, and the most lights such a draw had; and draws under a zone light too dim to compare with (none looked for).
+float body_copy_least_=FLT_MAX,body_copy_most_=0.f;
+uint64_t body_copy_misses_=0,body_miss_near_=0,body_zone_dim_=0;
+float body_miss_least_=FLT_MAX,body_miss_most_=0.f,body_miss_off_=360.f,body_miss_share_=0.f;
+unsigned body_miss_lights_=0;
 void count_sun_draw() {
     if (!sun_draw_kind_) return;
     if (sun_layer_) { if (sun_draw_kind_==SunDrawShare) ++sun_layer_draws_; return; }
@@ -1234,7 +1822,7 @@ SunBodyLight sun_body_zone() const {
 // theirs, but before each pass's gain, so every pass of the body gets the same answer; lamps marked by `lamp_lights`
 // (lamp keys exist only where the lamp registry watches bodies: the eyes, M3/M4 and the inspection build's
 // native.scene_light_keys; in flat play there are none). 0 while characters take no share this frame.
-template<class Tint> uint32_t sun_body_material_copies(const scene::Material &m,uint32_t lamp_lights,Tint &&tint) const {
+template<class Tint> uint32_t sun_body_material_copies(const scene::Material &m,uint32_t lamp_lights,Tint &&tint) {
     if (!look_used_.sun_characters || sun_light_frame_!=r_.frame || sun_fixed_kept_) return 0;
     SunBodyLight set[8];
     const unsigned n=(std::min)(m.light_count,8u);
@@ -1245,7 +1833,26 @@ template<class Tint> uint32_t sun_body_material_copies(const scene::Material &m,
         for (unsigned c=0;c<3;++c) { set[i].diffuse[c]=l.diffuse[c]; set[i].direction[c]=l.direction[c]; }
         set[i].lamp_key=(lamp_lights>>i)&1;
     }
-    return sun_body_copies(set,n,sun_body_zone(),sun_all_on_);
+    const SunBodyLight zone=sun_body_zone();
+    const uint32_t copies=sun_body_copies(set,n,zone,sun_all_on_ ? SunCopyTest::Loose : SunCopyTest::Body);
+    if (!sun_zone_dim()) {   // (for the log: how near the copies' brightness is to the limits, and what a body without one had)
+        const double zb=(std::max)(sun_body_brightness(zone.diffuse),1e-6);
+        for (unsigned i=0;i<n;++i) if (copies>>i&1) {
+            const float share=float(sun_body_brightness(set[i].diffuse)/zb);
+            body_copy_least_=(std::min)(body_copy_least_,share); body_copy_most_=(std::max)(body_copy_most_,share);
+        }
+        double off,share;
+        if (!copies) {
+            ++body_copy_misses_; body_miss_lights_=(std::max)(body_miss_lights_,n);
+            if (sun_body_nearest(set,n,zone,off,share)) {
+                if (off<=kSunAngleDegrees) {   // in its direction: left out by brightness alone
+                    ++body_miss_near_;
+                    body_miss_least_=(std::min)(body_miss_least_,float(share)); body_miss_most_=(std::max)(body_miss_most_,float(share));
+                } else if (off<body_miss_off_) { body_miss_off_=float(off); body_miss_share_=float(share); }
+            }
+        }
+    } else ++body_zone_dim_;
+    return copies;
 }
 // A draw of the game's own: the lights it set (after its gain and tint), by slot as build_ffvs reads them (no lamp keys).
 uint32_t sun_body_device_copies() const {
@@ -1258,7 +1865,7 @@ uint32_t sun_body_device_copies() const {
         set[i].diffuse[0]=l.Diffuse.r; set[i].diffuse[1]=l.Diffuse.g; set[i].diffuse[2]=l.Diffuse.b;
         set[i].direction[0]=l.Direction.x; set[i].direction[1]=l.Direction.y; set[i].direction[2]=l.Direction.z;
     }
-    return sun_body_copies(set,n,sun_body_zone(),sun_all_on_);
+    return sun_body_copies(set,n,sun_body_zone(),sun_all_on_ ? SunCopyTest::Loose : SunCopyTest::Body);
 }
 // In prepare, before its targets are bound: this draw's sun copies when it is a lit fixed-function character draw into
 // the world picture (view 0) while the sun's two pictures are open this frame, at their size; else 0 (sun_draw_kind_
@@ -1268,12 +1875,13 @@ uint32_t sun_body_draw(const VertexDecl &decl,bool translated) {
     // (In VR, only our bodies' draws into an eye, which take that eye's pictures: look_eyes.inl.)
     const bool eye=independent_view_target_ && (independent_view_target_->view_id==1 || independent_view_target_->view_id==2);
     // (Our bodies in the eyes are drawn outside the game's own draw of the body: their eye view is their scope.)
+    // A zone whose fixed light is kept as the game draws it (sun_fixed_kept_): no share of a sun, but the lamp surface still,
+    // so our lamps light characters there as everywhere else (the zone's own light on them stays the game's).
+    sun_lamps_only_=sun_fixed_kept_;
     if (!look_used_.sun_characters || (!body_scope_actor_ && !(eye && sun_body_view_)) || translated || ps_ || decl.rhw || !rs_[D3DRS_LIGHTING] || (stereo_.mode && !eye) ||
-        sun_fixed_kept_)
+        (sun_fixed_kept_ && !lamps_marked_))
         return 0;
-#ifdef XI12_ACTOR_HANDOFF
     if (drawing_flare_ || drawing_flare_tint_ || drawing_halo_) return 0;
-#endif
     bool normals=false;
     for (const auto &e:decl.elems) normals|=e.reg==3;
     if (!normals || !scenery_ || scenery_->rendered_frame!=r_.frame) return 0;
@@ -1284,9 +1892,7 @@ uint32_t sun_body_draw(const VertexDecl &decl,bool translated) {
         w=view->width; h=view->height;
     } else {   // the game's own draw of a body, into the world picture and its depth
         if (!rt_ || rt_!=scenery_->reference.Get() || !ds_ || !world_depth_ || ds_->img!=world_depth_) return 0;
-#ifdef XI12_ACTOR_HANDOFF
         if (scenery_->original_actor_in_picture) return 0;   // a body our copy covers: its draws stay out of the picture
-#endif
 #ifdef XI12_SCENE_DEBUG
         if (scenery_->pair_frame==r_.frame) return 0;   // a pair frame draws it again into the comparison, one target bound
 #endif
@@ -1294,6 +1900,11 @@ uint32_t sun_body_draw(const VertexDecl &decl,bool translated) {
     }
     if (sun_light_frame_==r_.frame && !into.drawable(r_.frame)) { sun_draw_kind_=SunDrawLate; return 0; }   // after the cut
     if (sun_light_frame_!=r_.frame || w!=into.width() || h!=into.height()) { sun_draw_kind_=SunDrawMissed; return 0; }
+    if (sun_lamps_only_) {
+        if (frame_lamps_frame_!=r_.frame || !into.lamps(r_.frame)) return 0;
+        sun_draw_kind_=SunDrawShare;
+        return kSunNoCopy;
+    }
     uint32_t copies=sun_body_mask_>=0 ? uint32_t(sun_body_mask_) : sun_body_device_copies();
     if (!copies && sun_all_on_) copies=kSunBodyAdd;   // lit by another light (a covered area's): our sun or moon on top
     else if (!copies && sun_own_state_==SunOwnOn && sun_zone_dim()) copies=kSunNoCopy;   // (the meters all the same)
@@ -1304,9 +1915,10 @@ uint32_t sun_body_draw(const VertexDecl &decl,bool translated) {
 // own light is in use and the sun's pictures are open this frame; else 0. A layer: a lit fixed-function draw of the
 // game's own into the world picture and its depth, outside any body, laid over the picture by its alpha, depth tested and
 // writing none. Its lights are compared with the zone's in the view's space, each through this draw's own view (the
-// layers come with the view at identity and their lights already turned by the world's).
-uint32_t sun_layer_draw(const VertexDecl &decl,bool translated) {
-    sun_layer_=false; eye_layer_=false; sun_layer_kind_=false;
+// layers come with the view at identity and their lights already turned by the world's). `kind`: the draw is a painted
+// daylight layer, whatever its lights ("sun gamelayers" off hides it).
+uint32_t sun_layer_draw(const VertexDecl &decl,bool translated,bool &kind) {
+    sun_layer_=false; eye_layer_=false; kind=false;
     // VR (look_eyes.inl): the game's layer draw into its own picture is copied into both eyes, and that copy writes the
     // share into both eyes' sun pictures (the draw into its own picture keeps the same light, with no share beside it).
     const bool eyes=stereo_.mode==1 && look_in_eyes() && eyes_sun_frame_==r_.frame;
@@ -1316,9 +1928,7 @@ uint32_t sun_layer_draw(const VertexDecl &decl,bool translated) {
     if (!rs_[D3DRS_ALPHABLENDENABLE] || rs_[D3DRS_SRCBLEND]!=D3DBLEND_SRCALPHA || rs_[D3DRS_DESTBLEND]!=D3DBLEND_INVSRCALPHA ||
         rs_[D3DRS_BLENDOP]!=D3DBLENDOP_ADD || !rs_[D3DRS_ZENABLE] || rs_[D3DRS_ZWRITEENABLE])
         return 0;
-#ifdef XI12_ACTOR_HANDOFF
     if (drawing_flare_ || drawing_flare_tint_ || drawing_halo_) return 0;
-#endif
     bool normals=false;
     for (const auto &e:decl.elems) normals|=e.reg==3;
     if (!normals || !scenery_ || scenery_->rendered_frame!=r_.frame) return 0;
@@ -1329,7 +1939,10 @@ uint32_t sun_layer_draw(const VertexDecl &decl,bool translated) {
     if (eyes ? !eye_sun_.drawable(r_.frame) || eye_sun_.width()!=stereo_.width || eye_sun_.height()!=stereo_.height :
                !sun_targets_.drawable(r_.frame) || rt_->img->real_width()!=sun_targets_.width() || rt_->img->real_height()!=sun_targets_.height())
         return 0;
-    sun_layer_kind_=true;
+    // Painted entrance light only: its see-through comes from the model's painted corners times a fixed factor, never the
+    // texture (the zone files' "ignore texture alpha" makers). Water, sand, smoke and the like take it from the texture.
+    kind=tss_[0][D3DTSS_ALPHAOP]==D3DTOP_MODULATE4X && tss_[0][D3DTSS_ALPHAARG1]==D3DTA_DIFFUSE &&
+        tss_[0][D3DTSS_ALPHAARG2]==D3DTA_TFACTOR;
     if (!look_used_.sun_layers) return 0;   // (the kind found first: "sun gamelayers off" hides them either way)
     SunBodyLight set[32];
     const unsigned n=unsigned((std::min)(lights_.size(),size_t(32)));
@@ -1348,14 +1961,8 @@ uint32_t sun_layer_draw(const VertexDecl &decl,bool translated) {
     uint32_t copies=sun_body_copies(set,n,zone);
     if (!copies && !sun_zone_dim()) {   // (for the log: a draw of this kind with no copy, and how near its nearest directional light came)
         ++sun_layer_misses_;
-        const double zl=sqrt(double(zone.direction[0])*zone.direction[0]+double(zone.direction[1])*zone.direction[1]+double(zone.direction[2])*zone.direction[2]);
-        for (unsigned i=0;i<n;++i) {
-            const double len=sqrt(double(set[i].direction[0])*set[i].direction[0]+double(set[i].direction[1])*set[i].direction[1]+double(set[i].direction[2])*set[i].direction[2]);
-            if (!set[i].directional || !(len>0) || !(zl>0)) continue;
-            const double c=(set[i].direction[0]*zone.direction[0]+set[i].direction[1]*zone.direction[1]+set[i].direction[2]*zone.direction[2])/(len*zl);
-            const float off=float(acos((std::min)(1.0,(std::max)(-1.0,c)))*180/3.14159265358979323846);
-            if (off<sun_layer_miss_off_) { sun_layer_miss_off_=off; sun_layer_miss_share_=float(sun_body_brightness(set[i].diffuse)/(std::max)(sun_body_brightness(zone.diffuse),1e-6)); }
-        }
+        double off,share;
+        if (sun_body_nearest(set,n,zone,off,share) && off<sun_layer_miss_off_) { sun_layer_miss_off_=float(off); sun_layer_miss_share_=float(share); }
     }
     // Under a zone light too dim to compare with, every draw of this kind is taken for a layer: it keeps the variant, so
     // the covered floor does not jump to the game's flat light and back as the moon fades and the sun arrives.
@@ -1369,14 +1976,12 @@ uint32_t sun_layer_draw(const VertexDecl &decl,bool translated) {
 // from the very buffers they were drawn from (sun_body_pool.hpp), the nearest to the eye first; the helper builds
 // their structure in that hand-off's job and the sun pass traces it where the scenery let the light through.
 DirectX::XMFLOAT3 sun_eye_{};   // this frame's eye, as our scenery's casters were chosen from it (look_sun_frame)
-#ifdef XI12_ACTOR_HANDOFF
 SunBodyPool sun_body_pool_;
 uint64_t sun_bodies_link_=0,sun_bodies_seen_=0,sun_bodies_rays_=0;   // the helper's builds and bodies' rays at the last log line
 double sun_bodies_ms_=0;
 void look_bodies_frame(look::Slot &slot) {
     if (scenery_) sun_body_pool_.frame(r_,r_.look_link,scenery_->actor_color,scenery_->registry,sun_eye_,slot);
 }
-#endif
 
 // The world picture as a copy source the helper takes: one plain 8-bit BGRA level.
 static bool helper_source(const D3D12_RESOURCE_DESC &d) {
@@ -1417,6 +2022,11 @@ void helper_frame_end(const LookOptions &want) {
     // Stopped (it owed an answer for a second, or it ended): a new try by itself a minute later, three times at most
     // since the last one asked for, so one stall of the PC does not cost the lighting for the rest of the session.
     // A helper of another XIris version refuses every start: no new try of either kind until the game restarts.
+    // (Three in a row: a helper back at work for five minutes has earned its three again, or a fourth stall hours later
+    // would be the end of the lighting.)
+    if (link.state()!=LookLink::Ready) helper_ready_since_=0;
+    else if (!helper_ready_since_) helper_ready_since_=GetTickCount64();
+    else if (helper_auto_tries_ && GetTickCount64()-helper_ready_since_>=300000) helper_auto_tries_=0;
     if (link.state()!=LookLink::Dead) helper_dead_since_=0;
     else if (!helper_dead_since_) helper_dead_since_=GetTickCount64();
     else if (!helper_rearm_ && helper_auto_tries_<3 && !link.other_version() && GetTickCount64()-helper_dead_since_>=60000) {
@@ -1453,7 +2063,7 @@ void helper_frame_end(const LookOptions &want) {
         link.sun_status(state,result,casters,assets);
         if (state!=helper_sun_logged_) {
             helper_sun_logged_=state;
-            log("native: look helper: the sun %s (0x%08X)",state==look::PartReady ? "can be ray-traced there" : state==look::PartFailed ? "is unavailable there" : "is off",result);
+            log("native: look helper: the sun %s (0x%08X)",state==look::PartReady ? (!(link.sun_features() & look::SunRays) ? "has shadow maps alone there (no ray tracing)" : "can be ray-traced there") : state==look::PartFailed ? "is unavailable there" : "is off",result);
         }
         link.between_status(state,result);
         if (state!=helper_between_logged_) {
@@ -1547,8 +2157,8 @@ void helper_slot_light(look::Slot &slot) {
     if (scenery_) scenery_->color.fog_table(slot.traced_fog);       // (... and each area's own)
     // Path tracing (flat, and in the headset each eye), and what the true picture shares with it: the picture before
     // effects, the painted colours' check and the least light (minimum brightness).
-    // Not where the zone's own fixed light is kept as the game draws it (lamps_indoors: caves, indoor zones): that light
-    // is no sun to trace, and today's light does not trace it either, so today's picture stands there.
+    // Not where the zone's own fixed light is kept as the game draws it (sun_fixed_kept_: only without GI, which path
+    // tracing needs anyway).
     // Nor under the check view of where no sky is seen, which tints today's picture.
     slot.traced=look_used_.traced && look_used_.view!=ViewClosed && helper_tex_.before!=nullptr && !sun_fixed_kept_ ? 1u : 0u;
     slot.paint_out=slot.sun_own ? 1.f-look_used_.paint_shade : 0.f;   // (the rays read the painted colours as the picture draws them)
@@ -1567,13 +2177,14 @@ void helper_slot_light(look::Slot &slot) {
         ao_said_=!ao_said_;
         log("native: contact shading: %s from frame %llu",ao_said_ ? "on" : "off",static_cast<unsigned long long>(r_.frame));
     }
-    // Light shafts: the sun's or moon's light in the air, in its colour as we shade with it (a zone's fixed light, a
-    // cave's, casts none).
-    slot.shaft_strength=slot.sun && sun_celestial_ && look_used_.shafts ? look_used_.shaft_strength : 0.f;
+    // Light shafts: the sun's or moon's light in the air, in its colour as we shade with it (a cave's fixed light casts
+    // none; during a weather blend toward one, they fade with it).
+    const float open=1.f-cave_share_;
+    slot.shaft_strength=slot.sun && sun_celestial_ && look_used_.shafts ? look_used_.shaft_strength*open : 0.f;
     for (unsigned i=0;i<3;++i) slot.shaft_colour[i]=sun_light_diffuse_[i]*sun_fade_*night_moon_;
     // The air: ground mist in the shafts' walk (so it needs the same light: a zone lit by the sun or moon), and how thick
     // the air is: by the dial, the game's own fog range against kAirFogEnd (a clear day's), between a third and four times.
-    slot.mist=slot.sun && sun_celestial_ ? look_used_.mist : 0.f;
+    slot.mist=slot.sun && sun_celestial_ ? look_used_.mist*open : 0.f;
     slot.air_thick=1.f;
     if (float end=0.f; look_used_.air_fog>0.f && scenery_ && scenery_->color.fog_range(end) && end>1.f) {
         constexpr float kAirFogEnd=300.f;   // (East Ronfaure and Lower Jeuno on a clear morning: 301)
@@ -1582,10 +2193,11 @@ void helper_slot_light(look::Slot &slot) {
     }
     // Screen streaks: painted on the picture, not in the world; in the headset each eye gathers its own toward the sun's
     // place in that eye (at the sky's distance the two agree).
-    slot.streaks=slot.sun && sun_celestial_ ? look_used_.streaks : 0.f;
+    slot.streaks=slot.sun && sun_celestial_ ? look_used_.streaks*open : 0.f;
     // The game's own sky by height: the rings of the dome it drew this frame (device.cpp's sky_dome_strip), from the
     // horizon up; none without a dome this frame (indoors).
-    slot.sky_rings=slot.sky_spare=0;
+    slot.sky_rings=0;
+    slot.sun_maps=look_used_.sun_maps;   // shadow maps in place of rays (a card without ray tracing has them alone)
     if (sky_rings_frame_==r_.frame && sky_ring_count_>=2 && look_used_.traced_dome) {
         SkyRing rings[16];
         std::copy(sky_rings_,sky_rings_+sky_ring_count_,rings);
@@ -1803,13 +2415,11 @@ void helper_round_trip() {
         if (const unsigned most=r_.look_link.between_most(); most && made>most) made=most;
         slot.between=(look_used_.view==ViewBetween || (presenter_.running() && !look_used_.view)) && helper_tex_.between ? made : 0u;
         framegen_count_=slot.between;
-#ifdef XI12_ACTOR_HANDOFF
         if (slot.sun && look_used_.sun_characters) look_bodies_frame(slot);   // this frame's bodies cast too
         else sun_body_pool_.idle(r_.frame);   // none cast: what was kept for kSunBodyKeepFrames goes
-#endif
         if (look_used_.sun && sun_light_frame_==r_.frame) {   // (otherwise look_sun_frame said why)
             sun_frames_+=slot.sun;
-            sun_state(slot.sun ? "traced" : !helper_tex_.sun_term ? "waiting for its shared pictures" : !slot.motion_valid ?
+            sun_state(slot.sun ? "active" : !helper_tex_.sun_term ? "waiting for its shared pictures" : !slot.motion_valid ?
                       "no motion picture this frame" : !sun_targets_.written(r_.frame) ? "our scenery did not draw this frame" :
                       "its pictures are another size");
         }
@@ -2218,14 +2828,15 @@ std::string helper_report() const {
     if (look_used_.sun) {
         unsigned casters,assets;
         link.sun_status(state,result,casters,assets);
-        if (state==look::PartReady && strcmp(sun_why_,"traced")) snprintf(text,sizeof text," Sun shadows: on, not traced: %s.",sun_why_);
-        else if (state==look::PartReady && casters) snprintf(text,sizeof text," Sun shadows: on, ray-traced (%u casters near you, %u shapes built).",casters,assets);
+        if (state==look::PartReady && strcmp(sun_why_,"active")) snprintf(text,sizeof text," Sun shadows: paused (%s).",sun_why_);
+        else if (state==look::PartReady && casters) snprintf(text,sizeof text," Sun shadows: on, %s (%u casters near you, %u shapes built).",
+                                                             look_used_.sun_maps ? "from shadow maps" : "ray-traced",casters,assets);
         else if (state==look::PartReady) snprintf(text,sizeof text," Sun shadows: on, the scene being built (%u shapes so far).",assets);
         else if (state==look::PartFailed) snprintf(text,sizeof text," Sun shadows: unavailable in the helper (code 0x%08X).",result);
         else snprintf(text,sizeof text," Sun shadows: starting.");
         s+=text;
         // the view has something to show only while the pass runs; otherwise the helper gives the picture.
-        if (look_used_.view==ViewSun && state==look::PartReady && !strcmp(sun_why_,"traced"))
+        if (look_used_.view==ViewSun && state==look::PartReady && !strcmp(sun_why_,"active"))
             s+=" The sun check view: each pixel coloured by what the sun pass did there, with no DLSS meanwhile (its "
                "counts once a second in xiris-helper.log).";
         else if (look_used_.view==ViewSun)
@@ -2240,7 +2851,7 @@ std::string helper_report() const {
         // The sun-only and no-sun views, the same way (look_effective keeps them for our own light only; the helper gets
         // them only in a frame our own light draws).
         const bool own_view=look_used_.view==ViewSunOnly || look_used_.view==ViewNoSun;
-        if (own_view && own_in_use && state==look::PartReady && !strcmp(sun_why_,"traced"))
+        if (own_view && own_in_use && state==look::PartReady && !strcmp(sun_why_,"active"))
             s+=look_used_.view==ViewSunOnly ?
                 " The sun-only view: our sun or moon light alone where it reaches (shadows, caves and covered places black), with "
                 "no DLSS meanwhile." :
@@ -2286,15 +2897,14 @@ std::string look_values_state(const LookOptions &want) const {
         "starting" : link.state()==LookLink::Dead ? "stopped" : "off";
     const char *dlss=!want.dlss ? "off" : sr==look::PartFailed ? "failed" : sr==look::PartStalled ? "stalled" :
         helper_dlss_output(want.dlss) ? "on" : "making";
-    const char *sun_state=!want.sun ? "off" : sun==look::PartFailed ? "unavailable" : !strcmp(sun_why_,"traced") ? "on" :
-        sun==look::PartReady ? "waiting" : "starting";
+    const char *sun_state=!want.sun ? "off" : link.state()==LookLink::Dead ? "stopped" : sun==look::PartFailed ? "unavailable" :
+        sun==look::PartReady ? (!strcmp(sun_why_,"active") ? "on" : "waiting") : "starting";
     const char *sun_own=!want.sun_own ? "off" : sun_own_state_>=SunOwnNoShaders ? "unavailable" :
         sun_own_state_==SunOwnOn && !strcmp(sun_state,"on") ? "on" : "waiting";
     const char *bounce=!want.sun_bounce ? "off" : !strcmp(sun_own,"on") ? bounce_why_ : "waiting for Enhanced Sun & Moon Lighting";
-    // E_NOTIMPL: the helper found no ray tracing tier 1.1 (look_scene.cpp); NGX's 0xBAD00001: no DLSS on this card.
-    const char *rt=sun==look::PartReady ? "yes" : sun==look::PartFailed ? "no" : "unknown";
-    const char *rt_why=sun!=look::PartFailed ? "" : sun_code==0x80004001u ? "this graphics card or its driver cannot ray trace" :
-        "the helper's ray tracing did not start";
+    const unsigned features=link.sun_features();
+    const char *rt=sun==look::PartReady ? (features & look::SunRays ? "yes" : "maps") : sun==look::PartFailed ? "no" : "unknown";
+    const char *rt_why=sun==look::PartFailed ? "the helper could not start sun shadows" : "";
     const char *dlss_why=*dlss_blocked() ? dlss_blocked() : dlss_refused_ || (sr==look::PartFailed && sr_code==0xBAD00001u && want.upscaler==UpscalerDlss) ?
         "NVIDIA says this graphics card has no DLSS" : "";
     const char *dlss_available=*dlss_why ? "no" : want.upscaler==UpscalerDlss && (sr==look::PartReady || sr==look::PartStalled) ? "yes" : "unknown";
@@ -2316,15 +2926,16 @@ std::string look_values_state(const LookOptions &want) const {
         "state_sun=%s\nstate_sun_code=0x%08X\nstate_sun_why=%s\nstate_sun_casters=%u\n"
         "state_sun_shapes=%u\nstate_sun_cutouts=%u\nstate_sun_overflow=%u\nstate_sun_smooth=%s\nstate_world=%ux%u\nstate_window=%ux%u\nstate_gameshadows=%s\n"
         "state_detail=%s\nstate_dlss_mode=%u\nstate_fallback=%s\nstate_sun_own=%s\nstate_bounce=%s\nstate_bounce_lamps=%u\n"
-        "state_vr=%u\nstate_rt=%s\nstate_rt_why=%s\nstate_dlss_available=%s\nstate_dlss_why=%s\nstate_traced=%s\n"
+        "state_vr=%u\nstate_rt=%s\nstate_rt_why=%s\nstate_sun_features=%u\nstate_dlss_available=%s\nstate_dlss_why=%s\nstate_traced=%s\n"
         "state_upscaler=%s\nstate_fsr_available=%s\nstate_fsr_why=%s\n",
         want.look ? "on" : "off",look_off_reason_ ? look_off_reason_ : "",helper,dlss,sr_code,sun_state,sun_code,
-        sun_why_,casters,shapes,sun_stats_.sent_cutouts,sun_stats_.overflow,sun_smooth_state(want).c_str(),
+        !strcmp(sun_state,"on") ? (look_used_.sun_maps ? "shadow maps" : "ray-traced") : !strcmp(sun_state,"waiting") ? sun_why_ : !strcmp(sun_state,"stopped") ? link.why() : sun_state,
+        casters,shapes,sun_stats_.sent_cutouts,sun_stats_.overflow,sun_smooth_state(want).c_str(),
         world_picture_ ? world_picture_->real_width() : 0u,world_picture_ ? world_picture_->real_height() : 0u,
         backbuffer_ ? backbuffer_->width() : 0u,backbuffer_ ? backbuffer_->height() : 0u,
         legacy_shadows_state(),scenery_detail_state(),want.dlss,look_fallback_ ? look_fallback_ : "",sun_own,bounce,
         (want.sun_bounce && want.bounce_lamps) || want.lamps_own ? bounce_lamps_sent_ : 0u,
-        headset ? 1u : 0u,rt,rt_why,dlss_available,dlss_why,traced,want.upscaler==UpscalerFsr ? "fsr" : "dlss",fsr_available,fsr_why);
+        headset ? 1u : 0u,rt,rt_why,features,dlss_available,dlss_why,traced,want.upscaler==UpscalerFsr ? "fsr" : "dlss",fsr_available,fsr_why);
     // The material maps: the pack's state and the textures drawn with maps (off: the dial at 0, or no light of ours yet).
     // XIris's own timing (game_time.cpp): on, or off and why (the game's own timing holds).
     const char *timing_why=game_time_.why();
@@ -2359,8 +2970,12 @@ std::string look_values_state(const LookOptions &want) const {
     return std::string(s)+fg+shown+"state_helper_why="+helper_why+"\n"+"state_regen="+regen_state+"\n"+"state_materials="+(scenery_ ? scenery_->color.material_state() : std::string("off"))+"\n"+
         "state_timing="+(timing_why ? "off" : "on")+"\nstate_timing_why="+(timing_why ? timing_why : "")+"\n"+
         "state_smooth="+std::to_string(GameTime::routines_on())+" of "+std::to_string(GameTime::routines_present())+"\n"+
-        // (this zone's light is the sun or moon: Original Lighting in Indoor Zones does nothing here)
-        "state_zone_sky="+(sun_celestial_ ? "1" : "0")+"\n"+
+        // (what XIris takes this zone's light to be, by whose word, and how far a weather blend between the kinds is)
+        "state_zone_kind="+(cave_kind_.known && cave_kind_.zone==cave_open_zone_ ? "open_fixed" :
+                            cave_kind_.blending && cave_kind_.from!=cave_kind_.to ? cave_kind_.to ? "to_cave" : "to_outdoors" :
+                            (cave_kind_.known ? cave_kind_.fixed : cave_share_)>0.f ? "cave" : "outdoors")+"\n"+
+        "state_zone_by="+(cave_kind_.known ? "game" : "light")+"\n"+
+        "state_zone_change="+std::to_string(int(cave_kind_.weight*100.f+.5f))+"\n"+
         "state_sun_stage="+(stage_why ? std::string("unavailable (")+stage_why+")" : environment_.staged_time()>=0 ? "on" : "off")+"\n"+
         // What the game itself lacks, for the panel (the zone's also on the screen): a zone it could not load, kept 5 s
         // first (a zone that loads late would start a new scene), and a game with 2 GB of address space (issue 26).
@@ -2384,13 +2999,34 @@ std::string sun_smooth_state(const LookOptions &want) const {
     return "on";
 }
 // This frame's light as we use it (see sun_fade_). `d`: the game's light direction, toward the ground (+y is down); `own`:
-// our own light draws this frame. Only on the game's arc (its z exactly 0) and above the horizon; otherwise the game's.
-void look_shape_sun(const D3DVECTOR &d,bool own,const DirectX::XMFLOAT3 &eye,uint64_t epoch) {
+// our own light draws this frame; `keep`: the share of it that is a sun (with GI, none of a cave's fixed light); `blend`:
+// a weather blend toward a cave's light (1) or toward the sun (2), or the sun by the game's marker with its light not on the
+// arc (3: after a blend turned back quickly the game keeps the fixed light's way for a while), see sun_kept_ray_. Shaped
+// only on the game's arc (its z exactly 0) and above the horizon; otherwise the game's.
+void look_shape_sun(const D3DVECTOR &d,bool own,const DirectX::XMFLOAT3 &eye,uint64_t epoch,float keep,int blend) {
     float fade=1.f,ray[3]{d.x,d.y,d.z};
     bool shaped=false;
     const float length=sqrtf(d.x*d.x+d.y*d.y);
     const D3DMATRIX &v=xf_[0];
-    if (own && d.z==0.f && length>0 && d.y>=0) {
+    const uint64_t tick=GetTickCount64();
+    if (sun_kept_epoch_!=epoch) { sun_kept_epoch_=epoch; sun_kept_=sun_kept_arc_=false; sun_up_=blend==2 ? 0.f : 1.f; sun_up_tick_=tick; }
+    if (blend==3 && !sun_kept_arc_) blend=0;   // (a zone whose light was never on the arc: the game's, as always)
+    if ((blend==3)!=sun_off_arc_said_) {
+        sun_off_arc_said_=blend==3;
+        log("native: zone light: the sun by the game's marker, its light %s at frame %llu",sun_off_arc_said_ ?
+            "off the arc (the fixed light's way): our sun kept where it last was" : "no longer off the arc while settled (on it, or blending again)",
+            static_cast<unsigned long long>(r_.frame));
+    }
+    {
+        const float step=float(tick-sun_up_tick_)/2000.f,target=blend==2 ? 0.f : blend==1 ? sun_up_ : 1.f;
+        sun_up_=target>sun_up_ ? (std::min)(target,sun_up_+step) : (std::max)(target,sun_up_-step);
+        sun_up_tick_=tick;
+    }
+    if (blend) {   // (toward the sun it is sun_up_ that takes it out)
+        if (sun_kept_) { memcpy(ray,sun_kept_ray_,sizeof ray); fade=sun_kept_fade_; shaped=true; }
+        else fade=0.f;
+        sun_held_=-1.f; sun_along_=-1.f; sun_swinging_=false;
+    } else if (own && d.z==0.f && length>0 && d.y>=0) {
         constexpr float degrees=57.2957795f;
         const float along=atan2f(d.y,d.x)*degrees,height=90.f-fabsf(along-90.f);
         // The hand-over: the game swings its light over the top to the other horizon in most of a second, and brings
@@ -2440,6 +3076,8 @@ void look_shape_sun(const D3DVECTOR &d,bool own,const DirectX::XMFLOAT3 &eye,uin
             ray[1]=down*cosf(tilt); ray[2]=down*sinf(tilt); shaped=true;
         }
     } else { sun_held_=-1.f; sun_along_=-1.f; sun_swinging_=false; }
+    if (!blend && cave_share_<=0.f) { memcpy(sun_kept_ray_,ray,sizeof ray); sun_kept_fade_=fade; sun_kept_=true; sun_kept_arc_=d.z==0.f; }
+    fade*=(std::min)(sun_up_,keep);   // (the lesser: as the cave's light hands over, the sun comes up as fast as it goes)
     if (fade!=sun_fade_ || shaped!=sun_ray_shaped_ || memcmp(ray,sun_ray_,sizeof ray)) ++sun_shape_serial_;
     sun_fade_=fade; sun_ray_shaped_=shaped; memcpy(sun_ray_,ray,sizeof ray);
     sun_ray_view_[0]=ray[0]*v._11+ray[1]*v._21+ray[2]*v._31;
@@ -2473,7 +3111,7 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         if (state!=look::PartReady) { sun_state(state==look::PartFailed ? "unavailable in the helper" : "the helper has no sun pass"); return false; }
     }
     if (sun_link_!=link.serial() || !sun_assets_) {   // a new helper: its ring is new, every asset goes again
-        sun_assets_=std::make_unique<RtAssets>(*this,r_,true);
+        sun_assets_=std::make_unique<RtAssets>(*this,r_);
         sun_service_.host(link.scene(),link.pid());
         sun_link_=link.serial();
     }
@@ -2546,26 +3184,55 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
     sun_game_light_off_=own_state==SunOwnOn && !look_used_.game_light;   // (with it made ours too: the meters light them)
     if (sun_sky_epoch_!=scene.epoch) { sun_sky_epoch_=scene.epoch; sun_sky_seen_=false; }
     if (sky_rings_frame_==r_.frame && sky_ring_count_>=2) sun_sky_seen_=true;   // (the dome draws before our scenery)
-    const bool arc=d.z==0.f,sunlike=arc || sun_sky_seen_;
-    sun_areas_=!arc && sun_sky_seen_;
+    // The zone's light: the game's own word on it (a cave's fixed light, the sun and moon, or a weather blend between
+    // them), or where its marker was not found, the light itself: on the game's arc or under its sky, the sun or moon.
+    const bool arc=d.z==0.f;
+    cave_kind_=environment_.zone_kind();
+    const ZoneLightKind &kind=cave_kind_;
+    const bool open_fixed=kind.known && kind.zone==cave_open_zone_,marked=kind.known && !open_fixed;
+    {
+        float share=marked ? kind.fixed : arc || sun_sky_seen_ ? 0.f : 1.f;
+        const uint64_t tick=GetTickCount64();
+        const float step=float(tick-cave_share_tick_)/2000.f;
+        if (marked && kind.blending && kind.from && !kind.to && kind.weight<1.f && cave_share_epoch_==scene.epoch) share=(std::max)(share,cave_share_);
+        cave_share_=!marked || cave_share_epoch_!=scene.epoch ? share :
+                    share>cave_share_ ? (std::min)(share,cave_share_+step) : (std::max)(share,cave_share_-step);
+        cave_share_epoch_=scene.epoch; cave_share_tick_=tick;
+    }
+    const bool sunlike=cave_share_<1.f,turning=marked && kind.blending && kind.from!=kind.to;
+    if (const int said=open_fixed ? 14 : !kind.known ? (cave_share_>0.f ? 1 : 0) : turning ? 4+5*int(kind.to)+int(kind.weight*4.f) : 2+int(kind.to); said!=cave_said_) {
+        cave_said_=said;
+        const char *cave="a cave's fixed light (every spot counts as closed in)",*sun="the sun and moon";
+        if (turning) log("native: zone light: the game's weather blend from %s to %s, %.0f %% done at frame %llu",kind.from ? cave : sun,
+                         kind.to ? cave : sun,100.0*kind.weight,static_cast<unsigned long long>(r_.frame));
+        else if (open_fixed) log("native: zone light: Al'Taieu from frame %llu: the game's marker says fixed light, but the zone is "
+                                 "under the game's sky: lit as before the marker",static_cast<unsigned long long>(r_.frame));
+        else log("native: zone light: %s from frame %llu (%s)",(kind.known ? kind.fixed : cave_share_)>0.f ? cave : sun,static_cast<unsigned long long>(r_.frame),
+                 kind.known ? "the game's marker" : "judged by the light: the game's marker was not found");
+    }
+    sun_areas_=!marked && !arc && sun_sky_seen_;
     sun_all_on_=own_state==SunOwnOn && look_used_.sun_all && sunlike;
     sun_layer_darkness_=own_state==SunOwnOn ? look_used_.sun_darkness : 0.f;
-    look_shape_sun(d,own_state==SunOwnOn,eye,scene.epoch);
-    {   // darker nights: outdoors (the zone's light on the arc), with our own light; lamps keep theirs
+    // (a blend still under way: toward the cave 1, toward the sun 2; 3: the sun by the marker, its light off the arc)
+    const int blend=turning && kind.weight<1.f ? kind.to ? 1 : 2 : marked && kind.fixed<=0.f && !arc ? 3 : 0;
+    look_shape_sun(d,own_state==SunOwnOn,eye,scene.epoch,look_used_.bounce_ours ? 1.f-cave_share_ : 1.f,blend);
+    {   // darker nights: outdoors (the game's word, or the zone's light on the arc), with our own light; lamps keep theirs
         const auto &arc=environment_.celestial_frame();
         if (arc.calls && arc.used>=0) night_clock_=arc.used;
-        const float dark=d.z==0.f && own_state==SunOwnOn && night_clock_>=0 ?
-            look_used_.night*look_night_share(float(night_clock_%5184000)/3600.f) : 0.f;
+        const float dark=(marked || d.z==0.f) && own_state==SunOwnOn && night_clock_>=0 ?
+            look_used_.night*look_night_share(float(night_clock_%5184000)/3600.f)*(1.f-cave_share_) : 0.f;
         night_ambient_=1.f-0.75f*dark; night_moon_=1.f-0.35f*dark;
     }
-    look_bounce_frame(scene,light,own_state==SunOwnOn,sunlike);
     sun_celestial_=sunlike;
-    sun_fixed_kept_=look_used_.lamps_indoors && own_state==SunOwnOn && !sun_celestial_;
+    // Without GI, a cave's light is kept as the game draws it from halfway through a blend toward it, and through all of a
+    // blend back to the sun (which comes up at its end); with GI, the meters' fill takes it over smoothly.
+    sun_fixed_kept_=own_state==SunOwnOn && !look_used_.bounce_ours && (cave_share_>=0.5f || blend==2);
     if (sun_fixed_kept_!=sun_fixed_said_) {
         sun_fixed_said_=sun_fixed_kept_;
-        log("native: lamps indoors: %s from frame %llu",sun_fixed_kept_ ? "this zone's light is not the sun or moon: kept as the game draws it "
-            "(not traced), lamps and torches ours" : "off (the zone's light traced as a sun, or the switch off)",static_cast<unsigned long long>(r_.frame));
+        log("native: zone light: %s from frame %llu",sun_fixed_kept_ ? "a cave's fixed light, without GI: kept as the game draws it at Cave "
+            "Brightness (not traced), lamps and torches ours" : "traced (the sun and moon, or GI's meters carry a cave's light)",static_cast<unsigned long long>(r_.frame));
     }
+    look_bounce_frame(scene,light,own_state==SunOwnOn,sunlike);
     if (sun_areas_ && own_state==SunOwnOn && !sun_areas_said_) {
         sun_areas_said_=true;
         log("native: sun: this zone's fixed light is under the game's own sky: traced as its sun, each area's own light its share, from frame %llu",
@@ -2604,6 +3271,17 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
                 "pictures (none that frame, another size or no depth)",
                 static_cast<unsigned long long>(sun_body_draws_[SunDrawShare]),static_cast<unsigned long long>(sun_body_stock_draws_),
                 static_cast<unsigned long long>(sun_body_draws_[SunDrawLate]),static_cast<unsigned long long>(sun_body_draws_[SunDrawMissed]));
+        if (body_copy_misses_ || body_copy_most_>0.f || body_zone_dim_)   // our bodies' lights against the zone light's (sun_bodies.hpp)
+            log("native: sun: characters' copies: %.2f to %.2f of the zone light's brightness; %llu of our bodies' draws had none "
+                "(%s): %llu of them a light in its direction at %.2f to %.2f of its brightness, the rest's nearest light %.2f degrees "
+                "off at %.2f of it; at most %u lights in such a draw; %llu more drawn while the zone light was too dim to compare "
+                "with (none looked for)",
+                body_copy_most_>0.f ? body_copy_least_ : 0.f,body_copy_most_,static_cast<unsigned long long>(body_copy_misses_),
+                sun_all_on_ ? "ours added" : "the game's light kept",static_cast<unsigned long long>(body_miss_near_),
+                body_miss_near_ ? body_miss_least_ : 0.f,body_miss_most_,body_miss_off_<360.f ? body_miss_off_ : 0.f,body_miss_share_,
+                body_miss_lights_,static_cast<unsigned long long>(body_zone_dim_));
+        body_copy_least_=body_miss_least_=FLT_MAX; body_copy_most_=body_miss_most_=body_miss_share_=0.f; body_miss_off_=360.f;
+        body_copy_misses_=body_miss_near_=body_zone_dim_=0; body_miss_lights_=0;
         if (look_used_.sun_bounce && sun_assets_)   // bounce light: what it is doing, its light, the surface colours it bounces off
         {
             log("native: bounce light: %s; the sun or moon (%.3f %.3f %.3f), the sky (%.3f %.3f %.3f); the finest grid's first cell "
@@ -2644,6 +3322,25 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
                         lamp_flames_known_,lamps->files(),lamps->files_whole(),lamps->flames_recalled(),lamp_flame_kinds_,lamp_flame_lamp_kinds_,lamps->flames_checked(),
                         lamps->flames_odd(),lamps_moved_least_,lamps_moved_most_,lamps_added_least_,lamps_added_most_);
             }
+            if (flame_lamps_least_!=UINT32_MAX) {
+                size_t drawn=0,sized=0;
+                for (const auto &[id,d]:flame_drawn_) { ++drawn; sized+=d.size>0; }
+                log("native: lamps you see: flame-first (a trial): %zu lamps of the whole game's list here; since the last line, in a frame %u to %u "
+                    "of them were lit at their flame, at most %u with the game's own light moved there; the game has drawn %zu of their "
+                    "pictures in this zone, %zu with a size read from the draw; at most %u pictures in view were run and not drawn (off)",
+                    flame_lamps_.size(),flame_lamps_least_,flame_lamps_most_,flame_lamps_took_most_,drawn,sized,flame_off_most_);
+                flame_lamps_least_=UINT32_MAX; flame_lamps_most_=flame_lamps_took_most_=flame_off_most_=0;
+            }
+            if (piece_lamps_runs_) log("native: lamps you see: %zu lamps the game leaves dark on copies of a lamp's model have a light; worked out %u "
+                "times since the last line, the slowest in %.2f ms",piece_lamps_.size(),piece_lamps_runs_,piece_lamps_most_ms_);
+            if (flame_copy_sources_) log("native: lamps you see: the game's flame drawn in dark copies of lanterns %llu times since the last line "
+                "(%.1f a frame), from %llu draws of their lit copies' pictures; %llu of those draws not copied (on the screen already, or a shader's), "
+                "%llu copies left out as out of the camera's view; %llu draws whose card the game pushed out copied from it put back, %llu not copied",
+                static_cast<unsigned long long>(flame_copy_draws_),double(flame_copy_draws_)/600,static_cast<unsigned long long>(flame_copy_sources_),
+                static_cast<unsigned long long>(flame_copy_unmoved_),static_cast<unsigned long long>(flame_copy_unseen_),
+                static_cast<unsigned long long>(flame_copy_put_back_),static_cast<unsigned long long>(flame_copy_pushed_));
+            piece_lamps_runs_=0; piece_lamps_most_ms_=0; flame_copy_draws_=flame_copy_sources_=flame_copy_unmoved_=flame_copy_unseen_=0;
+            flame_copy_put_back_=flame_copy_pushed_=0;
             lamps_moved_least_=lamps_added_least_=UINT32_MAX; lamps_moved_most_=lamps_added_most_=0;
             lamp_list_due_=look_used_.lamps_balls!=0;
             light_centre_switches_=bounce_cells_moved_=0;
@@ -2683,7 +3380,6 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         lamp_ff_out_=lamp_ff_kept_=0;
         memset(sun_body_draws_,0,sizeof sun_body_draws_); sun_body_stock_draws_=0; sun_layer_draws_=0;
         sun_layer_misses_=0; sun_layer_miss_off_=360.f; sun_layer_miss_share_=0.f;
-#ifdef XI12_ACTOR_HANDOFF
         if (look_used_.sun_characters) {   // what cast since the last line, what was left out and why, the helper's builds
             const SunBodyPool::Stats &b=sun_body_pool_.stats();
             const SunBodyLedger::Stats &l=sun_body_pool_.ledger();
@@ -2710,7 +3406,6 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
             sun_bodies_seen_=builds; sun_bodies_ms_=total; sun_bodies_rays_=rays;
             sun_body_pool_.reset_stats();
         }
-#endif
     }
     return true;
 }
@@ -2718,9 +3413,7 @@ void helper_teardown() {   // after the renderer's wait_idle
     if (helper_frames_) log("native: look helper: %llu frames wanted it, %llu handed off",static_cast<unsigned long long>(helper_frames_),
         static_cast<unsigned long long>(helper_handoffs_));
     helper_drop();
-#ifdef XI12_ACTOR_HANDOFF
     sun_body_pool_.release(r_);
-#endif
     sun_assets_.reset();
     sun_service_.host(nullptr,0);
     sun_link_=0;

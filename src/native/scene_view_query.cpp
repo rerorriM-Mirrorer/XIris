@@ -263,14 +263,6 @@ bool scene_view_snapshot(uintptr_t owner,const SceneViewLayout &l,uintptr_t pool
         }
     }
     next.cell_start[cells]=uint32_t(next.entries.size());
-    // Every collision object must be readable when the snapshot is taken; later frames re-read them under a guard.
-    for(const auto &c:next.objects) {
-        auto cursor=c.source;const auto end=c.source+l.object_subarea+4;
-        while(cursor<end) {
-            uintptr_t base=0,limit=0;if(!memory.region(cursor,base,limit))return fail("a collision object unreadable");
-            cursor=(std::min)(end,limit);
-        }
-    }
     if(!memory.contains(owner+4,4)) return fail("collision owner unreadable");
     next.excluded_subarea=rd<uint32_t>(owner+4);
     if(const char *reason=nullptr; !scene_view_refresh(owner,l,next,&reason)) return fail(reason);

@@ -95,7 +95,10 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
         replacement = {bones, {bind, bind + bones * 30}};
         rig = &replacement;
     }
-    AnimationData input;
+    // Filled in storage kept from the capture before, and swapped in at the end: a capture in a steady state
+    // takes nothing from the heap, and a refused one leaves the last inputs as they were.
+    AnimationData &input = scratch_;
+    input.nodes.clear();
     input.state = body(actor, rig->bones, 0);
     if (place_position) std::copy_n(place_position, 3, input.state.position);
     if (place_direction) std::copy_n(place_direction, 3, input.state.direction);
@@ -104,7 +107,8 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     input.mask.resize(rig->bones);
     std::transform(flags, flags + rig->bones, input.mask.begin(), [](uint8_t value) { return value & 128; });
     bool resident_motions = true;
-    std::vector<Clock> clocks;
+    std::vector<Clock> &clocks = scratch_clocks_;
+    clocks.clear();
     motions(motion_start, model, [&](uint32_t node, uint32_t handle, Motion motion) {
         // Handle 0: the game samples nothing for this node (no motion bound, or a node class without a sample).
         const auto raw = handle ? resident(handle, manager) : 0;
@@ -142,15 +146,15 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
     input.look = head;
     input.carry = carry;
     if (rig == &replacement) { rig_ = std::move(replacement); source_rig_ = raw_rig; }
-    input_ = std::move(input);
-    clocks_ = std::move(clocks);
+    std::swap(input_, input);
+    clocks_.swap(clocks);
     ready_ = true;
     return true;
 }
 
-std::shared_ptr<PoseData> OwnedActorAnimation::evaluate(uint64_t model, PoseInputs *inputs) const {
+std::shared_ptr<PoseData> OwnedActorAnimation::evaluate(uint64_t model) const {
     if (!ready_) return nullptr;
-    auto pose = animate(model, rig_, input_, inputs, input_.look.active ? eased_.data() : nullptr);
+    auto pose = animate(model, rig_, input_, input_.look.active ? eased_.data() : nullptr);
     eased_ready_ = input_.look.active;
     return pose;
 }
@@ -248,6 +252,8 @@ void OwnedActorAnimation::clear() {
     rig_ = {};
     input_ = {};
     clocks_.clear();
+    scratch_ = {};   // (it holds the capture before's clips)
+    scratch_clocks_.clear();
     clips_.clear();
 }
 }

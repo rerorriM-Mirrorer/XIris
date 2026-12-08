@@ -38,10 +38,12 @@ public:
         start_cpu_=cpu_ticks();LARGE_INTEGER q;QueryPerformanceCounter(&q);start_=q.QuadPart;
         start_readbacks_=readbacks;start_readback_us_=readback_us;
     }
-    // GPU time of our sun-shadow pass, our owned scenery colour pass, the motion passes and the look helper's round trip
+    // GPU time of our owned scenery colour pass, the motion passes and the look helper's round trip
     // (from before the shared copies to the start of the frame's rest, after the queue's wait for the helper):
     // timestamps around each, resolved at the frame's last submit and read once that work has finished. Only exists
-    // while the recorder is on. The frame's own points: FrameBegin, the first command of the frame's first submission (on
+    // while the recorder is on. (ShadowBegin and ShadowEnd were the sun shadow map's that d3d8.dll once drew: nothing
+    // marks them now, and their column, gpu_shadow_ms, stays empty for the readers that look it up.)
+    // The frame's own points: FrameBegin, the first command of the frame's first submission (on
     // Renderer's pre list, which runs first in each); CutBegin, the cut's start (flat: before the motion passes; VR: after
     // the eyes' pending draws); InputsReady, the last command before the hand-off's Signal(inputs), and FrameEnd, the last
     // before the Present submit (both on the eye list when it has draws: it runs last in a submission); HandoffEnd, the

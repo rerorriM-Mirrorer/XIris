@@ -1,5 +1,6 @@
 #include "rt_pack.hpp"
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 
@@ -69,9 +70,21 @@ const char *pack_rt_shape(const std::vector<ScenerySurface> &surfaces, const RtT
         return offset;
     };
     std::vector<const void *> images;   // per shape texture
+    float lo[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, hi[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    const auto grow = [&](const DirectX::XMFLOAT3 &p) {
+        const float v[3] = {p.x, p.y, p.z};
+        for (int a = 0; a < 3; ++a)
+            lo[a] = (std::min)(lo[a], v[a]), hi[a] = (std::max)(hi[a], v[a]);
+    };
     for (size_t n = 0; n < parts.size(); ++n) {
         const ScenerySurface &s = surfaces[parts[n]];
         const RtTexture &t = textures[parts[n]];
+        if (s.poses.empty())
+            for (const SceneryVertex &v : s.vertices)
+                grow(v.position);
+        for (uint32_t k = 0; k < pose_count && !s.poses.empty(); ++k)
+            for (const DirectX::XMFLOAT3 &p : s.poses[first_pose + k])
+                grow(p);
         rt::Geometry g{};
         g.vertex_count = uint32_t(s.vertices.size());
         g.vertex_stride = sizeof(SceneryVertex);
@@ -103,6 +116,12 @@ const char *pack_rt_shape(const std::vector<ScenerySurface> &surfaces, const RtT
         }
         out.geometry.push_back(g);
     }
+    float r2 = 0;
+    for (int a = 0; a < 3; ++a) {
+        out.bounds[a] = 0.5f * (lo[a] + hi[a]);
+        r2 += 0.25f * (hi[a] - lo[a]) * (hi[a] - lo[a]);
+    }
+    out.bounds[3] = std::sqrt(r2);
     return nullptr;
 }
 

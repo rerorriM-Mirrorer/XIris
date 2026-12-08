@@ -1,0 +1,32 @@
+// xiris-helper.exe's version details, as d3d8.dll has them. CMakeLists.txt fills in the numbers from
+// src/d3d8/res/d3d8to9.rc, so a release changes one file.
+#pragma code_page(65001)
+#include <winresrc.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @XI12_VERSION_COMMAS@
+ PRODUCTVERSION @XI12_VERSION_COMMAS@
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040004b0"
+        BEGIN
+            VALUE "CompanyName", "KraturLabs"
+            VALUE "FileDescription", "XIris helper"
+            VALUE "FileVersion", "@XI12_VERSION_FILE@"
+            VALUE "LegalCopyright", "Copyright (c) 2026 KraturLabs"
+            VALUE "OriginalFilename", "xiris-helper.exe"
+            VALUE "ProductName", "XIris"
+            VALUE "ProductVersion", "@XI12_VERSION_PRODUCT@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x400, 1200
+    END
+END

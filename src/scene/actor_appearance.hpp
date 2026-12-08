@@ -21,7 +21,7 @@ struct AppearanceState {
 // Ordinary opaque Lower Jeuno fixture. Actor mode and area are the exact
 // fields returned by the verified virtuals used by the original light stage.
 inline std::optional<AppearanceState> early_appearance(const native::ActorRender &client, uint32_t actor,
-    bool defer_lights = false, bool depth_only = false, const char **cause = nullptr) {
+    bool defer_lights = false, const char **cause = nullptr) {
     const auto table = appearance_word(actor);
     const auto zone = appearance_word(client.zone);
     const auto refuse = [&](const char *why) -> std::optional<AppearanceState> { if (cause) *cause = why; return {}; };
@@ -66,8 +66,6 @@ inline std::optional<AppearanceState> early_appearance(const native::ActorRender
     // Without the discovered reflection layout every body counts as reflection-bound: none is drawn without knowing.
     const auto reflection = client.reflection_found ? appearance_word(actor + client.reflection.env) : 1u;
     result.reflection_bound = !client.reflection_found || (reflection && appearance_word(reflection));
-    if (depth_only)
-        return result;
 
     // This scope has a single zero-contribution directional light. The zone
     // tint and the original directional interpolation do not change its RGB.

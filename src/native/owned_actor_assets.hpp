@@ -45,7 +45,8 @@ extern OwnedActorBufferFactory owned_actor_buffer_factory;
 bool capture_owned_actor_vertices(OwnedActorPart &part, uint32_t raw, uint32_t buffer);
 // One cloth mesh resource (kind 1) into a part: simulation input, drawn corners, our buffers. Null, or the cause.
 const char *capture_owned_cloth_part(OwnedActorPart &part, uint32_t raw, uint32_t node, DWORD declaration);
-// On refusal `cause` names the first unsupported or unready input (static text).
+// On refusal `cause` names the first unsupported or unready input (static text), and `lasting` says whether the
+// model's own data was refused (it reads the same until the model changes) and not something still to come.
 std::shared_ptr<OwnedActorAssets> capture_owned_actor_assets(uint32_t model, uint32_t manager,
-    uint32_t textures, uint32_t default_factor, const char **cause = nullptr);
+    uint32_t textures, uint32_t default_factor, const char **cause = nullptr, bool *lasting = nullptr);
 }

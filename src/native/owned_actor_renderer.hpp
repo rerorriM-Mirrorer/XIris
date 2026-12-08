@@ -2,7 +2,6 @@
 #include "actor_handoff.hpp"
 #include "scene_registry.hpp"
 #include "scenery_renderer.hpp"
-#include "directional_shadows.hpp"
 #include "../scene/recipes.hpp"
 #include "owned_actor_gpu_skin.hpp"
 
@@ -45,6 +44,7 @@ inline std::vector<std::vector<ActorPass>> owned_actor_passes(const OwnedActorAs
                 part.cloth && gain > 1.5f ? gain - 1.5f : 0.f};
             pass.environment_coords = coords;
             if (!part.cloth) pass.ambient_gain = gain;
+            pass.flash = material.flash;
             result[p].push_back(pass);
         }
     }
@@ -101,13 +101,12 @@ inline unsigned owned_actor_eye_mask(const OwnedActorView &left,const OwnedActor
     return unsigned(left.current(frame,pose,material)) | (unsigned(right.current(frame,pose,material))<<1);
 }
 struct OwnedActorBodyLedger {
-    uint64_t candidates=0,main_uncovered=0,eyes_uncovered=0,shadows_uncovered=0,pose_unavailable=0,suppressed=0,pose_failed=0,main_stale=0;
+    uint64_t candidates=0,main_uncovered=0,eyes_uncovered=0,pose_unavailable=0,suppressed=0,pose_failed=0,main_stale=0;
     uint64_t eyes_stale=0; // debug builds: eye-view draws whose parts differ from the model the game holds then
-    bool require(bool main,bool eyes,bool shadows) {
+    bool require(bool main,bool eyes) {
         ++candidates;
         if(!main){++main_uncovered;return false;}
         if(!eyes){++eyes_uncovered;return false;}
-        if(!shadows){++shadows_uncovered;return false;}
         return true;
     }
     void result(unsigned result) {if(result){++suppressed;pose_failed+=result==2;}else ++pose_unavailable;}
@@ -140,34 +139,30 @@ public:
         const DirectX::XMFLOAT4X4 &view, const DirectX::XMFLOAT4X4 &projection, unsigned view_id=0, const LookShift &shift={});
     // The main view draws our copy where the game draws this body (its model draw), so the main view shows exactly
     // the characters the game draws (its characters-shown limit, its culling, its hiding), in the game's order.
-    // Scenery-time calls for the main view draw nothing; the eye and shadow views are drawn there as before.
+    // Scenery-time calls for the main view draw nothing; the eye views are drawn there as before.
     // A copy whose parts differ from the model the game is drawing now (a gear change or a weapon shown or hidden
     // since our capture) is not drawn; the game draws that frame and the ledger counts it as stale.
     bool render_eye_actor(const SceneRegistry &,uintptr_t,const SceneryTarget &,const DirectX::XMFLOAT4X4 &,const DirectX::XMFLOAT4X4 &,bool culled=false);
     bool render_main(const SceneRegistry &scene, uintptr_t actor, Image &color, Image &depth,
         const DirectX::XMFLOAT4X4 &view, const DirectX::XMFLOAT4X4 &projection, const LookShift &shift={});
-    bool shadows(const SceneRegistry &scene, std::vector<ActorShadowDraw> &draws,
-        uintptr_t local_entity,bool player,bool remote,bool npc);
     // L4b, at the cut: every body our main view drew this frame (at an alpha above 0) from the buffer it still holds,
     // into `out`. Returns how many the game drew itself this frame instead (their parts stale: a gear change, a weapon
     // drawn); `reposed`: how many were skinned again after their draw (left out: their buffer no longer holds the drawn
     // pose).
     unsigned sun_casters(const SceneRegistry &scene, std::vector<SunBodySource> &out, unsigned &reposed);
-    bool covers_shadow(uintptr_t actor) const;
     bool covers_main(const SceneRegistry &scene, uintptr_t actor) const;
     unsigned covered_eyes(const SceneRegistry &scene,uintptr_t actor) const;
     bool covers_eyes(const SceneRegistry &scene, uintptr_t actor) const {return covered_eyes(scene,actor)==3;}
-    bool body_coverage(const SceneRegistry &scene,uintptr_t actor,bool main_displayed,bool eyes,bool global_shadow,bool near_shadow);
+    bool body_coverage(const SceneRegistry &scene,uintptr_t actor,bool main_displayed,bool eyes);
     uint32_t body_triangles() const {return body_actor_?body_actor_->triangle_count_:triangle_count_;}
     uint32_t body_model() const {return body_actor_?body_actor_->main_model_:main_model_;}
     void body_result(unsigned result) {if(body_actor_)body_actor_->ledger_.result(result);else ledger_.result(result);}
-    void shadow_view(uintptr_t actor,unsigned view,unsigned passes);
 #ifdef XI12_SCENE_DEBUG
     void dump_views(FILE *file) const;
     void request_gpu_audit(uint32_t entity) {if(gpu_skin_)gpu_skin_->audit_entity=entity;}
 #endif
 private:
-    const SceneObject *prepare(const SceneRegistry &scene,bool main_view,bool eye_view=false);
+    const SceneObject *prepare(const SceneRegistry &scene,bool main_view);   // false: an eye's view
     void record_motion(MotionSink &sink,const SceneRegistry &scene,unsigned bias);
     void sync(const SceneRegistry &scene);
     OwnedActorRenderer *find_actor(uintptr_t actor) const;
@@ -175,7 +170,6 @@ private:
     std::unordered_map<uint64_t,Entry> entries_;
     std::unordered_map<uintptr_t,OwnedActorRenderer *> actors_;
     OwnedActorRenderer *body_actor_=nullptr;
-    bool shadow_enabled_=true;
     uint64_t set_frame_=UINT64_MAX,source_key_=0;
     bool all_=false;
     Device *device_=nullptr;
@@ -197,7 +191,7 @@ private:
 #ifdef XI12_SCENE_DEBUG
     uint32_t logged_sky_=UINT32_MAX; // the last logged reflection-pass summary (debug)
 #endif
-    uintptr_t main_actor_=0, shadow_actor_=0, observed_actor_=0;
+    uintptr_t main_actor_=0, observed_actor_=0;
     uint64_t main_key_=0,main_generation_=0,main_pose_tick_=0,main_material_tick_=0,main_assets_owner_=0,main_assets_revision_=0;
     // the main view's draw this frame: its alpha, the positions' address it drew from and their deformation, and
     // the streams' size (every part and mirror).
@@ -205,7 +199,7 @@ private:
     D3D12_GPU_VIRTUAL_ADDRESS main_streams_=0;
     const OwnedActorDeformation *main_deformation_=nullptr;
     UINT streams_bytes_=0;
-    std::array<OwnedActorView,5> views_{};
+    std::array<OwnedActorView,3> views_{};   // main, left, right
     bool suppress_body_=false, passes_ready_=false;
     uintptr_t in_place_actor_=0;
     uint32_t triangle_count_=0,main_model_=0;

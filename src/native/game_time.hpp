@@ -6,6 +6,13 @@
 #include <string>
 
 namespace xi12::native {
+// The game's calls of its two tick functions (`ticks`) sent to `answer`: a jump to it is written in the padding after each
+// function, and every call of a function goes to that jump. The functions' own bytes stay as the game has them: other
+// tools find them by their first bytes (Nameplate, TrueFPS). All or none: after a write that failed, everything is put
+// back. Returns how many calls moved (0: none, nothing changed). Apart from GameTime so the offline test runs it on a
+// saved copy of the game's code (tests/native-processor-test.cpp).
+size_t tick_calls_move(ClientText text, const uintptr_t (&ticks)[2], uintptr_t answer);
+
 // The game's clock, ours. The game counts each frame as at least a whole 60th of a second (its tick), so it runs fast above
 // 60 frames a second and slow between 30 and 60. XIris answers the game's two tick functions itself (GameStep; smooth motion
 // in game_smooth.cpp), sets the game's own frame limit off and holds the rate (FrameLimit). Found and patched once for the

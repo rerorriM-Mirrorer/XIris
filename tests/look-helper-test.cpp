@@ -4134,6 +4134,50 @@ int wmain(int argc, wchar_t **argv) {
         check(link.rearm(), "wrong version: re-arm");
     }
 
+    // 10b. The start-up steps in xiris-helper.log, each written before it is taken: a control block that is not there
+    // ends the helper with code 2 and a line naming it; a good start names its steps through to "ready".
+    {
+        const std::wstring log_path = g_exe.substr(0, g_exe.find_last_of(L"\\/") + 1) + L"xiris-helper.log";
+        const auto log_from = [&](long from) {
+            std::string text;
+            if (FILE *f = _wfsopen(log_path.c_str(), L"rb", _SH_DENYNO)) {
+                if (!std::fseek(f, from, SEEK_SET)) {
+                    char chunk[4096];
+                    for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;)
+                        text.append(chunk, n);
+                }
+                std::fclose(f);
+            }
+            return text;
+        };
+        const auto log_end = [&] { return long(log_from(0).size()); };
+        long from = log_end();
+        std::wstring command = L"\"" + g_exe + L"\" \"Local\\XI12-LOOK-not-there\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        DWORD code = 99;
+        if (CreateProcessW(g_exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 10000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        const std::string missing = log_from(from);
+        check(code == 2 && missing.find("start: the control block Local\\XI12-LOOK-not-there") != std::string::npos &&
+                  missing.find("start: the control block could not be opened (error 2)") != std::string::npos,
+              "start-up steps: a missing control block ends with code 2, named in xiris-helper.log");
+        from = log_end();
+        check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug) && wait_ready(link, 15000), "start-up steps: helper Ready");
+        const std::string good = log_from(from);
+        const size_t device = good.find("start: the device"), fence = good.find("start: the renderer's inputs"),
+                     ready = good.find("start: ready");
+        check(device != std::string::npos && fence != std::string::npos && ready != std::string::npos && device < fence && fence < ready,
+              "start-up steps: the device, the renderer's fence, then ready, in order");
+        link.stop();
+        check(link.state() == LookLink::Off, "start-up steps: the link is off");
+    }
+
     // DLSS, DLAA (only with --nvidia): made before its pictures are acknowledged, then 20 frames through it with a frame
     // without it in between (the exact copy); then Performance.
     if (!g_nvidia_dir.empty()) {

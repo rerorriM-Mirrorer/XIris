@@ -1,5 +1,5 @@
 // Which casters go to the sun's helper (src/native/sun_casters.hpp), offline: every opaque caster kept, the nearest
-// cut-outs in the room left, nothing reordered, the overflow counted; and a cut-out's fade near its draw distance.
+// cut-outs in the room left, nothing reordered, the overflow counted.
 #include "sun_casters.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -38,8 +38,6 @@ int main() {
         CHECK(std::count_if(casters.begin(), casters.end(), [](const Caster &c) { return c.cutout; }) == 5000);
         const size_t left = keep_sun_casters(casters, 4096, scratch);
         CHECK(left == 3904 && casters.size() == 4096);
-        const unsigned overflow = left ? 1u : 0u;   // the frame's flag (rt::FrameSlot::overflow)
-        CHECK(overflow == 1);
         size_t opaque = 0, cutouts = 0;
         float farthest = 0;
         for (const Caster &c : casters) {

@@ -61,9 +61,6 @@ uint8_t __cdecl VrNames::scope_hook() {
     return result;
 }
 bool VrNames::init(void *owner, Render render) {
-#ifndef XI12_ACTOR_HANDOFF
-    log("native: per-eye names require the character visibility consumer; retaining reference labels"); return false;
-#endif
     const auto t = ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")));
     const auto loop = find_name_loop(t);
     const auto pass = loop ? loop - 0x1ae : 0;
@@ -205,9 +202,7 @@ void VrNames::draw_cursor() {
 }
 const CharacterEyeAnswer *VrNames::eye_answer(uintptr_t actor) {
     const CharacterEyeAnswer *answer=nullptr;
-#ifdef XI12_ACTOR_HANDOFF
     answer=character_eye_visibility(static_cast<Device *>(owner_),actor,eye_);
-#endif
     if(!answer || answer->state==CharacterEyeAnswer::Unavailable)++unavailable;
     else if(answer->state==CharacterEyeAnswer::Hidden)++hidden;
     else if(answer->state==CharacterEyeAnswer::Conditional)++conditional;
@@ -215,9 +210,7 @@ const CharacterEyeAnswer *VrNames::eye_answer(uintptr_t actor) {
     return answer;
 }
 void VrNames::condition(const CharacterEyeAnswer *answer) {
-#ifdef XI12_ACTOR_HANDOFF
     character_eye_condition(static_cast<Device *>(owner_),answer);
-#endif
 }
 void VrNames::shutdown() {
     if (!pass_) return;

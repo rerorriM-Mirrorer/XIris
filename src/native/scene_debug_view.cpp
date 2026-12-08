@@ -1,7 +1,5 @@
 #include "scene_debug_view.hpp"
-#ifdef XI12_ACTOR_HANDOFF
 #include "owned_actor_renderer.hpp"
-#endif
 #include "stereo.hpp"
 #include "character_eye_visibility.hpp"
 #include "lamps.hpp"
@@ -13,25 +11,16 @@
 #include <mutex>
 #include <deque>
 #include <sstream>
-#include <atomic>
 
 namespace xi12::native {
 using namespace DirectX;
-#ifdef XI12_SCENE_DEBUG
 void dump_observed_camera(Device *,FILE *);
-#endif
 using Microsoft::WRL::ComPtr;
 namespace {
 std::mutex play_mutex;
-#ifdef XI12_SCENE_DEBUG
 std::deque<std::string> play_commands;
 std::string play_status = "Renderer inspection not initialized";
 bool play_enabled = false;
-#else
-struct PlayChannel { std::deque<std::string> commands; std::string status; };
-std::unique_ptr<PlayChannel> play_channel;
-std::atomic<bool> play_poll{false}, play_desired{false};
-#endif
 std::string play_features;
 constexpr char shader[] = R"(
 cbuffer Camera : register(b0) { row_major float4x4 transform; float4 tint; }
@@ -51,9 +40,7 @@ std::shared_ptr<SceneGeometry> marker() {
 }
 }
 bool SceneDebugView::init(Device &device, Renderer &renderer, const WorldCasterLayout &layout, const TransportCasterLayout &transport) {
-#ifdef XI12_SCENE_DEBUG
     if (!cfg_int("native.scene_registry",0)) return false;
-#endif
     device_=&device; r_=&renderer; registry.layout=layout; registry.transport=transport;
     status_diagnostics_=cfg_int("native.scene_status_diagnostics",0)!=0;
     if (!layout.placement_step) { log("native: scene registry unavailable (world layout unresolved)"); return false; }
@@ -62,9 +49,6 @@ bool SceneDebugView::init(Device &device, Renderer &renderer, const WorldCasterL
     log("native: scene surface discovery %s",surface_reason?surface_reason:"ready");
     const auto *input_reason=discover_scenery_inputs(text,registry.scenery_layout,registry.input_layout);
     log("native: scene original input discovery %s",input_reason?input_reason:"ready");
-#ifdef XI12_SCENE_ACTOR_POSE
-    registry.capture_actor_pose=cfg_int("native.m1_actor_pose_probe",0)!=0;
-#endif
     if (!registry.roster_ready) {
         if (scene_registry && scene_registry != &registry) {
             // An active scheduler already owns reset; borrow discovery, never install a second hook.
@@ -78,12 +62,8 @@ bool SceneDebugView::init(Device &device, Renderer &renderer, const WorldCasterL
     camera_=cfg_int("native.scene_debug_camera",0)!=0; marker_=marker();
     command_=dll_dir()+L"\\scene-camera.txt"; enabled_=true;
 
-#ifdef XI12_SCENE_DEBUG
     { std::lock_guard<std::mutex> lock(play_mutex); play_enabled=true; play_commands.clear(); }
-#endif
-    play_features="\n\nRegistry: ON (textured owned scenery; diagnostic fallback)\nStartup settings (hook coverage: xiris.log)\nCPU deformation: "+std::to_string(cfg_int("native.cpu_deform",1))+
-        "\nSun/moon: "+std::to_string(cfg_int("native.sun_moon",0))+
-        "  Legacy shadows: "+std::to_string(cfg_int("native.legacy_shadows",1))+
+    play_features="\n\nRegistry: ON (textured owned scenery; diagnostic fallback)\nStartup settings (hook coverage: xiris.log)\nLegacy shadows: "+std::to_string(cfg_int("native.legacy_shadows",1))+
         "\nUI batching: "+std::to_string(cfg_int("native.ui_batch",1))+"  VR stereo: "+std::to_string(cfg_int("native.vr_stereo",0))+
         "  FPS cap: "+std::to_string(cfg_int("native.max_fps",0))+"\nStartup features are read-only; changing them needs a restart.";
     log("native: scene registry enabled; roster=%u; %s",registry.roster_ready,registry.coverage_reason);
@@ -97,15 +77,9 @@ void SceneDebugView::shutdown() {
     meshes_.clear(); r_->release_later(pso_.Detach()); r_->release_later(root_.Detach());
     inspection_actors_.shutdown();
     registry.clear(); enabled_=false;
-#ifndef XI12_SCENE_DEBUG
-    std::string().swap(play_features);
-#endif
-#ifdef XI12_SCENE_DEBUG
     { std::lock_guard<std::mutex> lock(play_mutex); play_enabled=false; play_commands.clear(); play_status="Renderer inspection stopped"; }
-#endif
     log("native: scene registry shutdown");
 }
-#ifdef XI12_SCENE_DEBUG
 // The addon only queues bounded commands; all camera/registry access stays on the renderer thread.
 extern "C" __declspec(dllexport) int __cdecl xi12_scene_command(const char *line) {
     if (!line || strnlen(line,256)>=256) return 0;
@@ -119,36 +93,17 @@ extern "C" __declspec(dllexport) unsigned __cdecl xi12_scene_status(char *out,un
     const auto n=unsigned((std::min)(play_status.size(),size_t(capacity-1)));
     memcpy(out,play_status.data(),n); out[n]=0; return n;
 }
-#else
-bool scene_inspection_poll() { return play_poll.load(std::memory_order_acquire); }
-bool scene_inspection_requested() { return play_desired.load(std::memory_order_acquire); }
-void scene_inspection_failed() { play_desired.store(false,std::memory_order_release); }
-void scene_inspection_stopped() {
-    std::lock_guard<std::mutex> lock(play_mutex);
-    if (!play_desired.load(std::memory_order_relaxed)) { play_channel.reset(); play_poll.store(false,std::memory_order_release); }
-}
-// The player build exports no scene command: the inspection view's detached camera (fly, look at, move) and its developer
-// switches are for the inspection build only (XI12_SCENE_DEBUG), so no add-on can move the camera freely in play.
-#endif
 void SceneDebugView::command(const char *line) {
         char op[32]{}; float a=0,b=0,c=0,d=0,e=0,g=0; unsigned lamp_key=0;
         if (sscanf(line,"%31s",op)!=1) return;
         if (!strcmp(op,"lamp-disable") && registry.lamps && sscanf(line,"%*s %x",&lamp_key)==1) registry.lamps->disable(lamp_key,true);
         else if (!strcmp(op,"lamp-enable") && registry.lamps && sscanf(line,"%*s %x",&lamp_key)==1) registry.lamps->disable(lamp_key,false);
-#ifdef XI12_SCENE_DEBUG
-#ifdef XI12_ACTOR_HANDOFF
         else if (!strcmp(op,"env-audit") && sscanf(line,"%*s %u",&lamp_key)==1) env_audit_entity=lamp_key;
         else if (!strcmp(op,"gpu-skin-audit") && owned_actor_renderer && sscanf(line,"%*s %u",&lamp_key)==1) owned_actor_renderer->request_gpu_audit(lamp_key);
-#ifdef XI12_SCENE_ACTOR_POSE
         else if (!strcmp(op,"lamp-caster") && sscanf(line,"%*s %u",&lamp_key)==1) registry.lamp_caster_test=lamp_key; // 0 ends the request
-#endif
-#endif
         else if (!strcmp(op,"eye-lookat") && stereo && sscanf(line,"%*s %f %f %f %f %f %f",&a,&b,&c,&d,&e,&g)==6) stereo->test_lookat({a,b,c},{d,e,g});
         else if (!strcmp(op,"eyes-mono") && stereo) stereo->test_pose(0,0,0);
         else if (!strcmp(op,"eyes") && stereo && sscanf(line,"%*s %f %f",&a,&b)==2) stereo->test_pose(a,b);
-#endif
-        else if (!strcmp(op,"sun-merge") && sscanf(line,"%*s %f",&a)==1) sun_merged=a!=0;
-        else if (!strcmp(op,"sun-merge-moving") && sscanf(line,"%*s %f",&a)==1) sun_merged_moving=a!=0;
         else if (!strcmp(op,"sky-on")) sky_cards=true;
         else if (!strcmp(op,"sky-off")) sky_cards=false;
         else if (!strcmp(op,"flare-consumer") && sscanf(line,"%*s %f",&a)==1) flare_consumer=std::clamp(int(a),0,2);
@@ -159,7 +114,6 @@ void SceneDebugView::command(const char *line) {
         else if (!strcmp(op,"billboards-on")) effect_billboards=1;
         else if (!strcmp(op,"billboards-off")) effect_billboards=0;
         else if (!strcmp(op,"billboards-configured")) effect_billboards=-1;
-#ifdef XI12_SCENE_DEBUG
         else if (!strcmp(op,"generators-on")) effect_generators=1;
         else if (!strcmp(op,"generators-off")) effect_generators=0;
         else if (!strcmp(op,"generators-configured")) effect_generators=-1;
@@ -196,7 +150,6 @@ void SceneDebugView::command(const char *line) {
         else if (!strcmp(op,"invisible-configured")) invisible_body=-1;
         else if (!strcmp(op,"name-scale") && sscanf(line,"%*s %f",&a)==1) name_scale=a;
         else if (!strcmp(op,"cursor-scale") && sscanf(line,"%*s %f",&a)==1) cursor_scale=a;
-#endif
         else if (!strcmp(op,"m1-original")) { camera_=false; original_color=true; reject_owned_frame=false; game_only=false; }
         else if (!strcmp(op,"m1-owned")) { camera_=false; original_color=false; reject_owned_frame=false; game_only=false; }
         else if (!strcmp(op,"m1-pair")) { capture_pair=true; dump_=true; }
@@ -231,11 +184,7 @@ void SceneDebugView::command(const char *line) {
 bool SceneDebugView::commands() {
     std::deque<std::string> queued;
     { std::lock_guard<std::mutex> lock(play_mutex);
-#ifdef XI12_SCENE_DEBUG
       queued.swap(play_commands);
-#else
-      if (play_channel) queued.swap(play_channel->commands);
-#endif
     }
     for (const auto &line:queued) command(line.c_str());
     FILE *f=_wfopen(command_.c_str(),L"r"); if (!f) return false;
@@ -265,11 +214,7 @@ void SceneDebugView::status() {
     } else s << "No selected record. Point near an object origin and Inspect.";
     s << play_features;
     std::lock_guard<std::mutex> lock(play_mutex);
-#ifdef XI12_SCENE_DEBUG
     play_status=s.str();
-#else
-    if (play_channel) play_channel->status=s.str();
-#endif
 }
 bool SceneDebugView::pipeline(Image &bb) {
     if (root_ && depth_.width==bb.width && depth_.height==bb.height) return true;
@@ -324,16 +269,10 @@ void SceneDebugView::text(const std::string &s,unsigned row,unsigned width,unsig
     }
     const float white[]{1,1,1,0}; draw(m,matrix(XMMatrixIdentity()),white);
 }
-#ifdef XI12_SCENE_DEBUG
-#endif
 bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
     if (!enabled_ || presented_frame_==r_->frame) return false;
     presented_frame_=r_->frame;
-#ifdef XI12_SCENE_DEBUG
     registry.begin(light,r_->frame);
-#else
-    registry.begin_inspection(light,r_->frame);
-#endif
     registry.finish();
     const auto anchor = [&] { if (!camera_ready_ && light && light->position_ready) { target_={light->position[0],light->position[1]-1,light->position[2]}; eye_={target_.x-12,target_.y-8,target_.z-14}; camera_ready_=true; } };
     if (light && light->position_ready) {
@@ -349,7 +288,6 @@ bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
     const auto projection=reference_?XMLoadFloat4x4(&reference_projection_):XMMatrixPerspectiveFovRH(XMConvertToRadians(65),float(bb.width)/bb.height,.1f,3000);
     XMFLOAT3 camera_eye=eye_; if(reference_) XMStoreFloat3(&camera_eye,XMMatrixInverse(nullptr,view).r[3]);
     if (dump_) {
-#ifdef XI12_SCENE_DEBUG
         if(dump_geometry_id_) {
             for(const auto &[key,o]:registry.objects) if(o.entity_id==dump_geometry_id_ && o.geometry) {
                 if(FILE *f=_wfopen((dll_dir()+L"\\scene-geometry.json").c_str(),L"w")) {
@@ -365,7 +303,6 @@ bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
             }
             dump_geometry_id_=0;
         }
-#endif
         registry.dump(dll_dir()+L"\\scene-registry.json");
         if (FILE *f=_wfopen((dll_dir()+L"\\scene-camera.json").c_str(),L"w")) {
             fprintf(f,"{\"frame\":%llu,\"epoch\":%llu,\"enabled\":%s,\"reference\":%s,\"eye\":[%g,%g,%g],\"target\":[%g,%g,%g],\"source\":\"owned geometry/materials; lighting parity unqualified; no reference draw replay\",\"reference_view\":[",r_->frame,registry.epoch,camera_?"true":"false",reference_?"true":"false",camera_eye.x,camera_eye.y,camera_eye.z,target_.x,target_.y,target_.z);
@@ -377,9 +314,7 @@ bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
             fprintf(f,",\"mode\":\"%s\",\"filter\":%u,\"inspected\":%llu",camera_?(follow_?"follow":"fly"):"game",filter_,inspected_);
             fprintf(f,",\"owned_color_ready\":%s",owned_color_ready?"true":"false");
             if(light) fprintf(f,",\"celestial_direction\":[%.9g,%.9g,%.9g]",light->light.Direction.x,light->light.Direction.y,light->light.Direction.z);
-#ifdef XI12_SCENE_DEBUG
             dump_observed_camera(device_,f);
-#endif
             fprintf(f,",\"suppressed_scenery_draws\":%llu",suppressed_scenery_draws);
             fprintf(f,",\"detached_surfaces\":%u,\"detached_uncovered_scenery_in_view\":%u",detached_surfaces,detached_uncovered);
             fprintf(f,",\"detached_uncovered_pieces\":[%s]",detached_uncovered_list.c_str());
@@ -400,15 +335,9 @@ bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
                 if(current) for(const auto &i:original_instances) {fprintf(f,"%s%u",first_entry?"":",",unsigned(i.placement));first_entry=false;}
                 fprintf(f,"],\"calls\":%zu,\"no_draw\":%zu,\"fully_owned\":%zu}",calls,silent,owned);
             }
-#ifdef XI12_SCENE_DEBUG
             scenery_color_.dump_views(f);
-#ifdef XI12_ACTOR_HANDOFF
             if(owned_actor_renderer) owned_actor_renderer->dump_views(f);
-#ifdef XI12_ACTOR_HANDOFF
             if(eye_visibility) eye_visibility->dump(f);
-#endif
-#endif
-#endif
             fprintf(f,"}\n"); fclose(f);
         }
         dump_=false;
@@ -427,26 +356,12 @@ bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
     const D3D12_VIEWPORT vp{0,0,float(bb.width),float(bb.height),0,1}; const D3D12_RECT sc{0,0,LONG(bb.width),LONG(bb.height)};
     r_->list->RSSetViewports(1,&vp); r_->list->RSSetScissorRects(1,&sc); r_->list->SetGraphicsRootSignature(root_.Get()); r_->list->SetPipelineState(pso_.Get()); r_->list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const auto vp_matrix=view*projection;
-#ifdef XI12_SCENE_DEBUG
     scenery_color_.inspection_filter(filter_);
-#else
-    std::vector<SceneObject *> filtered;
-    for (auto &[key,o]:registry.objects) {
-        const bool excluded = (filter_==1 && o.status==SceneStatus::Current) ||
-            (filter_==2 && o.family!=SceneFamily::Scenery && o.family!=SceneFamily::Fixed && o.family!=SceneFamily::Transport) ||
-            (filter_==3 && o.family!=SceneFamily::Wind) || (filter_==4 && o.family!=SceneFamily::Actor);
-        if (excluded && !o.hidden) { o.hidden=true; filtered.push_back(&o); }
-    }
-#endif
     scenery_color_.independent_view(!reference_);
     const bool textured=scenery_color_.render(registry,bb,depth_,matrix(vp_matrix),camera_eye,light,matrix(view));
     scenery_color_.independent_view(false);
     detached_surfaces=textured?scenery_color_.last_surfaces():0; unsigned uncovered=0; std::string uncovered_list;
-#ifdef XI12_SCENE_DEBUG
     scenery_color_.inspection_filter(0);
-#else
-    for (auto *o:filtered) o->hidden=false;
-#endif
     r_->list->SetGraphicsRootSignature(root_.Get()); r_->list->SetPipelineState(pso_.Get());
     SceneStatusCounts counts{};
     size_t hidden=0,actors=0,actorless=0,drawn=0,unlocated=0,rendered=0;
@@ -501,16 +416,8 @@ bool SceneDebugView::present(Image &bb,const ZoneLight *light) {
     text("X",UINT_MAX,bb.width,bb.height);
     text("M1 DETACHED  TEXTURED SCENERY  LIGHTING PARITY NOT YET QUALIFIED",0,bb.width,bb.height);
     text("CURRENT GEOM "+std::to_string(counts[0])+"  STALE "+std::to_string(counts[1])+"  UNSUPPORTED "+std::to_string(counts[2])+"  EMPTY "+std::to_string(counts[3])+"  PROXY "+std::to_string(counts[4])+"  HIDDEN "+std::to_string(hidden),1,bb.width,bb.height);
-#ifdef XI12_SCENE_DEBUG
     text("ACTORS "+std::to_string(actors)+"  ACTORLESS "+std::to_string(actorless)+"  UNLOCATED "+std::to_string(unlocated)+"  GAME MATCHED "+std::to_string(drawn),2,bb.width,bb.height);
-#else
-    text("ACTORS "+std::to_string(actors)+"  ACTORLESS "+std::to_string(actorless)+"  UNLOCATED "+std::to_string(unlocated)+"  GAME MATCHED N/A",2,bb.width,bb.height);
-#endif
-#ifdef XI12_SCENE_DEBUG
     text("TEXTURED SCENERY  BLUE FALLBACK  CYAN ACTORS  AMBER STALE  MAGENTA UNSUPPORTED",3,bb.width,bb.height);
-#else
-    text("TEXTURED SCENERY  BLUE FALLBACK  ACTOR MARKERS  AMBER STALE  MAGENTA UNSUPPORTED",3,bb.width,bb.height);
-#endif
     text("EPOCH "+std::to_string(registry.epoch)+"  FRAME "+std::to_string(registry.frame)+"  OBJECTS "+std::to_string(rendered),4,bb.width,bb.height);
     return true;
 }

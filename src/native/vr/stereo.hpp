@@ -30,7 +30,6 @@ namespace xi12::native
 		void set_camera_basis(const D3DMATRIX &view, const D3DMATRIX *room_from_view);
 		void set_projection(const D3DMATRIX &projection, const D3DMATRIX &reference_projection);
 		void scenery_eye_centers(const D3DMATRIX &reference_view, DirectX::XMFLOAT3 (&eyes)[2]) const;
-		bool scenery_clip(unsigned eye, const D3DMATRIX &reference_view, DirectX::XMFLOAT4X4 &clip) const;
 #ifdef XI12_SCENE_DEBUG
         void test_pose(float yaw, float pitch, float ipd = -1.f);
         void test_lookat(DirectX::XMFLOAT3 eye,DirectX::XMFLOAT3 target) { test_eye_=eye;test_target_=target;test_world_=true; }
@@ -94,7 +93,7 @@ namespace xi12::native
         D3DMATRIX texture_rotations{};
 		VrProducer producer;
 		UINT64 fixed_draws = 0, translated_draws = 0, actor_draws = 0;
-		UINT64 eye_commands = 0, reference_commands = 0, staged_skips = 0;
+		UINT64 eye_commands = 0, reference_commands = 0;
 		UINT64 panel_commands = 0, label_commands = 0;
 
 	private:

@@ -30,17 +30,21 @@ function Build-Project([string]$Source, [string]$Name, [string]$Platform, [strin
     & $cmake --build $build --config $Config --target @Targets -- /nologo /v:minimal /nodeReuse:false | Out-Host
     if ($LASTEXITCODE) { throw "build failed: $Name" }
 }
-Build-Project 'src\d3d8' 'renderer' 'Win32' @('-DXI12_ACTOR_HANDOFF=ON', '-DXI12_SCENE_DEBUG=OFF') @('d3d8to9')
+Build-Project 'src\d3d8' 'renderer' 'Win32' @('-DXI12_SCENE_DEBUG=OFF') @('d3d8to9')
 $out = @("build\renderer\$Config")
 if ($Tests) {
-    Build-Project 'src\d3d8' 'renderer-tests' 'Win32' @('-DXI12_ACTOR_HANDOFF=ON', '-DXI12_SCENE_DEBUG=ON') @('d3d8to9',
+    Build-Project 'src\d3d8' 'renderer-tests' 'Win32' @('-DXI12_SCENE_DEBUG=ON') @('d3d8to9',
         'm1-scene-registry-tests', 'native-processor-tests', 'body-fade-tests', 'vr-camera-tests', 'look-settings-tests',
-        'vr-settings-tests', 'look-helper-tests', 'rt-pack-tests', 'material-maps-tests', 'sun-casters-tests', 'sun-bodies-tests',
-        'native-frame-times-tests', 'celestial-time-tests', 'game-time-tests', 'crash-record-tests', 'driver-keys-tests', 'panel-tests')
+        'vr-settings-tests', 'look-helper-tests', 'rt-pack-tests', 'material-maps-tests', 'sun-casters-tests', 'map-axes-tests', 'sun-bodies-tests',
+        'native-frame-times-tests', 'celestial-time-tests', 'game-time-tests', 'crash-record-tests', 'log-trim-tests', 'left-models-tests', 'driver-keys-tests', 'panel-tests', 'screen-art-tests')
     $out += "build\renderer-tests\$Config"
+    Build-Project 'tests\sm1test' 'sm1test' 'Win32' @() @('sm1test')   # the shader translator's own test
 }
 Build-Project 'src\rtworker' 'helper' 'x64' @() @('xiris-helper')
 foreach ($folder in $out) {
+    foreach ($labels in 'material-labels.bin','material-labels-NextHD.bin') {
+        Copy-Item -LiteralPath (Join-Path $repo "src/native/$labels") -Destination (Join-Path $repo $folder) -Force
+    }
     foreach ($f in 'xiris-helper.exe', 'xiris-helper.pdb') {   # Release links no pdb
         $from = Join-Path $repo "build\helper\$Config\$f"
         if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $repo $folder) -Force }
@@ -54,6 +58,12 @@ foreach ($folder in $out) {
         if ((Test-Path -LiteralPath $from) -and -not ((Test-Path -LiteralPath $to) -and (Get-Item -LiteralPath $to).Length -eq (Get-Item -LiteralPath $from).Length)) {
             Copy-Item -LiteralPath $from -Destination $to -Force
         }
+    }
+    $langSrc = Join-Path $repo 'lang'
+    if (Test-Path -LiteralPath $langSrc) {
+        $langDst = Join-Path $repo "$folder\xiris\lang"
+        New-Item -ItemType Directory -Force -Path $langDst | Out-Null
+        Copy-Item -Path (Join-Path $langSrc '*.txt') -Destination $langDst -Force
     }
 }
 Write-Host "Built $(Join-Path $repo "build\renderer\$Config")"

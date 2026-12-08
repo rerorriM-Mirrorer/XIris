@@ -297,11 +297,6 @@ namespace xi12::native
             store_matrix(result[eye],inverse*map*load_matrix(projection));
         }
     }
-    bool StereoViews::scenery_clip(unsigned eye,const D3DMATRIX &reference,XMFLOAT4X4 &clip) const {
-        if(!color_ || !depth_ || eye>1) return false;
-        XMStoreFloat4x4(&clip,load_matrix(reference)*load_matrix(view_from_camera_[eye])*load_matrix(eye_projection_[eye]));
-        return true;
-    }
     bool StereoViews::visibility_depth(unsigned eye,Image &borrowed) const {
         if(!depth_ || eye>1)return false;
         borrowed.res=depth_.Get();borrowed.state=D3D12_RESOURCE_STATE_DEPTH_WRITE;

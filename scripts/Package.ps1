@@ -1,7 +1,9 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Version, [string]$Config = 'RelWithDebInfo')
+param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$ShaderCache, [string]$Config = 'RelWithDebInfo')
 # Makes the download, build\package\XIris-<Version>.zip, from scripts\Build.ps1's result. DLSS and FSR are part of every
 # release: without NVIDIA's and AMD's libraries there is no package.
+# -ShaderCache: a shader-cache.bin filled by playing this build, shipped beside d3d8.dll, so a new install or an update
+# does not compile its shaders while the player is in the game (a frozen moment the first time each one is needed).
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $built = Join-Path $repo "build\renderer\$Config"
@@ -11,6 +13,12 @@ $out = Join-Path $repo "build\package\XIris-$Version"
 $zip = "$out.zip"
 if (Test-Path $out) { throw "$out is already there" }
 if (Test-Path $zip) { throw "$zip is already there" }
+# The renderer's own file layout (pipeline.cpp): "XI12SC1\0", then the shaders. A file without it would be rewritten empty.
+$cache = Get-Item -LiteralPath $ShaderCache
+$head = [System.IO.File]::ReadAllBytes($cache.FullName) | Select-Object -First 8
+if ([System.Text.Encoding]::ASCII.GetString([byte[]]$head) -ne "XI12SC1`0") { throw "$ShaderCache is not a shader cache" }
+if ($cache.Length -lt 64KB) { throw "$ShaderCache is nearly empty: fill it by playing this build first" }
+# shortcut: nothing checks that the cache was filled by this very build; a cache from another one only misses, as none does.
 if (git -C $repo status --porcelain) { throw 'There are uncommitted changes: a package is made from a commit' }
 if (-not (Select-String -Quiet -LiteralPath (Join-Path $repo 'build\helper\CMakeCache.txt') -Pattern '^XIRIS_DLSS_SDK:PATH=.+') -or
     -not (Test-Path (Join-Path $repo 'build\helper\xiris-helper.vcxproj')) -or
@@ -31,7 +39,7 @@ $amd = foreach ($name in 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upsca
 $library = Join-Path $dlss 'lib\Windows_x86_64\rel\nvngx_dlss.dll'
 $signature = Get-AuthenticodeSignature -LiteralPath $library
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=NVIDIA Corporation') { throw "NVIDIA's signature on $library is not valid" }
-New-Item -ItemType Directory -Force "$out\xiris", "$out\addons\xiris", "$out\windower\xiris", "$out\licenses" | Out-Null
+New-Item -ItemType Directory -Force "$out\xiris\lang", "$out\addons\xiris", "$out\windower\xiris", "$out\licenses" | Out-Null
 # Ray Reconstruction's library (path tracing), beside DLSS's, under the same signature check.
 $denoiser = Join-Path $dlss 'lib\Windows_x86_64\rel\nvngx_dlssd.dll'
 $signature = Get-AuthenticodeSignature -LiteralPath $denoiser
@@ -40,9 +48,11 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
 $framegen = Join-Path $dlss 'lib\Windows_x86_64\rel\nvngx_dlssg.dll'
 $signature = Get-AuthenticodeSignature -LiteralPath $framegen
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=NVIDIA Corporation') { throw "NVIDIA's signature on $framegen is not valid" }
-Copy-Item -LiteralPath "$built\d3d8.dll" -Destination $out
+Copy-Item -LiteralPath "$built\d3d8.dll","$built\material-labels.bin","$built\material-labels-NextHD.bin" -Destination $out
+Copy-Item -LiteralPath $cache.FullName -Destination "$out\shader-cache.bin"
 # The helper with NVIDIA's and AMD's DLLs, in the xiris folder that goes beside d3d8.dll (look_helper.inl's helper_dir).
 Copy-Item -LiteralPath (@("$built\xiris-helper.exe", $library, $denoiser, $framegen) + $amd) -Destination "$out\xiris"
+Copy-Item -Path (Join-Path $repo 'lang\*.txt') -Destination "$out\xiris\lang"
 Copy-Item -LiteralPath (Join-Path $repo 'addons\xiris\xiris.lua') -Destination "$out\addons\xiris"
 Copy-Item -LiteralPath (Join-Path $repo 'addons\windower\xiris\xiris.lua') -Destination "$out\windower\xiris"
 Copy-Item -LiteralPath (Join-Path $repo 'README.md'), (Join-Path $repo 'CHANGELOG.md') -Destination $out

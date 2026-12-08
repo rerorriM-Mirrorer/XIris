@@ -457,7 +457,7 @@ std::array<float, 16> animation_ground_root(const Animation &input, const float 
 }
 
 static std::shared_ptr<PoseData> compose(uint64_t model, const RigData &rig, const AnimationData &input,
-    const std::vector<motion::Pose> &local, PoseInputs *inputs, float *eased_out) {
+    const std::vector<motion::Pose> &local, float *eased_out) {
     const unsigned bones = rig.bones;
     std::vector<Row> rows(bones);
     for (unsigned i = 0; i < bones; i++)
@@ -469,12 +469,6 @@ static std::shared_ptr<PoseData> compose(uint64_t model, const RigData &rig, con
     std::copy_n(input.state.position, 3, result->position.begin());
     std::vector<Mat> matrices(bones);
     auto root = input.root ? *input.root : animation_body_root(input.state);
-    if (inputs) {
-        inputs->root = root;
-        inputs->local.resize(bones);
-        for (unsigned i = 0; i < bones; ++i)
-            std::copy_n(rows[i].begin(), inputs->local[i].size(), inputs->local[i].begin());
-    }
     const auto parent = [&](unsigned i) { return unsigned(rig.bind[i * 30]); };
     const auto compose_bone = [&](unsigned i) {
         const unsigned p = i ? parent(i) : 0;
@@ -535,8 +529,7 @@ static std::shared_ptr<PoseData> compose(uint64_t model, const RigData &rig, con
     return result;
 }
 
-std::shared_ptr<PoseData> animate(uint64_t model, const RigData &rig, const AnimationData &input, PoseInputs *inputs,
-                                  float *eased) {
-    return compose(model, rig, input, sample_local(input), inputs, eased);
+std::shared_ptr<PoseData> animate(uint64_t model, const RigData &rig, const AnimationData &input, float *eased) {
+    return compose(model, rig, input, sample_local(input), eased);
 }
 } // namespace xi12::scene

@@ -27,7 +27,12 @@ struct MaterialIndex {
     std::vector<uint64_t> content, map;
     bool read(const std::vector<uint8_t> &file, const char *magic = "VMIX");
     bool find(uint64_t content_key, uint64_t &map_key) const;
+    bool find_surface(uint64_t identity, const char (&model)[17], uint64_t &kind) const;
 };
+// Built-in scenery finish, resolved once when the texture is identified. Zero uses the renderer's surface guess.
+struct MaterialLabel { uint8_t kind = 0, roughness = 0; };
+MaterialLabel material_label(uint64_t identity, const char (&model)[17]);
+
 // maps/<first two hex digits>/<16 hex digits>.vmat: "VMAT", version 1, width, height, levels, then the normal map's BC5
 // levels (x, y; DirectX: green toward +v), then the roughness / metal map's. Both sides a multiple of 4, the last level
 // at least 4 texels a side.
@@ -43,6 +48,9 @@ std::wstring material_path(const std::wstring &dir, uint64_t map_key);
 const std::wstring &material_pack_dir();
 
 struct Image;
+class Device;
+int material_grid_tile(Image &image);
+void prepare_material_grids(Image &atlas, Device *device);
 class Renderer;
 // The open pack and the maps on the GPU (each once, however many textures share it), for our scenery's colour pass.
 class MaterialMaps {

@@ -10,7 +10,6 @@
 namespace xi12::scene { struct PoseData; }
 
 namespace xi12::native {
-struct ActorShadowDraw;
 struct SceneRegistry;
 struct SceneObject;
 struct SharedActorPose;
@@ -37,6 +36,7 @@ struct ActorPass {
     DWORD environment_coords = D3DTSS_TCI_CAMERASPACENORMAL;
     // What the game multiplied the zone's flat light by in `ambient` (the light factor; 1 for cloth, whose flat light is as it is).
     float ambient_gain = 1;
+    float flash = 0;   // the target flash (0 to 1): under GI, the game's flat light takes back that share
 };
 // The two stage-1 texture matrices the game's body draw (0x1002B6F0 in the local client) uses for environment passes:
 // `normal` for the actor's environment map (its +0x858, coordinates from the camera-space normal), `reflection` for
@@ -80,12 +80,8 @@ struct ActorAura {
 bool draw_actor_faded(Device *device, const scene::Material &material, const std::vector<ActorPartDraw> &parts, ActorLightTint tint, uint32_t game_device, const ActorView &view, uint8_t alpha, const ActorEnvironment *environment = nullptr, const ActorAura *aura = nullptr, const ActorMaterialEffects *effects = nullptr);
 Device *actor_device();
 bool actor_declaration(Device *device, DWORD handle);
-// The body observer: the game's two model-draw calls (owned bodies) and its actor destructor call sites. With
-// `shadow_casters` it also starts the parked sun cohort's template (start_sun_cohort).
-bool install_actor_client(bool shadow_casters);
-// The parked sun cohort: its CPU-skinned template, and retiring one member or (0) the whole cohort.
-bool start_sun_cohort(uint32_t base);
-void retire_sun_cohort(uint32_t actor);
+// The body observer: the game's two model-draw calls (owned bodies) and its actor destructor call sites.
+bool install_actor_client();
 // The game is about to draw `actor` with `model` (its model draw), or has finished (0, 0).
 void scene_actor_body_scope(Device *device, uintptr_t actor, const float *position = nullptr, const float *direction = nullptr,
                             uint32_t body = 0, uint32_t look = 0, uint32_t color = 0x80808080);
@@ -96,10 +92,6 @@ bool scene_actor_buffers(const float *uv, uint32_t vertices, const uint16_t *ind
 
 class ActorHandoff {
 public:
-    explicit ActorHandoff(Device *device);
-    ~ActorHandoff();
-    bool start(uint32_t base);
-    std::unique_ptr<ActorHandoff> cohort_member(bool sun_npc = false, bool sun_initial_pose = false) const;
     static bool npc_shadow_candidate(uint32_t actor);
     static bool scene_pose_ready(ClientText text);
     static void scene_pose_tick(SceneRegistry &scene, uint32_t actor);
@@ -133,17 +125,5 @@ public:
     static ActorAura scene_aura(uint32_t actor);
     // The game's draw of this body was replaced by ours this frame: turn its aura as that draw would have.
     static void scene_aura_step(uint32_t actor);
-    static bool aura_supported();
-    void move(uint32_t actor, bool depth_only = false);
-    bool can_prepare_visibility(uint32_t actor, bool sun_caster = false) const;
-    bool prepare_visibility(uint32_t actor, bool sun_caster = false);
-    enum class SunSkin { Full, Shared, Positions };
-    bool prepare_sun_caster(uint32_t actor, std::vector<ActorShadowDraw> &out, SunSkin skin, bool prepare_shared_pose,
-        float *world_origin = nullptr);
-    int compare_pose(uint32_t actor) const;
-
-private:
-    struct State;
-    std::unique_ptr<State> state_;
 };
 }

@@ -31,12 +31,14 @@ void append(char *out, size_t size, size_t &used, const char *fmt, ...) {
 }
 // "FFXiMain.dll+0x1a2b", or the bare address outside every file the process loaded.
 void place(char *out, size_t size, uintptr_t address) {
+    // The wide call: the narrow one takes memory from the heap to convert the name, and a crash inside a damaged or
+    // locked heap would then fault or hang here, with nothing written for the very crashes that most need a record.
     HMODULE module = nullptr;
-    char path[MAX_PATH];
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCSTR>(address), &module) && GetModuleFileNameA(module, path, MAX_PATH)) {
-        const char *name = strrchr(path, '\\');
-        snprintf(out, size, "%s+0x%llx", name ? name + 1 : path, static_cast<unsigned long long>(address - uintptr_t(module)));
+    wchar_t path[MAX_PATH];
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(address), &module) && GetModuleFileNameW(module, path, MAX_PATH)) {
+        const wchar_t *name = wcsrchr(path, L'\\');
+        snprintf(out, size, "%ls+0x%llx", name ? name + 1 : path, static_cast<unsigned long long>(address - uintptr_t(module)));
     } else snprintf(out, size, "%p", reinterpret_cast<void *>(address));
 }
 bool in_code(uintptr_t address) {

@@ -12,8 +12,8 @@ namespace xi12::native {
 // the sun: our scenery's shapes and this frame's casters for the look helper, over the look link's scene ring.
 class RtAssets {
   public:
-    RtAssets(Device &device, Renderer &renderer, bool alpha_transport) : device_(&device),renderer_(renderer),alpha_transport_(alpha_transport) {}
-    ~RtAssets() { clear(); }
+    RtAssets(Device &device, Renderer &renderer) : device_(&device),renderer_(renderer) {}
+    ~RtAssets() { clear_assets(); }
     // Bounce light's surface colours in this zone so far: the textures averaged, those that came out black, and those mid
     // grey (a format not read, no pixels kept, or really grey).
     const unsigned *colour_stats() const { return colour_stats_; }
@@ -22,15 +22,14 @@ class RtAssets {
     // the cut-out models waiting for their textures, and the models whose shape could not be sent this zone (they cast
     // nothing, so take no room).
     struct SunStats { unsigned opaque, cutouts, overflow, sent, sent_cutouts, missing, waiting, refused; };
+    // Path tracing's mirror ray reads a surface's own texture: every shape then sends its textures, not cut-outs alone
+    // (set before publish_sun; a change sends each shape anew, since its key carries its textures).
+    void ray_textures(bool on) { ray_textures_ = on; }
     // the ray-traced sun: this frame's casters for the
     // look helper at the LOD the camera at `eye` draws: our opaque scenery, and with `cutouts` the cut-outs the game
     // would draw from `eye` by its own distance rule (fading out toward it), nearest first in what the opaque ones leave
     // of rt::max_placements; the shapes they still lack, nearest first, opaque before cut-outs, as many as the ring has
     // free slots; and `sampler` (the main view's, for the texture level's bias).
-    void clear();
-    // Path tracing's mirror ray reads a surface's own texture: every shape then sends its textures, not cut-outs alone
-    // (set before publish_sun; a change sends each shape anew, since its key carries its textures).
-    void ray_textures(bool on) { ray_textures_ = on && alpha_transport_; }
     SunStats publish_sun(const SceneRegistry &scene, RtService &service, const DirectX::XMFLOAT3 &eye, bool cutouts,
                          const D3D12_SAMPLER_DESC &sampler);
 
@@ -47,9 +46,9 @@ class RtAssets {
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> textures;
         std::vector<HANDLE> texture_handles;
     };
-    // The model as one shape (pack_rt_shape) with poses [first_pose, first_pose + pose_count), uploaded and handed to
+    // The model as one shape (pack_rt_shape) with its first pose_count poses, uploaded and handed to
     // `slot`. False: not sent (the slot is the caller's to free).
-    bool send(const std::shared_ptr<SceneryAsset> &asset, uint32_t first_pose, uint32_t pose_count, bool alpha,
+    bool send(const std::shared_ptr<SceneryAsset> &asset, uint32_t pose_count, bool alpha,
               uint64_t epoch, const Key &key, rt::AssetSlot &slot);
     void release(Shared &shared);
     void clear_assets();
@@ -74,7 +73,7 @@ class RtAssets {
     struct Caster {
         float distance;    // squared, from the eye to its origin
         bool cutout;
-        uint32_t pose, fade;       // fade: a cut-out's shadow strength, 0 to 255 (full)
+        uint32_t pose;
         Shared *shared;            // its model's, as Model has them
         uint32_t missing;
         uint64_t identity;
@@ -83,10 +82,11 @@ class RtAssets {
     Model &model(const std::shared_ptr<SceneryAsset> &asset, bool alpha, SunStats &stats);
     Device *device_;
     Renderer &renderer_;
-    bool alpha_transport_=false;
     bool ray_textures_=false;   // ... an opaque shape's go too (ray_textures)
     std::map<Key, Shared> assets_;
     std::set<Key> unsendable_;   // the sun's: assets send() refused this epoch (not tried every frame)
+    bool send_refused_ = false;  // the last failed send(): the model itself cannot go (true), or there was no room for it
+    uint64_t send_wait_ = 0;     // the scene frame sending starts again at, after a send that found no room
     // Each texture's average colour for bounce light (rt_texture_colour; by its alpha for a cut-out's shape), found once
     // per zone (cleared with the assets).
     std::map<std::pair<const Image *, bool>, uint32_t> colours_;

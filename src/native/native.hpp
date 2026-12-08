@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <deque>
 #include <map>
-#include <tuple>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -62,7 +61,6 @@ namespace xi12::native
 		UINT bytes = 0;          // bytes per pixel, or per 4x4 block when block
 		bool block = false;      // BC (DXT) formats
 		bool depth = false;
-		bool convert_4444 = false;   // A4R4G4B4/X4R4G4B4 expanded to B8G8R8A8 on upload when B4G4R4A4 is unsupported
 	};
 	const FormatInfo &format_info(D3DFORMAT f);
 	UINT row_pitch(D3DFORMAT f, UINT width);        // tight D3D8 pitch
@@ -78,8 +76,10 @@ namespace xi12::native
 		ID3D12DescriptorHeap *heap = nullptr;
 		UINT inc = 0, capacity = 0, next = 0;
 		std::vector<UINT> free_list;
-		D3D12_CPU_DESCRIPTOR_HANDLE at(UINT i) const { D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T(i) * inc; return h; }
-		UINT alloc();
+		// (An index past the table, alloc's UINT(-1) from a full one used unchecked, is the spare place after it.)
+		D3D12_CPU_DESCRIPTOR_HANDLE at(UINT i) const { D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T((std::min)(i, capacity)) * inc; return h; }
+		UINT alloc();   // UINT(-1) when full (said once in the log)
+		bool full_said = false;
 		void release(UINT i);
 	};
 
@@ -90,7 +90,6 @@ namespace xi12::native
 	{
 	public:
 		bool init(HWND hwnd, UINT width, UINT height, bool vsync);
-		void shutdown();
 		Pipeline *shaders = nullptr;   // the shader cache (Pipeline::compile), set by Pipeline::init before anything draws
 		ID3D12Device *dev = nullptr;
 		ID3D12CommandQueue *queue = nullptr;
@@ -188,7 +187,6 @@ namespace xi12::native
 
 		// deferred release after the GPU is done with the current submission
 		void release_later(IUnknown *obj);
-		void release_later(void (*fn)(void *), void *arg);
 
 		// present helpers
 		void present(ID3D12Resource *backbuffer, D3D12_RESOURCE_STATES &bb_state, VrProducer *producer = nullptr);
@@ -253,8 +251,7 @@ namespace xi12::native
 		void frame_end();   // after a frame's Present: its waits counted, the frame counted on, the throttle
 		ID3D12Fence *fence_ = nullptr;
 		ID3D12InfoQueue *info_ = nullptr;
-		uint64_t debug_messages_ = 0;
-		bool removed_logged_ = false;
+		bool lost_ = false;   // the device is lost: logged once, and no more work is sent to it
 		HANDLE event_ = nullptr;
 		uint64_t fence_value = 0;
 		unsigned handoffs_ = 0, handoffs_last_ = 0;   // hand-off submissions this frame and the last (the throttle)
@@ -283,7 +280,6 @@ namespace xi12::native
 		std::deque<std::pair<uint64_t, UINT64>> srv_marks_;
 		std::unordered_map<std::string, UINT> sampler_cache_;
 		UINT sampler_next_ = 0;
-		DescriptorHeapCpu sampler_cpu_;
 
 		std::mutex lists_mutex_;   // dynamic slices and deferred releases can come from resource threads
 		struct DynPage { ID3D12Resource *res; uint8_t *cpu; UINT64 used; };
@@ -291,7 +287,6 @@ namespace xi12::native
 		std::unordered_map<UINT, std::deque<std::pair<uint64_t, UploadAlloc>>> dyn_free_;
 
 		std::deque<std::pair<uint64_t, IUnknown *>> releases_;
-		std::deque<std::tuple<uint64_t, void (*)(void *), void *>> callbacks_;
 
 		// buffer memory (buffer_alloc): free ranges of each block by offset (to merge neighbours) and by size (best fit)
 		struct ArenaBlock
@@ -313,8 +308,6 @@ namespace xi12::native
 		bool pre_open_ = false;
 		std::vector<ID3D12Resource *> pre_blocks_;   // blocks the open copy list moved to COPY_DEST
 		ID3D12GraphicsCommandList *pre();
-
-		ID3D12Resource *swap_buffers_[3] = {};
 	};
 
 	// ---- resources (resources.cpp) --------------------------------------------------------------------------------
@@ -421,6 +414,7 @@ namespace xi12::native
 		// Material maps (material_maps.hpp): 0 not looked up yet, 1 none, 2 `material_map` names them in the pack.
 		uint64_t material_map = 0;
 		uint8_t material_state = 0;
+		int material_grid = -1;   // one-based tile; -1 until this top mip has been identified
 
 		bool create(Device *d, UINT w, UINT h, UINT levels, UINT faces, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
 			bool lockable_rt, const D3D12_CLEAR_VALUE *clear_value = nullptr);
@@ -634,7 +628,6 @@ namespace xi12::native
 		std::string hlsl;           // translated body (vs_body / ps_body), empty if not translated (yet)
 		std::unordered_map<uint32_t, std::string> ps_by_mask;   // pixel shaders: translation per cube-texture mask
 		bool translate_failed = false;
-		bool sun_moon_terrain = false;
 	};
 
 	// ---- device (device.cpp) ---------------------------------------------------------------------------------

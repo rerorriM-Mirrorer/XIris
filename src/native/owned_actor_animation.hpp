@@ -31,7 +31,7 @@ public:
     // one frame old.
     bool capture(uint32_t actor, uint32_t model, uint32_t manager, uint32_t motion_start, const char **cause = nullptr,
                  float look_steps = 0, const float *place_position = nullptr, const float *place_direction = nullptr);
-    std::shared_ptr<scene::PoseData> evaluate(uint64_t model, scene::PoseInputs *inputs = nullptr) const;
+    std::shared_ptr<scene::PoseData> evaluate(uint64_t model) const;
     // Continue a retained look from the late shared pose if native input becomes unavailable.
     void retain_shared_look(const std::array<float, 3> &eased);
     // Whether the captured placement matrix (scene::AnimationData::root: a body the game lays on the ground, or holds
@@ -41,7 +41,6 @@ public:
     // Visual-only clocks: never invoke native queue completion/gameplay callbacks.
     bool advance(float delta);
     void clear();
-    uint32_t source_rig() const { return source_rig_; }
     const scene::AnimationData &inputs() const { return input_; }
     const char *clock_issue() const;
 
@@ -57,6 +56,8 @@ private:
         int32_t loops = 0;
     };
     std::vector<Clock> clocks_;
+    scene::AnimationData scratch_{};      // the next capture's inputs and clocks are filled here, then swapped in
+    std::vector<Clock> scratch_clocks_;
     mutable std::array<float, 3> eased_{}; // the look point our last pose stored (the game's model +0xB0 equivalent)
     mutable bool eased_ready_ = false;
     std::unordered_map<uint32_t, std::shared_ptr<const scene::ClipData>> clips_;

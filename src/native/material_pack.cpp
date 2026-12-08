@@ -49,7 +49,7 @@ bool MaterialIndex::read(const std::vector<uint8_t> &b, const char *magic) {
     if (b.size() < 8 || std::memcmp(b.data(), magic, 4))
         return false;
     const size_t n = u32(b, 4);
-    if (b.size() - 8 < n * 16)
+    if (n > (b.size() - 8) / 16)
         return false;
     content.resize(n);
     map.resize(n);
@@ -65,6 +65,18 @@ bool MaterialIndex::read(const std::vector<uint8_t> &b, const char *magic) {
     return !content.empty();
 }
 
+// Model-specific entries extend the texture identity with a separator and the model's 16 display bytes.
+bool MaterialIndex::find_surface(uint64_t identity, const char (&model)[17], uint64_t &kind) const {
+    if (model[0]) {
+        constexpr uint64_t prime = 0x100000001B3ull;
+        uint64_t piece = (identity ^ 0xffu) * prime;
+        for (size_t i = 0; i < 16; ++i)
+            piece = (piece ^ uint8_t(model[i])) * prime;
+        if (find(piece, kind)) return true;
+    }
+    return find(identity, kind);
+}
+
 bool MaterialIndex::find(uint64_t key, uint64_t &out) const {
     const auto at = std::lower_bound(content.begin(), content.end(), key);
     if (at == content.end() || *at != key)
@@ -77,8 +89,9 @@ bool MaterialFile::read(const std::vector<uint8_t> &b) {
     if (b.size() < 20 || std::memcmp(b.data(), "VMAT", 4) || u32(b, 4) != 1)
         return false;
     width = u32(b, 8), height = u32(b, 12), levels = u32(b, 16);
-    if (!levels || levels > 16 || width % 4 || height % 4 || !width || !height || (width >> (levels - 1)) < 4 ||
-        (height >> (levels - 1)) < 4)
+    // (16384 a side at most, Direct3D 12's own limit: 65536 x 65536 makes a level's size wrap to 0 in the 32-bit game.)
+    if (!levels || levels > 16 || width % 4 || height % 4 || !width || !height || width > 16384 || height > 16384 ||
+        (width >> (levels - 1)) < 4 || (height >> (levels - 1)) < 4)
         return false;
     chain = 0;
     for (uint32_t l = 0; l < levels; ++l)

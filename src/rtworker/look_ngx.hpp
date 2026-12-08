@@ -11,8 +11,8 @@ FILE *ngx_log();   // the helper's log while NGX is up (null otherwise); NGX's o
 class Ngx {
   public:
     // NGX on `dev` with our project identity; feature DLLs searched in `folders` (`count` of them, then NGX's own
-    // default, the helper's folder); its log lines to `log` (`verbose`: every detail, for the probe). False: why().
-    bool init(ID3D12Device *dev, const wchar_t *const *folders, unsigned count, FILE *log, bool verbose = false);
+    // default, the helper's folder); its log lines to `log`. False: why().
+    bool init(ID3D12Device *dev, const wchar_t *const *folders, unsigned count, FILE *log);
     void shutdown(ID3D12Device *dev);   // whatever started (also after a failed init); init may follow again
     bool started() const { return caps_ != nullptr; }
     void *caps() const { return caps_; }   // NVIDIA's capability map (NVSDK_NGX_Parameter *)
@@ -25,7 +25,4 @@ class Ngx {
     const char *why_ = "not started";
     unsigned result_ = 0;
 };
-
-// The probes print NGX's lines that matter as well as logging them.
-void ngx_echo(bool on);
 }

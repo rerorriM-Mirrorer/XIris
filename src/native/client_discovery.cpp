@@ -1,5 +1,6 @@
 #include "client_discovery.hpp"
 #include "game.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -244,6 +245,43 @@ const char *discover_legacy_shadow_branch(ClientText text, uintptr_t &branch) {
     return nullptr;
 }
 
+uintptr_t discover_generator_run(ClientText text) {
+    // sub esp,4Ch; push ebx; push ebp; push esi | mov esi,ecx; push edi; mov byte [esp+13h],0; test byte [esi+0DCh],1; je
+    return text.find("83 EC 4C 53 55 56 8B F1 57 C6 44 24 13 00 F6 86 DC 00 00 00 01 74 0C");
+}
+
+const char *discover_model_view(ClientText text, uintptr_t &site, uintptr_t &test) {
+    // The drawer passes the model's box (+0x70) and the world matrix it built; a non-zero answer skips the whole draw.
+    const auto at = text.find("8D 4D 70 8D 54 24 5C 51 8B 4C 24 14 52 E8 ?? ?? ?? ?? 85 C0 0F 85");
+    if (!at)
+        return "model view test call not found";
+    const auto target = text.branch(at + 0xd);
+    if (!target || !text.matches(target, "83 EC 60 53 56 8B 74 24 6C 57 8B 7C 24 74 33 C9 D9 06 D8 0F"))
+        return "model view test not matched";
+    site = at + 0xd;
+    test = target;
+    return nullptr;
+}
+
+float discover_card_push(ClientText text, uintptr_t builder) {
+    // The centre's copy into the matrix (+0x30..+0x38), the push (|depth| under the cutoff, not 0: depth to -cutoff, x, y,
+    // width and height times cutoff/depth, y turned over) and the turn-over for flags 4 and 8 the other way.
+    const auto push = builder + 0xec;
+    if (!builder || !text.matches(builder + 0x79, "8B 83 88 01 00 00 8B 74 24 10 89 45 30 8B 8B 8C 01 00 00 89 4D 34 8B 93 90 01 00 00") ||
+        !text.matches(push, "D9 83 D8 00 00 00 D8 1D ?? ?? ?? ?? D9 83 D8 00 00 00 DF E0 F6 C4 05 7A 02 D9 E0 D8 1D ?? ?? ?? ?? DF E0 F6 C4 05 "
+            "7A 6A D9 83 D8 00 00 00 D8 1D ?? ?? ?? ?? DF E0 F6 C4 44 0F 8B ?? ?? ?? ?? D9 05 ?? ?? ?? ?? D8 B3 D8 00 00 00 D9 C0 D8 8B D8 00 00 00 "
+            "D9 E0 D9 9B D8 00 00 00 D9 C0 D8 4D 00 D9 5D 00 D9 C0 D8 8B B4 00 00 00 D9 9B B4 00 00 00 D9 C0 D8 8B D0 00 00 00 D9 9B D0 00 00 00 "
+            "D8 8B D4 00 00 00 D9 E0 D9 9B D4 00 00 00") ||
+        !text.matches(push + 0x92, "8B 83 0C 01 00 00 A8 04 0F 84 ?? ?? ?? ?? A8 08 0F 84 ?? ?? ?? ?? D9 83 D8 00 00 00 D9 E0 D9 9B D8 00 00 00 "
+            "D9 83 D4 00 00 00 D9 E0 D9 9B D4 00 00 00"))
+        return 0;
+    const auto compare = text.data_operand(push + 0x1d), numerator = text.data_operand(push + 0x41);
+    if (!compare || compare != numerator)
+        return 0;
+    const float cutoff = *reinterpret_cast<const float *>(compare);
+    return std::isfinite(cutoff) && cutoff > 0 && cutoff < 10 ? cutoff : 0;
+}
+
 const char *discover_environment_hooks(ClientText text, EnvironmentHooks &out) {
     const auto environment = text.find("81 EC 10 01 00 00 A1 ?? ?? ?? ?? 53 55 56 8B 40 0C 33 DB 57 8B E9 8B 08 53 53 50 FF 91 F4 00 00 00 8B 15 ?? ?? ?? ?? BF 01 00 00 00");
     const auto call = text.find("8B 83 ?? ?? ?? ?? 5E 85 C0 74 ?? 8B CB E8 ?? ?? ?? ?? EB ?? 8B CB E8 ?? ?? ?? ?? 8B 83 ?? ?? ?? ?? 8B CB 89 83 ?? ?? ?? ?? E8");
@@ -382,6 +420,57 @@ const char *discover_celestial_clock(ClientText text, CelestialClockHooks &out) 
         return "stock celestial clock conversion and publication";
     out = {caller + 6, update, timer, offset, zone, word(update + 13), 12, 16, producer};
     return nullptr;
+}
+
+const char *discover_zone_light_sets(ClientText text, const CelestialClockHooks &arc, ZoneLightSets &out) {
+    out = {};
+    // The arc routine's own test: the zone's record (+0x18), bit 0 a fixed light (it copies that light's way, no orbit).
+    if (!arc.update || !arc.zone || !text.matches(arc.update + 0x2b, "8B 4E 18 D8 0D ?? ?? ?? ?? F6 01 01"))
+        return "the arc routine's fixed-light test";
+    // Each frame's update of a light set: its weather blender (+0x10) run, then the record the blender made (+0x20) set.
+    const auto set = text.find("8B 4E 10 85 C9 74 05 E8 ?? ?? ?? ?? 8B 46 10 85 C0 74 14 8B 40 20 8B CE 50 E8");
+    const auto thunk = set ? text.branch(set + 7) : 0;
+    const auto blender = thunk ? text.branch(thunk, 0xe9) : 0;
+    // The blender: the outgoing weather's first (+0x08), the time left (+0x14); the weight 1 and the hour's blend; then
+    // the weight from the time left and the whole (+0x18) into +0x1C, and the outgoing weather's record (+0x20).
+    if (!blender || !text.matches(blender, "83 EC 08 53 56 8B F1 57 8B 4E 08 85 C9 74 05 E8 ?? ?? ?? ?? 8B 46 14 8D 5E 14") ||
+        !text.matches(blender + 0x52, "8B CE C7 46 1C 00 00 80 3F E8") ||
+        !text.matches(blender + 0x60, "8B 4E 08 85 C9 74 ?? 8B 46 18 8B 13 89 44 24 10 2B C2 89 44 24 0C DB 44 24 0C DA 74 24 10 "
+                                      "D9 5E 1C 8B 41 20"))
+        return "the weather blender";
+    // The hour's blend: the weather's two records around the hour (+0x24, +0x28), each a resource with its record at +0x30.
+    const auto hour = text.branch(blender + 0x5b);
+    if (!hour || !text.matches(hour + 0x255, "8B 7E 24 8B 5E 28 85 FF 0F 84 ?? ?? ?? ?? 85 DB 0F 84 ?? ?? ?? ?? 8B CE E8 ?? ?? ?? ?? "
+                                             "3B FB 0F 84 ?? ?? ?? ?? 8D 43 30 8D 4F 30"))
+        return "the weather's records around the hour";
+    out.zone = arc.zone;
+    // The zone's number, where the game reads it to treat two zones' sets apart (Walk of Echoes 182, Abyssea - La Theine
+    // 132): the same zone object, its field's offset inside the object.
+    if (const auto number = text.find("8B 15 ?? ?? ?? ?? 8B 82 ?? ?? 00 00 3D B6 00 00 00 74 ?? 3D 84 00 00 00");
+        number && text.data_operand(number + 2) == arc.zone && word(number + 8) >= 0x20 && word(number + 8) < 0x1DC)
+        out.number = word(number + 8);
+    return nullptr;
+}
+
+ZoneLightKind zone_light_kind(uintptr_t object, uint32_t number) {
+    ZoneLightKind k{};
+    const auto at = [](uintptr_t p) { return uintptr_t(*reinterpret_cast<const uint32_t *>(p)); };
+    const auto record = object ? at(object + 0x18) : 0;
+    if (!record) return k;
+    k.known = true;
+    if (number) k.zone = *reinterpret_cast<const int32_t *>(object + number);
+    // (In a blend the record in use is the two weathers' blended copy, its bit 0 the OR of theirs.)
+    const bool now = *reinterpret_cast<const uint8_t *>(record) & 1;
+    k.fixed = now ? 1.f : 0.f, k.from = k.to = now;
+    const auto blender = at(object + 0x10), outgoing = blender ? at(blender + 0x08) : 0;
+    if (!outgoing) return k;
+    // Each weather's own kind: its first record around the hour (the blended copy's bit where it has none).
+    const auto kind = [&](uintptr_t b) { const auto r = at(b + 0x24); return r ? (*reinterpret_cast<const uint8_t *>(r + 0x30) & 1) != 0 : now; };
+    const float w = *reinterpret_cast<const float *>(blender + 0x1c);
+    k.blending = true, k.from = kind(outgoing), k.to = kind(blender);
+    k.weight = w >= 0.f ? (w <= 1.f ? w : 1.f) : 0.f;   // (also a NaN: the outgoing one whole)
+    k.fixed = float(k.from) + (float(k.to) - float(k.from)) * k.weight;
+    return k;
 }
 
 const char *discover_effect_day(ClientText text, const CelestialClockHooks &arc, uintptr_t &share) {
@@ -731,7 +820,6 @@ const char *discover_world_caster_layout(ClientText text, const EnvironmentHooks
     return nullptr;
 }
 
-#ifdef XI12_ACTOR_HANDOFF
 const char *discover_actor_hooks(ClientText text, ActorHooks &out) {
     ActorHooks hooks{};
     const auto update = text.find("81 EC 2C 01 00 00 53 55 56 8B F1 57 33 FF 8B 46 70 89 7C 24 14");
@@ -1153,6 +1241,5 @@ const char *discover_cloth_client(ClientText text, uintptr_t zone, uintptr_t mod
     out.zone = zone; out.move = wrapper + move; out.ready = true;
     return nullptr;
 }
-#endif
 
 } // namespace xi12::native

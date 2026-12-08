@@ -6,6 +6,7 @@
 #include <winternl.h>
 #include <d3dkmthk.h>
 #include <d3d12.h>
+#include <cstdio>
 #include <cwchar>
 
 namespace xi12::look {
@@ -44,13 +45,18 @@ inline HRESULT open_kmt_name(const wchar_t *name, bool fence, HANDLE *handle) {
 }
 
 // `name`'s shared object opened on `device` as `iid` (ID3D12Fence or a resource): by name, or the D3DKMT way where the
-// device cannot (Wine).
-inline HRESULT open_shared_name(ID3D12Device *device, const wchar_t *name, REFIID iid, void **out) {
+// device cannot (Wine). `log`: each way taken gets a start-up line there, before it is tried.
+inline HRESULT open_shared_name(ID3D12Device *device, const wchar_t *name, REFIID iid, void **out, FILE *log = nullptr) {
     HANDLE handle = nullptr;
     HRESULT hr = device->OpenSharedHandleByName(name, GENERIC_ALL, &handle);
-    if (hr == E_NOTIMPL)
+    if (hr == E_NOTIMPL) {
+        if (log)
+            fputs("start:   not by name (E_NOTIMPL): through gdi32's D3DKMT\n", log), fflush(log);
         hr = open_kmt_name(name, iid == __uuidof(ID3D12Fence), &handle);
+    }
     if (SUCCEEDED(hr)) {
+        if (log)
+            fputs("start:   its handle on our device\n", log), fflush(log);
         hr = device->OpenSharedHandle(handle, iid, out);
         CloseHandle(handle);
     }

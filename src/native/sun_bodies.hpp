@@ -11,7 +11,11 @@
 // (0.45-0.55 of the noon sun, 0.73 of the midnight moon, 1.7x a dim 0.35 sun); a room's light can sit close (Ghebi's 28
 // degrees off); some characters carry the sun twice. So: every directional light without a lamp key, within
 // kSunAngleDegrees of this frame's zone light and between kSunShare and kSunShareMax of its brightness, is a sun copy;
-// none while the zone light is black. A covered character is left as the game shaded it.
+// none while the zone light is black. A covered character is left as the game shaded it. A character's own test
+// (SunCopyTest::Body) asks the brightness only of a light straight down, where the covered light is the one to tell
+// apart: at dusk the characters' moon copies sat at 0.89 to 0.91 of the zone light (bump mapping on or off, Ashita or
+// Windower), on the band's edge, and every character switched between our moon and the game's light from one frame to
+// the next (KraturLabs/XIris#54).
 //
 // Lamp keys exist only where the lamp registry watches bodies (the eyes, M3/M4, the inspection build's
 // native.scene_light_keys); in flat play a lamp has none, and only its direction and brightness keep it out. The
@@ -55,27 +59,53 @@ inline double sun_body_brightness(const float (&diffuse)[3]) {
     return std::fmax(double(diffuse[0]), std::fmax(double(diffuse[1]), double(diffuse[2])));
 }
 
-// Bit i is set when lights[i] is a copy of `zone` (the first 32 lights; a draw has at most 8). `loose`: by direction
-// alone, within kSunLooseDegrees (a light that is not black).
-inline uint32_t sun_body_copies(const SunBodyLight *lights, unsigned count, const SunBodyLight &zone, bool loose = false) {
+// How a copy is told. Strict (the game's daylight layers, compared in the view's space): within kSunAngleDegrees and
+// between kSunShare and kSunShareMax of the zone light's brightness. Body (a character, in the world's space): within
+// kSunAngleDegrees at any brightness that is not black; a light straight down (within kSunAngleDegrees of +y) needs the
+// band too. Loose (our own light on everything): within kSunLooseDegrees at any brightness that is not black.
+enum class SunCopyTest { Strict, Body, Loose };
+
+// Bit i is set when lights[i] is a copy of `zone` (the first 32 lights; a draw has at most 8).
+inline uint32_t sun_body_copies(const SunBodyLight *lights, unsigned count, const SunBodyLight &zone, SunCopyTest test = SunCopyTest::Strict) {
     const double zone_brightness = sun_body_brightness(zone.diffuse);
     const double zx = zone.direction[0], zy = zone.direction[1], zz = zone.direction[2];
     const double zone_length = std::sqrt(zx * zx + zy * zy + zz * zz);
     if (!(zone_brightness >= kSunZoneFloor) || !(zone_length > 0)) return 0;
-    const double min_cos = std::cos((loose ? kSunLooseDegrees : kSunAngleDegrees) * 3.14159265358979323846 / 180);
+    const double near_cos = std::cos(kSunAngleDegrees * 3.14159265358979323846 / 180);
+    const double min_cos = test == SunCopyTest::Loose ? std::cos(kSunLooseDegrees * 3.14159265358979323846 / 180) : near_cos;
     uint32_t copies = 0;
     for (unsigned i = 0; i < count && i < 32; ++i) {
         const SunBodyLight &l = lights[i];
         const double brightness = sun_body_brightness(l.diffuse);
         if (!l.directional || l.lamp_key)
             continue;
-        if (loose ? !(brightness > 0) : !(brightness >= kSunShare * zone_brightness) || !(brightness <= kSunShareMax * zone_brightness))
-            continue;
         const double x = l.direction[0], y = l.direction[1], z = l.direction[2];
         const double length = std::sqrt(x * x + y * y + z * z);
+        const bool band = test == SunCopyTest::Strict || (test == SunCopyTest::Body && y >= near_cos * length);   // (FFXI's y points down)
+        if (band ? !(brightness >= kSunShare * zone_brightness) || !(brightness <= kSunShareMax * zone_brightness) : !(brightness > 0))
+            continue;
         if (length > 0 && (x * zx + y * zy + z * zz) / (length * zone_length) >= min_cos) copies |= 1u << i;
     }
     return copies;
+}
+
+// For the log, when a draw has no copy: its directional light (no lamp key) nearest the zone light's direction, as
+// degrees off it and its brightness as a share of the zone light's. False when it has none.
+inline bool sun_body_nearest(const SunBodyLight *lights, unsigned count, const SunBodyLight &zone, double &degrees, double &share) {
+    const double zx = zone.direction[0], zy = zone.direction[1], zz = zone.direction[2];
+    const double zone_length = std::sqrt(zx * zx + zy * zy + zz * zz);
+    const double zone_brightness = std::fmax(sun_body_brightness(zone.diffuse), 1e-6);
+    bool found = false;
+    for (unsigned i = 0; i < count && i < 32 && zone_length > 0; ++i) {
+        const SunBodyLight &l = lights[i];
+        const double x = l.direction[0], y = l.direction[1], z = l.direction[2];
+        const double length = std::sqrt(x * x + y * y + z * z);
+        if (!l.directional || l.lamp_key || !(length > 0)) continue;
+        const double c = std::fmin(1.0, std::fmax(-1.0, (x * zx + y * zy + z * zz) / (length * zone_length)));
+        const double off = std::acos(c) * 180 / 3.14159265358979323846;
+        if (!found || off < degrees) { degrees = off; share = sun_body_brightness(l.diffuse) / zone_brightness; found = true; }
+    }
+    return found;
 }
 
 // ---- characters cast ----------------------------------------------------------------------------------------

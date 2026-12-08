@@ -22,7 +22,7 @@ uintptr_t SceneWind::stock_wind_ = 0;
 uintptr_t SceneWind::stock_wind_seed_ = 0;
 thread_local int SceneWind::seed_override_ = -1;
 
-bool SceneWind::start(Renderer &renderer, const WorldCasterLayout &layout, bool initialize_new, bool scene) {
+bool SceneWind::start(Renderer &renderer, const WorldCasterLayout &layout) {
     if (active_ && active_ != this) return false;
     if (!active_) {
         renderer_ = &renderer; layout_ = layout;
@@ -42,8 +42,7 @@ bool SceneWind::start(Renderer &renderer, const WorldCasterLayout &layout, bool 
             }
         }
     }
-    scene_ = scene_ || scene;
-    if (!initialize_ && initialize_new) {
+    if (!initialize_) {
         stock_wind_seed_ = wind_.seed;
         const uint32_t relative = uint32_t(reinterpret_cast<uintptr_t>(&wind_seed) - wind_.seed_call - 5);
         initialize_ = wind_.seed && game::write_code(wind_.seed_call + 1, &relative, sizeof relative);
@@ -51,7 +50,7 @@ bool SceneWind::start(Renderer &renderer, const WorldCasterLayout &layout, bool 
             log("native: scene wind initialization of undrawn pieces unavailable (seed hook)");
     }
     grouping_ = initialize_; // the wind group (the fix behind the former switch native.scene_wind_group)
-    log("native: scene wind enabled for %s pieces (%s)", initialize_ ? "loaded" : "initialized", scene_ ? "ordinary scene" : "sun casters");
+    log("native: scene wind enabled for %s pieces (ordinary scene)", initialize_ ? "loaded" : "initialized");
     return true;
 }
 
@@ -91,7 +90,7 @@ void __fastcall SceneWind::wind_at_draw(uintptr_t renderer, void *, uintptr_t pl
 }
 
 void SceneWind::prepare_scene(const ZoneLight &light) {
-    if (active_ != this || !scene_ || !control_ || !light.player) return;
+    if (active_ != this || !light.player) return;
     const auto pools = world_caster_pools(light.renderer, layout_);
     if (!scene_listed_ || scene_pools_ != pools) {
         scene_listed_ = true; scene_pools_ = pools; scene_placements_.clear();
@@ -104,16 +103,6 @@ void SceneWind::prepare_scene(const ZoneLight &light) {
     prepare(light.renderer, scene_placements_);
 }
 
-void SceneWind::prepare_casters(uintptr_t renderer, const std::vector<uintptr_t> &placements) {
-    if (active_ != this || !control_) return;
-    prepare(renderer, scene_ ? scene_placements_ : placements);
-}
-
-void SceneWind::forget_casters() {
-    if (scene_) return;
-    prepared_.clear(); members_.clear(); groups_.clear(); frame_ = UINT64_MAX;
-}
-
 void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placements) {
     if (frame_ == renderer_->frame && renderer_object_ == renderer)
         return;   // once per frame, whoever asks first
@@ -121,8 +110,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         frame_ = renderer_->frame;   // held (the true picture): the pieces stay prepared, none advances
         return;
     }
-    const bool group = grouping_ && group_control_;
-    const bool reuse = group && !groups_.empty() && frame_ + 1 == renderer_->frame && renderer_object_ == renderer;
+    const bool reuse = grouping_ && !groups_.empty() && frame_ + 1 == renderer_->frame && renderer_object_ == renderer;
     frame_ = renderer_->frame;
     renderer_object_ = renderer;
     if (reuse) {
@@ -152,7 +140,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         }
         std::sort(prepared_.begin(), prepared_.end());
         calls_ += prepared_.size();
-        if (group)
+        if (grouping_)
             build_groups();
     }
     ++frames_;

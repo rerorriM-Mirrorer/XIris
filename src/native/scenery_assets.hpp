@@ -1,5 +1,6 @@
 #pragma once
 #include "world_casters.hpp"
+#include "material_maps.hpp"
 #include <memory>
 #include <wrl/client.h>
 
@@ -68,6 +69,7 @@ struct ScenerySurface {
     std::vector<std::vector<DirectX::XMFLOAT3>> poses;
     Microsoft::WRL::ComPtr<IDirect3DBaseTexture8> texture, normal_map;
     uint64_t texture_identity = 0;   // the texture's identity as the game names it (scenery_texture_identity; 0: unknown)
+    MaterialLabel label;
     bool blend = false, two_sided = false, bump = false;
     // The water's surface (path tracing's water mirrors): a surface with no picture of its own, level at one height, in
     // a model the game names as water (scenery_water_name). It is not seen in the picture (the water you see is the

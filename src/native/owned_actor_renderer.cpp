@@ -21,7 +21,7 @@ void OwnedActorRenderer::shutdown() {
     streams_={}; parts_.clear(); assets_.reset(); deformation_.reset(); passes_ready_=false;
     if(device_ && shown_frame_!=UINT64_MAX) motion_forget(device_,this);   // no record may outlive the buffers
     gpu_output_.reset();gpu_spare_.reset();gpu_skin_.reset();shown_buffer_=nullptr;shown_frame_=UINT64_MAX;
-    material_tick_=main_frame_=UINT64_MAX; main_actor_=shadow_actor_=0;
+    material_tick_=main_frame_=UINT64_MAX; main_actor_=0;
     views_={}; observed_actor_=0; main_key_=main_generation_=0;
 }
 void OwnedActorRenderer::sync(const SceneRegistry &scene) {
@@ -49,10 +49,6 @@ void OwnedActorRenderer::sync(const SceneRegistry &scene) {
 OwnedActorRenderer *OwnedActorRenderer::find_actor(uintptr_t actor) const {
     const auto found=actors_.find(actor);return found==actors_.end()?nullptr:found->second;
 }
-bool OwnedActorRenderer::covers_shadow(uintptr_t actor) const {
-    if(all_) {const auto *entry=find_actor(actor);return entry && entry->covers_shadow(actor);}
-    return actor && actor==shadow_actor_;
-}
 unsigned OwnedActorRenderer::covered_eyes(const SceneRegistry &scene,uintptr_t actor) const {
     if(all_) {const auto *entry=find_actor(actor);return entry?entry->covered_eyes(scene,actor):0;}
     // Off-camera loaded bodies are covered; budget/distance releases need the VR extra.
@@ -62,19 +58,13 @@ unsigned OwnedActorRenderer::covered_eyes(const SceneRegistry &scene,uintptr_t a
         found->second.owned_assets!=assets_ || found->second.owned_deformation!=deformation_)return 0;
     return owned_actor_eye_mask(views_[1],views_[2],scene.frame,found->second.owned_pose_tick,material_tick_);
 }
-void OwnedActorRenderer::shadow_view(uintptr_t actor,unsigned view,unsigned passes) {
-    if(all_) {if(auto *entry=find_actor(actor))entry->shadow_view(actor,view,passes);return;}
-    if(actor==shadow_actor_ && view<views_.size() && deformation_)
-        views_[view]={r_->frame,material_tick_,deformation_->pose_tick,material_tick_,passes};
-}
-const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool main_view,bool eye_view) {
+const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool main_view) {
     if (!entity_ || !scene.schedule_actor_pose) return nullptr;
     const SceneObject *object=nullptr;
     if(source_key_) {const auto found=scene.objects.find(source_key_);if(found!=scene.objects.end())object=&found->second;}
     else for (const auto &[key,o] : scene.actor_objects) if (o->entity_id==entity_) {object=o;break;}
     observed_actor_=object?object->actor:0;
-    if (!object || !(main_view ? owned_actor_current(scene,*object) :
-        eye_view ? owned_actor_eye_visible(scene,*object) : owned_actor_retained(scene,*object))) return nullptr;
+    if (!object || !(main_view ? owned_actor_current(scene,*object) : owned_actor_eye_visible(scene,*object))) return nullptr;
     const auto &o=*object;
     if (deformation_!=o.owned_deformation || assets_!=o.owned_assets) {
         const auto &assets=*o.owned_assets; const auto &deformation=*o.owned_deformation;
@@ -172,7 +162,7 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &
         return rendered;
     }
     if (target.view_id==0 && !in_place_actor_) return false;
-    const auto *o=prepare(scene,target.view_id==0,target.view_id>0); if (!o) return false;
+    const auto *o=prepare(scene,target.view_id==0); if (!o) return false;
     if (target.view_id==0 && o->actor!=in_place_actor_) return false;
     // The parts the game draws now are those of the actor's model (+0x6B8); the object its draw call passes is the
     // game's draw wrapper, a different object (a check against that refused every frame).
@@ -272,7 +262,7 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,Image &color,Image &d
 bool OwnedActorRenderer::render_eye_actor(const SceneRegistry &scene,uintptr_t actor,const SceneryTarget &target,const DirectX::XMFLOAT4X4 &view,const DirectX::XMFLOAT4X4 &projection,bool culled) {
     if(all_){sync(scene);auto *entry=find_actor(actor);return entry && entry->render_eye_actor(scene,actor,target,view,projection,culled);}
     if(culled) {
-        const auto *o=prepare(scene,false,true);if(!o || o->actor!=actor)return false;
+        const auto *o=prepare(scene,false);if(!o || o->actor!=actor)return false;
         auto &v=views_[target.view_id];v={scene.frame,scene.actor_scene_ticks,o->owned_pose_tick,material_tick_,0};v.culled=true;
 #ifdef XI12_SCENE_DEBUG
         v.view=view;v.projection=projection;
@@ -307,18 +297,15 @@ bool OwnedActorRenderer::covers_main(const SceneRegistry &scene,uintptr_t actor)
         o.owned_assets_model==main_model_ && o.owned_assets_owner==main_assets_owner_ && o.owned_assets_revision==main_assets_revision_ &&
         o.owned_materials.tick==main_material_tick_;
 }
-bool OwnedActorRenderer::body_coverage(const SceneRegistry &scene,uintptr_t actor,bool main_displayed,bool eyes,bool global_shadow,bool near_shadow) {
+bool OwnedActorRenderer::body_coverage(const SceneRegistry &scene,uintptr_t actor,bool main_displayed,bool eyes) {
     if(all_) {
         body_actor_=find_actor(actor);
-        return body_actor_ && body_actor_->body_coverage(scene,actor,main_displayed,eyes,global_shadow,near_shadow);
+        return body_actor_ && body_actor_->body_coverage(scene,actor,main_displayed,eyes);
     }
     if(!suppress_body_ || !actor || actor!=observed_actor_)return false;
     const bool main=main_displayed && covers_main(scene,actor);
     const bool eyes_ready=main && (!eyes || covers_eyes(scene,actor));
-    const bool shadows_ready=main && eyes_ready &&
-        (!global_shadow || !shadow_enabled_ || views_[3].current(scene.frame,main_pose_tick_,main_material_tick_)) &&
-        (!near_shadow || !shadow_enabled_ || views_[4].current(scene.frame,main_pose_tick_,main_material_tick_));
-    return ledger_.require(main,eyes_ready,shadows_ready);
+    return ledger_.require(main,eyes_ready);
 }
 unsigned OwnedActorRenderer::sun_casters(const SceneRegistry &scene,std::vector<SunBodySource> &out,unsigned &reposed) {
     if(all_) {
@@ -345,46 +332,6 @@ unsigned OwnedActorRenderer::sun_casters(const SceneRegistry &scene,std::vector<
     out.push_back(std::move(s));
     return 0;
 }
-bool OwnedActorRenderer::shadows(const SceneRegistry &scene,std::vector<ActorShadowDraw> &out,
-    uintptr_t local_entity,bool player,bool remote,bool npc) {
-    if(all_) {
-        sync(scene);bool ready=false;
-        for(auto &[key,entry]:entries_)ready=entry.renderer->shadows(scene,out,local_entity,player,remote,npc)||ready;
-        return ready;
-    }
-    shadow_actor_=0;
-    shadow_enabled_=player || remote || npc;
-    if(!shadow_enabled_)return false;
-    const auto *o=prepare(scene,false);if(!o)return false;
-    uint32_t index;memcpy(&index,reinterpret_cast<const void *>(o->entity+0x74),sizeof index);
-    const bool is_player=index>=scene.entity_ranges.players && index<scene.entity_ranges.players_end;
-    shadow_enabled_=o->entity==local_entity?player:is_player?remote:npc;
-    if(!shadow_enabled_)return false;
-    const auto first=out.size(); const auto &stage=o->owned_materials.material.stages[0].state;
-    for (const auto &part:parts_) {
-        if(part.passes.empty())continue;
-        const auto uv=part.uv->buf.gpu_address(device_),ib=part.indices->buf.gpu_address(device_);
-        const auto format=part.indices->format==D3DFMT_INDEX16?DXGI_FORMAT_R16_UINT:DXGI_FORMAT_R32_UINT;
-        for(const auto &pass:part.passes) {
-            auto *image=pass.texture && pass.texture->GetType()==D3DRTYPE_TEXTURE?&static_cast<Texture8 *>(pass.texture)->img:nullptr;
-            // A reflective pass's factor alpha is its reflection strength, not transparency: its base texture casts.
-            if((pass.texture && (!image || !image->res || image->srv==UINT(-1) || image->faces!=1)) || ((pass.factor>>24)!=128 && !pass.environment) ||
-                (pass.type!=D3DPT_TRIANGLELIST && pass.type!=D3DPT_TRIANGLESTRIP)) {out.resize(first);return false;}
-            D3D12_CPU_DESCRIPTOR_HANDLE texture{};
-            if(image) {
-                image->upload_dirty(device_);r_->transition(image->res,image->state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                texture=r_->srv_cpu.at(image->srv);
-            }
-            out.push_back({{part.streams[pass.mirror][0],{uv,part.uv->buf.size,8}},
-                {ib,part.indices->buf.size,format},texture,pass.type==D3DPT_TRIANGLESTRIP?D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP:D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-                pass.first,pass.count,stage[scene::MipFilter]==D3DTEXF_LINEAR});
-            out.back().owned_actor=o->actor;
-        }
-    }
-    if(out.size()==first)return false;
-    shadow_actor_=o->actor;
-    return true;
-}
 #ifdef XI12_SCENE_DEBUG
 void OwnedActorRenderer::dump_views(FILE *file) const {
     gpu_output_.dump(file);
@@ -403,7 +350,7 @@ void OwnedActorRenderer::dump_views(FILE *file) const {
         for(unsigned n=0;n<16;++n)fprintf(file,"%s%.9g",n?",":"",view[n]);
         fprintf(file,"],\"projection\":[");for(unsigned n=0;n<16;++n)fprintf(file,"%s%.9g",n?",":"",projection[n]);fprintf(file,"]}");
     }
-    fprintf(file,"],\"body_ledger\":{\"enabled\":%s,\"entity\":%u,\"candidates\":%llu,\"main_uncovered\":%llu,\"eyes_uncovered\":%llu,\"shadows_uncovered\":%llu,\"pose_unavailable\":%llu,\"suppressed\":%llu,\"pose_failed\":%llu,\"main_stale\":%llu,\"eyes_stale\":%llu},\"main_stale_frame\":%lld",suppress_body_?"true":"false",entity_,ledger_.candidates,ledger_.main_uncovered,ledger_.eyes_uncovered,ledger_.shadows_uncovered,ledger_.pose_unavailable,ledger_.suppressed,ledger_.pose_failed,ledger_.main_stale,ledger_.eyes_stale,main_stale_frame_==UINT64_MAX?-1ll:static_cast<long long>(main_stale_frame_));
+    fprintf(file,"],\"body_ledger\":{\"enabled\":%s,\"entity\":%u,\"candidates\":%llu,\"main_uncovered\":%llu,\"eyes_uncovered\":%llu,\"pose_unavailable\":%llu,\"suppressed\":%llu,\"pose_failed\":%llu,\"main_stale\":%llu,\"eyes_stale\":%llu},\"main_stale_frame\":%lld",suppress_body_?"true":"false",entity_,ledger_.candidates,ledger_.main_uncovered,ledger_.eyes_uncovered,ledger_.pose_unavailable,ledger_.suppressed,ledger_.pose_failed,ledger_.main_stale,ledger_.eyes_stale,main_stale_frame_==UINT64_MAX?-1ll:static_cast<long long>(main_stale_frame_));
 }
 #endif
 }

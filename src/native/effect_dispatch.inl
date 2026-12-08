@@ -48,35 +48,38 @@ static void __cdecl effect_order_dispatch(uintptr_t element) {
         self.effect_space_flags_=*reinterpret_cast<const uint32_t *>(element+effect_element.flags);
         ++self.effect_space_calls_;
     }
-#ifdef XI12_ACTOR_HANDOFF
     const auto found=self.halo_sources_.find(element);
     const auto saved_halo=self.native_halo_drawing_;
     self.native_halo_drawing_=self.halo_consumer_enabled() && found!=self.halo_sources_.end() && found->second==self.r_.frame;
     const bool flare=method==self.flare_draw_ && self.flare_enabled();
     if(flare)self.begin_eye_flare();
     self.native_flare_drawing_=flare;
-#endif
     ++self.effect_scope_;   // (DLSS's effects mask: an effect draws)
     const uint32_t prior_light=self.effect_light_enter(element);   // (light from spells and abilities)
+    const int32_t prior_crystal=self.effect_crystal_enter(element);   // (a glowing crystal's colour, for its light)
+    const int32_t prior_flame=self.effect_flame_enter(element);   // (a flame or lamp as the game draws it, for its light: lamps_flames)
     const bool prior_halo=self.lamp_halo_hidden_;
     self.lamp_halo_hidden_=self.lamp_halo_card(element);   // (a lamp's glow card, lamp_halos off: its draws are dropped in prepare)
+    const auto *prior_copies=self.flame_copies_now_;   // (a lit lantern's flame: its draws drawn again in the lantern's dark copies)
+    self.flame_copies_now_=self.flame_copies_.empty() ? nullptr : self.flame_copies_of(LampRegistry::flame_of(effect_generator(element)));
+    const auto prior_card=self.flame_card_; self.flame_card_.kind=0;   // (its card, as the matrix builder leaves it: note_flame_card)
     reinterpret_cast<void(__thiscall *)(uintptr_t)>(method)(element);
+    self.flame_card_=prior_card;
+    self.flame_copies_now_=prior_copies;
     self.lamp_halo_hidden_=prior_halo;
+    self.effect_flame_=prior_flame;
+    self.effect_crystal_=prior_crystal;
     self.effect_light_kind_=prior_light;
     --self.effect_scope_;
-#ifdef XI12_ACTOR_HANDOFF
     self.native_flare_drawing_=false;
     if(flare)self.draw_eye_flare(element);
     self.native_halo_drawing_=saved_halo;
-#endif
     self.effect_space_element_=prior_element;self.effect_space_flags_=prior_flags;
 }
 bool install_effect_dispatch(const ClientText &t,bool subclasses) {
     // (flat play too: DLSS's effects mask counts the effect scope; native.dlss_effects_hook 0 leaves it to VR's needs)
     bool ordered=effect_space_common!=0 || cfg_int("native.dlss_effects_hook",1)!=0;
-#ifdef XI12_ACTOR_HANDOFF
     ordered=ordered || halo_position_site_ || flare_draw_;
-#endif
     if(ordered) {
         const auto site=t.find("8B 4C 24 04 8B 01 FF 60 2C");
         auto &p=effect_order_dispatch_patch_;
@@ -87,9 +90,7 @@ bool install_effect_dispatch(const ClientText &t,bool subclasses) {
         }
         if(!p.site) {
             remove_effect_viewspace();
-#ifdef XI12_ACTOR_HANDOFF
             remove_eye_flares();remove_eye_halos();
-#endif
             log("native: ordered effect dispatch unavailable; original paths retained");
         } else log("native: shared ordered effect dispatch enabled");
     }
@@ -110,36 +111,26 @@ void remove_effect_dispatch() {
 static void __fastcall effect_flash_draw(uintptr_t stream,void *,unsigned type,unsigned count,const void *vertices,unsigned stride) {
     auto &d=*active_scenery_device;
     const bool prior=d.screen_flash_scope_;d.screen_flash_scope_=d.screen_copy_patch_.site!=0;
-#ifdef XI12_ACTOR_HANDOFF
     d.native_flash_drawing_=d.flare_frame_==d.r_.frame && d.flare_enabled();
-#endif
     reinterpret_cast<void(__thiscall *)(uintptr_t,unsigned,unsigned,const void *,unsigned)>(d.effect_flash_original_)(stream,type,count,vertices,stride);
-#ifdef XI12_ACTOR_HANDOFF
     d.native_flash_drawing_=false;
-#endif
     d.screen_flash_scope_=prior;
 }
 void install_effect_flash(const ClientText &t) {
     bool needed=screen_copy_patch_.site!=0;
-#ifdef XI12_ACTOR_HANDOFF
     needed=needed || flare_draw_;
-#endif
     if(!needed)return;
     const auto flash=t.find("6A 14 68 ?? ?? ?? ?? 6A 02 6A 05 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0");
     const auto site=flash?flash+11:0,original=t.branch(site);
     bool valid=site && original && t.matches(original,"83 EC 08 8D 44 24 00 56 8B F1 8D 4C 24 08");
-#ifdef XI12_ACTOR_HANDOFF
     valid=valid && (!flare_draw_ || flare_flash_site_==site);
-#endif
     if(valid) {
         auto &p=effect_flash_patch_;p.site=site;p.size=5;memcpy(p.saved.data(),reinterpret_cast<const void *>(site),5);
         effect_flash_original_=original;const uint32_t rel=uint32_t(uintptr_t(&effect_flash_draw)-site-5);
         if(game::write_code(site+1,&rel,4)) {log("native: shared flare/screen flash dispatch enabled");return;}
         p={};effect_flash_original_=0;
     }
-#ifdef XI12_ACTOR_HANDOFF
     remove_eye_flares();
-#endif
     remove_effect_screen();log("native: shared flash contract unavailable; original paths retained");
 }
 void remove_effect_flash() {

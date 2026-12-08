@@ -24,19 +24,20 @@
 #include "glow_pass.hpp"
 #include "look_motion.hpp"
 #include "zone_environment.hpp"
-#include "directional_shadows.hpp"
+#include "scene_wind.hpp"
 #include "sm1.hpp"
 #include "effect_coordinates.hpp"
 #include "screen_visibility.hpp"
 #include "scene_registry.hpp"
 #include "actor_scheduler.hpp"
 #include "scenery_renderer.hpp"
-#ifdef XI12_ACTOR_HANDOFF
+#include "screen_art.hpp"
 #include "owned_actor_renderer.hpp"
 #include "character_eye_visibility.hpp"
-#endif
 #include "lamps.hpp"
+#ifdef XI12_SCENE_DEBUG
 #include "scene_debug_view.hpp"
+#endif
 #include "client_discovery.hpp"
 #include "crash_record.hpp"
 #include "shutdown_diagnostics.hpp"
@@ -47,11 +48,9 @@
 #include "sun_bodies.hpp"
 #include "sun_body_pool.hpp"
 #include "game.hpp"
-#ifdef XI12_ACTOR_HANDOFF
 #include "actor_handoff.hpp"
 #include <wrl/client.h>
 #include "../scene/actor_appearance.hpp"
-#endif
 #include "xi.hpp"
 #include <cmath>
 #include <chrono>   // (A's fork: the lights' fades, effect_lights.inl)
@@ -71,7 +70,9 @@
 
 namespace xi12::native
 {
+#ifdef XI12_SCENE_DEBUG
     static Device *play_device = nullptr;
+#endif
 	template <class T> static void safe_release(T *&p) { if (p) { p->Release(); p = nullptr; } }
 
 	// ---- state blocks ----------------------------------------------------------------------------------------------
@@ -140,6 +141,29 @@ namespace xi12::native
 		o[3] = ((c >> 24) & 0xFF) / 255.0f;
 	}
 	static float f32(DWORD v) { float f; memcpy(&f, &v, 4); return f; }
+
+	// Your character's Invisible as the game holds it, for the log (issue 98): the entity's status word (+0x128 in the
+	// local client, bit 0x40 Invisible), and on its body (the actor) what the game's Invisible step (0x10097400) sets and
+	// what decides whether and how the body is drawn: the colour whose alpha is the see-through (+0x660: 0x27 for your
+	// character, 0 for others, 0x80 none), the refraction bit (+0x734 bit 1), the word that step waits on (+0x84), the
+	// arrival and near-camera fades (+0x59C, +0x664), the game's hide word (+0xB2) and its last on-screen test (+0x9F4).
+	struct InvisibleState { uint32_t status, colour, bits, waits, hide, tested; float arrival, near_camera; uintptr_t actor; };
+	static bool read_invisible_state(uintptr_t entity, uint32_t status_offset, uint8_t actor_offset, InvisibleState &s)
+	{
+		__try {
+			s.status = *reinterpret_cast<const uint32_t *>(entity + status_offset);
+			s.actor = *reinterpret_cast<const uintptr_t *>(entity + actor_offset);
+			if (!s.actor) return true;
+			s.colour = *reinterpret_cast<const uint32_t *>(s.actor + 0x660);
+			s.bits = *reinterpret_cast<const uint32_t *>(s.actor + 0x734);
+			s.waits = *reinterpret_cast<const uint32_t *>(s.actor + 0x84);
+			s.hide = *reinterpret_cast<const uint16_t *>(s.actor + 0xb2);
+			s.tested = *reinterpret_cast<const uint32_t *>(s.actor + 0x9f4);
+			s.arrival = *reinterpret_cast<const float *>(s.actor + 0x59c);
+			s.near_camera = *reinterpret_cast<const float *>(s.actor + 0x664);
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+	}
 
 	static UINT index_count(D3DPRIMITIVETYPE t, UINT prims)
 	{
@@ -229,9 +253,7 @@ namespace xi12::native
 		zone_gap_site = 0;
 	}
 
-#ifdef XI12_ACTOR_HANDOFF
 	static Device *active_actor_device;
-#endif
 	static Device *active_scenery_device;
 
 	class Device final : public IDirect3DDevice8
@@ -241,14 +263,8 @@ namespace xi12::native
 		{
 			d3d_->AddRef();
 		}
-		~Device()
-		{
-			teardown();
-			r_.shutdown();
-			d3d_->Release();
-		}
 		// The one teardown, run by the final Release (the Device shell itself stays alive on purpose: resources the game
-		// still holds call back into it) and by the destructor. Idempotent. Order matters: the zone-light hook publishes
+		// still holds call back into it). Idempotent. Order matters: the zone-light hook publishes
 		// into scenery_, so the environment is stopped before the scenery goes; a device whose start failed has no
 		// queue or fence, and the renderer's waits skip themselves then.
 		void teardown()
@@ -256,29 +272,19 @@ namespace xi12::native
 			if (torn_down_) return;
 			torn_down_ = true;
 			shutdown_diagnostics::checkpoint("release-entry");
-			scene_wind_.stop(); sun_installed_=false;
+			scene_wind_.stop();
 			shutdown_diagnostics::checkpoint("wind-stopped");
 			stop_scenery();
 			shutdown_diagnostics::checkpoint("scenery-stopped");
-#ifndef XI12_SCENE_DEBUG
-			inspection_environment_active_=false; inspection_.reset(); inspection_environment_owned_=false;
-#endif
 			environment_.shutdown(); environment_installed_=false;
-#ifdef XI12_ACTOR_HANDOFF
 			eye_visibility_.reset();
-#endif
 			scenery_.reset();
 			shutdown_diagnostics::checkpoint("scenery-reset");
+#ifdef XI12_SCENE_DEBUG
 			if (play_device==this) play_device=nullptr;
-#ifndef XI12_SCENE_DEBUG
-			scene_inspection_failed(); scene_inspection_stopped();
 #endif
-#ifdef XI12_ACTOR_HANDOFF
-			sun_player_shadow_.reset();
-			sun_remote_shadows_.clear();
 			retire_actor_work();
 			shutdown_diagnostics::checkpoint("actor-retired");
-#endif
 			remove_screen_visibility(this);
 			remove_look_hooks();
 			restore_legacy_shadows();
@@ -289,7 +295,6 @@ namespace xi12::native
 			r_.wait_idle();
 			helper_teardown();   // after wait_idle: nothing is queued behind the look helper
 			shutdown_diagnostics::checkpoint("gpu-idle");
-			shadows_.shutdown();
 			pointer_image_.destroy(this);
 			xi12::panel::shutdown();
 			for (auto *t : panel_textures_) t->Release();
@@ -358,11 +363,7 @@ namespace xi12::native
             const bool scenery_on = cfg_int("native.m1_scenery", 1) != 0;
             bodies_on_ = scenery_on && cfg_int("native.m1_actor_all", 1) != 0;
             const bool actor_schedule =
-#ifdef XI12_ACTOR_HANDOFF
                 bodies_on_ && cfg_inspection_int("native.m1_actor_schedule", 1) != 0;
-#else
-                false;
-#endif
             const bool actor_registry = actor_schedule
 #ifdef XI12_SCENE_DEBUG
                 || cfg_int("native.scene_registry", 0) != 0
@@ -375,7 +376,6 @@ namespace xi12::native
                 scenery_->inspection.stereo=&stereo_;
 #endif
                 scenery_->color.init(*this, r_);
-#ifdef XI12_ACTOR_HANDOFF
                 std::shared_ptr<OwnedActorGpuSkin> actor_gpu_skin;
                 if(cfg_int("native.m1_actor_gpu_skin",1)!=0) {
                     actor_gpu_skin=std::make_shared<OwnedActorGpuSkin>();
@@ -390,7 +390,6 @@ namespace xi12::native
                 scenery_->inspection.owned_actor_renderer=&scenery_->actor_color;
                 scenery_->registry.actor_parity_probe=cfg_int("native.m1_actor_parity",0)!=0;
                 scenery_->registry.actor_body_suppression=cfg_int("native.m1_actor_body",1)!=0;
-#endif
 #endif
             }
             log("native: M1 scenery state %s", scenery_ ? "allocated" : "disabled (no registry/color allocation)");
@@ -449,57 +448,24 @@ namespace xi12::native
 			reset_state();
 			discover_legacy_shadows();
 			set_legacy_shadows(cfg_int("native.legacy_shadows",0)!=0);
-			const bool sun = cfg_int("native.sun_moon", 0) != 0;
-			if (sun)
-			{
-				sun_terrain_precision_ = cfg_int("native.sun_moon_terrain_precision", 1) != 0;
-			}
 			// One frame entry for the zone light the game publishes before its first scenery draw: the scene
-			// snapshot, then the parked sun map when it is on, then our scenery (zone_light_frame).
-			if (sun || scenery_)
+			// snapshot, then our scenery (zone_light_frame).
+			if (scenery_)
 			{
 				WorldCasterLayout layout{};
 				TransportCasterLayout transport{};
-				const bool transport_wanted = scenery_ || cfg_int("native.sun_moon_transport_casters", 1) != 0;
 				environment_installed_ = environment_.init(*this, [](IDirect3DDevice8 &device, const ZoneLight &light) {
 					static_cast<Device &>(device).zone_light_frame(light);
-				}, layout, transport_wanted ? &transport : nullptr,
-					sun && (cfg_int("native.sun_moon_remote_players", 1) != 0 || cfg_int("native.sun_moon_npc_casters", 1) != 0));
+				}, layout, &transport);
 				if (environment_installed_) {
+					scenery_->registry.layout=layout; scenery_->registry.transport=transport;
 #ifndef XI12_SCENE_DEBUG
-					inspection_layout_=layout; inspection_transport_=transport;
-#endif
-					if(scenery_) { scenery_->registry.layout=layout; scenery_->registry.transport=transport; }
-#ifndef XI12_SCENE_DEBUG
-					if(scenery_) scenery_->registry.transport_readers=stereo_.mode || stereo_.producer.configured();
+					scenery_->registry.transport_readers=stereo_.mode || stereo_.producer.configured();
 #endif
 #ifdef XI12_SCENE_DEBUG
 					// The inspection camera anchors on the player's position.
 					if(cfg_int("native.scene_debug_camera",0)) environment_.enable_position();
 #endif
-				}
-				sun_installed_ = sun && environment_installed_;
-				if (sun_installed_ && layout.pool_step)
-				{
-					bool player_caster = false;
-#ifdef XI12_ACTOR_HANDOFF
-					sun_local_caster_ = cfg_int("native.sun_moon_player_caster", 1) != 0;
-					sun_remote_enabled_ = environment_.server_hide().bit && cfg_int("native.sun_moon_remote_players", 1);
-					sun_npc_enabled_ = environment_.server_hide().bit && cfg_int("native.sun_moon_npc_casters", 1);
-					sun_initial_pose_ = sun_npc_enabled_ && cfg_int("native.sun_moon_npc_initial_pose", 0);
-					player_caster = sun_local_caster_ || sun_remote_enabled_ || sun_npc_enabled_;
-					sun_share_skin_ = player_caster && cfg_int("native.sun_moon_share_actor_skin", 1) != 0;
-					sun_positions_only_ = player_caster && cfg_int("native.sun_moon_shadow_positions", 0) != 0;
-					sun_depth_appearance_ = player_caster && cfg_int("native.sun_moon_depth_appearance", 0) != 0;
-					if (sun_local_caster_ || sun_remote_enabled_)
-						sun_share_pose_ = std::clamp(cfg_int("native.sun_moon_share_actor_pose", 2), 0, 2);
-#endif
-					shadows_.set_wind(&scene_wind_);
-					shadows_.init(*this, r_, layout, player_caster, cfg_int("native.sun_moon_cutout_casters", 1) != 0, transport);
-					shadows_.set_static_casters(cfg_int("native.m1_sun_merge", 1) != 0);
-					shadows_.set_moving_casters(cfg_int("native.m1_sun_merge_moving", 1) != 0);
-					// The sun's near-world map follows the player: ask the zone environment for its position.
-					if (cfg_int("native.sun_moon_near_world", 1)) environment_.enable_position();
 				}
 			}
             if (scenery_ && actor_registry && environment_installed_)
@@ -509,8 +475,6 @@ namespace xi12::native
             // its nonscheduling fallback before the requested scheduler.
             if(scenery_ && environment_installed_) {
                 scenery_->inspection.init(*this,r_,scenery_->registry.layout,scenery_->registry.transport);
-                scenery_->inspection.sun_merged=cfg_int("native.m1_sun_merge", 1) != 0;
-                scenery_->inspection.sun_merged_moving=cfg_int("native.m1_sun_merge_moving", 1) != 0;
             }
 #endif
 			if (scenery_ && scenery_on && environment_installed_)
@@ -527,7 +491,6 @@ namespace xi12::native
             // Inspection: lamp identity on flat and eye slots (identity only; nothing consumes it).
             if(scenery_ && cfg_int("native.scene_light_keys",0)) {scenery_->registry.capture_light_keys=true;if(scenery_->registry.lamps)scenery_->registry.lamps->observe_bodies();}
 #endif
-#ifdef XI12_ACTOR_HANDOFF
             if((stereo_.mode || stereo_.producer.configured()) && scenery_ && cfg_int("native.vr_character_visibility",1)) {
                 eye_visibility_=std::make_unique<CharacterEyeVisibility>(*this,r_);
                 // An unresolved native contract leaves eye coverage absent, so existing stock-body replay stays in use.
@@ -536,13 +499,11 @@ namespace xi12::native
                 scenery_->inspection.eye_visibility=eye_visibility_.get();
 #endif
             }
-#endif
 			shutdown_diagnostics::checkpoint("device-initialized");
 			return true;
 		}
 
 		Renderer &renderer() { return r_; }
-#ifdef XI12_ACTOR_HANDOFF
         const CharacterEyeAnswer *eye_answer(uintptr_t actor,unsigned eye)const{return eye_visibility_?eye_visibility_->answer(actor,eye):nullptr;}
         void eye_glow(uintptr_t element,const DirectX::XMFLOAT4X4 &matrix,const DirectX::XMFLOAT4 *corners,uintptr_t context) {
             if(!eye_visibility_ || !stereo_.mode) return;
@@ -562,7 +523,6 @@ namespace xi12::native
             // only the actual draw commands below are predicated, including after a list reopen.
             flush_ui();eye_draw_condition_=answer;
         }
-#endif
         void finish_scene_actors() { if (scenery_) scenery_->actors.finish_init(); }
 		bool has4444() const { return has4444_; }
 
@@ -666,24 +626,31 @@ namespace xi12::native
 		void STDMETHODCALLTYPE GetGammaRamp(D3DGAMMARAMP *ramp) override { if (ramp) *ramp = gamma_; }
 		HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD *passes) override { if (passes) *passes = 1; return D3D_OK; }
 		HRESULT STDMETHODCALLTYPE GetInfo(DWORD, void *, DWORD) override { return S_FALSE; }
-		HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT n, const PALETTEENTRY *e) override { if (e && n < 256) memcpy(palette_[n], e, sizeof(palette_[n])); return D3D_OK; }
-		HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT n, PALETTEENTRY *e) override { if (e && n < 256) memcpy(e, palette_[n], sizeof(palette_[n])); return D3D_OK; }
-		HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT n) override { palette_index_ = n; return D3D_OK; }
-		HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = palette_index_; return D3D_OK; }
+		HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT, const PALETTEENTRY *) override { return D3D_OK; }
+		HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT n, PALETTEENTRY *e) override { if (e && n < 256) memset(e, 0, 256 * sizeof(PALETTEENTRY)); return D3D_OK; }
+		HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
+		HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *n) override { if (n) *n = 0; return D3D_OK; }
 
 		// ---- swap chain, present, reset ------------------------------------------------------------------------
 		bool make_swap_images()
 		{
 			auto *bb = new Image();
 			if (!bb->create(this, pp_.BackBufferWidth, pp_.BackBufferHeight, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, false))
+			{
+				delete bb;
 				return false;
+			}
 			bb->format = pp_.BackBufferFormat;   // reported format; the resource is B8G8R8A8 to copy into the swapchain
 			backbuffer_ = new Surface8(this, bb);
 			if (pp_.EnableAutoDepthStencil)
 			{
 				auto *ds = new Image();
 				if (!ds->create(this, pp_.BackBufferWidth, pp_.BackBufferHeight, 1, 1, D3DUSAGE_DEPTHSTENCIL, pp_.AutoDepthStencilFormat, D3DPOOL_DEFAULT, false))
+				{
+					delete ds;
+					safe_release(backbuffer_);   // both or neither: Present goes by the back buffer
 					return false;
+				}
 				auto_ds_ = new Surface8(this, ds);
 			}
 			return true;
@@ -703,9 +670,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_) { scenery_->comparison.destroy(this); scenery_->comparison_depth.destroy(this); scenery_->pair_frame=UINT64_MAX; }
 #endif
-#ifdef XI12_ACTOR_HANDOFF
 			fade_targets_.clear(); glow_targets_.clear(); actor_refraction_targets_.clear();
-#endif
 			for(auto &t:distortion_source_) t.Reset();
 			for(auto &t:distortion_crop_) t.Reset();
 			distortion_ready_=false; distortion_original_crop_=nullptr;
@@ -717,7 +682,6 @@ namespace xi12::native
 				stereo_.producer.set_ui_size(0, 0);
 			stereo_selected_ = false;
 			stereo_projection_dirty_ = true;
-			sun_moon_receivers_ = sun_moon_view_active_ = false;
 			release_bindings();
 			safe_release(backbuffer_);
 			safe_release(auto_ds_);
@@ -787,16 +751,22 @@ namespace xi12::native
                 capture_owned_pair();
             }
 #endif
-#ifdef XI12_ACTOR_HANDOFF
             if(eye_visibility_)eye_visibility_->finish();
             actor_view_fade_end_frame(r_.frame);
-#endif
 			screen_visibility_frame_end(this);
 			if (r_.frame_times && environment_installed_) {   // this frame's arc calls into its row
 				const CelestialFrame &arc = environment_.celestial_frame();
 				r_.frame_times->clock({arc.in, arc.used, environment_.continuous_state(), arc.calls, arc.smoothed, arc.passed});
 			}
 			framegen_control();   // (frame generation's presenter on or off with its setting)
+			// Alt-tab in the log (issue 56: lost devices on AMD cards around it, with frame generation on).
+			// (minimised kept apart: with no other window to take its place, a minimised game can stay the foreground one)
+			if (const int place = IsIconic(r_.hwnd) ? 2 : GetForegroundWindow() == r_.hwnd ? 0 : 1; place != window_place_) {
+				window_place_ = place;
+				static const char *const words[] = {"the game in front", "another window in front", "the game minimised"};
+				log("native: window: %s (frame %llu, frame generation %s)", words[place], static_cast<unsigned long long>(r_.frame),
+					presenter_.running() ? "on" : "off");
+			}
 			{
 				HitchScope hitch(g_hitch.present);
 				if (presenter_.running()) framegen_present(bb, producer);
@@ -835,23 +805,11 @@ namespace xi12::native
 					frame_entity = entries[player_index_];
 				}
 			}
+			invisible_step(frame_entity);
 			look_frame_end();
 			hitch_frame_end(r_.frame - 1, r_.frame_times.get());   // (present counted the frame on)
 			if (environment_installed_)
-			{
-				const auto *light = environment_.light();
-				shadows_.end_frame(light != nullptr);
-#ifdef XI12_ACTOR_HANDOFF
-				if (!light || !light->player)
-				{
-					sun_player_shadow_.reset();
-					sun_remote_shadows_.clear();
-					sun_local_prepared_ = false;
-				}
-#endif
 				environment_.end_frame();
-				sun_moon_receivers_ = sun_moon_view_active_ = false;
-			}
 			stereo_eye_start_ = stereo_.eye_commands;
             vr_ui_backbuffer_ready_=false;
             ui_windows_.hide(vr_hud_hidden());
@@ -1058,8 +1016,6 @@ namespace xi12::native
 			r_.list->CopyResource(dest.res, source.res);
 			dest.last_gpu_write = r_.pending_value();
 		}
-#ifdef XI12_ACTOR_HANDOFF
-		std::unique_ptr<ActorHandoff> cohort_template;   // the parked sun cohort's template (start_sun_cohort)
 		void retire_actor_work()
 		{
 			if (active_actor_device == this)
@@ -1067,7 +1023,6 @@ namespace xi12::native
 				remove_actor_client();
 				active_actor_device = nullptr;
 			}
-			cohort_template.reset();
 		}
 		void invalidate_actor_pipeline() { bound_pso_ = nullptr; }
 
@@ -1084,8 +1039,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
             main_displayed=main_displayed && s.inspection.shows_owned_main();
 #endif
-            const bool shadow=shadows_.actor_active();
-            const bool covered=s.actor_color.body_coverage(s.registry,actor,main_displayed,stereo_.mode!=0,shadow,shadow && shadows_.near_world_active());
+            const bool covered=s.actor_color.body_coverage(s.registry,actor,main_displayed,stereo_.mode!=0);
             s.registry.actor_draw_seen(actor,covered);
             // The game's body draw would compute this actor's sky reflection matrix now; our copies use it in every view.
             s.registry.actor_sky_transform(actor);
@@ -1093,6 +1047,7 @@ namespace xi12::native
             if(!covered)return false;
             const auto result=ActorHandoff::scene_body_pose(self,actor,body,look,s.actor_color.body_model(),s.actor_color.body_triangles());
             s.actor_color.body_result(result);
+            if(actor==invisible_watch_.actor && result) invisible_watch_.ours_frame=r_.frame;
             if(result==1)s.registry.actor_native_pose(actor,self);
             // The game's body draw is skipped: turn the body's aura outline as that draw would have.
             if(result)ActorHandoff::scene_aura_step(actor);
@@ -1141,6 +1096,7 @@ namespace xi12::native
 #endif
         void scene_actor_body_scope(uintptr_t actor,const float *position,const float *direction,uint32_t body,uint32_t look,uint32_t color) {
             body_scope_actor_=actor;   // the game's draws of this body, until the scope ends (actor 0), take their sun share
+            if(actor && actor==invisible_watch_.actor) { invisible_watch_.drawn_frame=r_.frame; invisible_watch_.draw_colour=color; }
             if(!scenery_) return;
             auto &s=*scenery_;
 #ifdef XI12_SCENE_DEBUG
@@ -1202,14 +1158,11 @@ namespace xi12::native
                 if(effects && !capture_actor_refraction(*view,current))return false;
                 const auto old_view=xf_[0],old_projection=xf_[1]; const auto old_vp=vp_;
                 const auto *old_target=independent_view_target_;
-                const auto old_shadow_view=view_to_shadow_,old_shadow_clip=clip_to_shadow_;
-                const bool old_shadow_active=sun_moon_view_active_;
                 const bool old_sun_view=sun_body_view_; const int64_t old_sun_mask=sun_body_mask_;
                 const float old_own_light=body_own_light_; body_own_light_=view->glows ? look_used_.glow_light : 0.f;
                 independent_view_target_=&view->target;
                 memcpy(&xf_[0],&view->view,64);memcpy(&xf_[1],&view->projection,64);
                 vp_={0,0,view->target.width,view->target.height,0,1};
-                sun_moon_view_active_=shadows_.receiver_transform(xf_[0],xf_[1],view_to_shadow_,clip_to_shadow_,sun_clip_xyw_);
                 // our body in the main view (or its fading copy): its passes take the share of its sun copies.
                 sun_body_view_=(sun_body_main_ && view->target.view_id==0) || eyes_body_view(view->target);   // (VR: look_eyes.inl)
                 sun_body_mask_=sun_body_view_?int64_t(sun_body_material_copies(material,view->lamp_lights,
@@ -1226,7 +1179,6 @@ namespace xi12::native
                 const bool result=draw_actor(material,parts,tint,game_device,write_depth,environment_transform,nullptr,effects?&current:nullptr);
                 if(eye_meters) { memcpy(&bounce_ff_.view_to_world,old_meters_view,64); bounce_ff_addr_=0; }
                 independent_view_target_=old_target;xf_[0]=old_view;xf_[1]=old_projection;vp_=old_vp;
-                view_to_shadow_=old_shadow_view;clip_to_shadow_=old_shadow_clip;sun_moon_view_active_=old_shadow_active;
                 sun_body_view_=old_sun_view; sun_body_mask_=old_sun_mask; body_own_light_=old_own_light;
                 invalidate_owned_state(); return result;
             }
@@ -1316,9 +1268,10 @@ namespace xi12::native
 						}
 						dirty_ |= DIRTY_FFVS;
 					}
-					if (body_gain_ != pass.ambient_gain)
+					if (body_gain_ != pass.ambient_gain || body_flash_ != pass.flash)
 					{
 						body_gain_ = pass.ambient_gain;
+						body_flash_ = pass.flash;
 						dirty_ |= DIRTY_FFVS;
 					}
 					if (environment != pass.environment || (environment && environment_coords != pass.environment_coords))
@@ -1388,7 +1341,7 @@ namespace xi12::native
 				if (!success)
 					break;
 			}
-			body_gain_ = 1;
+			body_gain_ = 1; body_flash_ = 0;
 			memcpy(rs_, render, sizeof render);
 			memcpy(tss_, stages, sizeof stages);
 			material_ = old_material;
@@ -1586,66 +1539,6 @@ namespace xi12::native
 			if (depth) r_.transition(depth, *state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 			invalidate_owned_state();
 		}
-#endif
-
-#ifdef XI12_ACTOR_HANDOFF
-		void prepare_loaded_sun(uintptr_t local, ActorHandoff::SunSkin player_skin, ActorHandoff::SunSkin npc_skin, bool depth_only)
-		{
-			const auto &p = environment_.players();
-			const auto hide = environment_.server_hide();
-			const auto *entries = reinterpret_cast<const uint32_t *>(p.entries);
-			const auto first = sun_npc_enabled_ ? 0u : 0x400u;
-			const auto end = sun_remote_enabled_ ? 0x700u : 0x400u;
-			for (unsigned i = first; i < end; ++i)
-			{
-				const auto entity = entries[i];
-				if (!entity)
-					continue;
-				if (!(scene::appearance_word(entity + p.entity_flags) & p.valid_bit)) {
-					continue;
-				}
-				const auto actor = scene::appearance_word(entity + p.actor);
-				if (!actor || actor == local || (scene::appearance_read<uint8_t>(actor + hide.offset) & hide.bit)) {
-					continue;
-				}
-                if(scenery_ && scenery_->actor_color.covers_shadow(actor)) continue;
-				const bool npc = i < 0x400;
-				if (npc && !ActorHandoff::npc_shadow_candidate(actor)) {
-					continue;
-				}
-				auto &remote = sun_remote_shadows_[actor];
-				if (!remote.handoff)
-				{
-					remote.handoff = cohort_template->cohort_member(npc, npc && sun_initial_pose_);
-					remote.npc = npc;
-				}
-				remote.seen = r_.frame;
-				remote.handoff->move(actor, depth_only);
-				const auto before = sun_actor_draws_.size();
-				auto skin = npc ? npc_skin : player_skin;
-				const bool cast = remote.handoff->prepare_sun_caster(actor, sun_actor_draws_, skin, sun_share_pose_ && !npc);
-				if (cast)
-				{
-					remote.prepared = r_.frame;
-					++(npc ? sun_npc_visits_ : sun_remote_visits_);
-					(npc ? sun_npc_draws_ : sun_remote_draws_) += sun_actor_draws_.size() - before;
-				}
-			}
-			for (auto it = sun_remote_shadows_.begin(); it != sun_remote_shadows_.end();)
-				if (it->second.seen != r_.frame)
-					it = sun_remote_shadows_.erase(it);
-				else
-					++it;
-		}
-
-		void retire_remote_sun(uint32_t actor)
-		{
-			if (actor)
-				sun_remote_shadows_.erase(actor);
-			else
-				sun_remote_shadows_.clear();
-		}
-#endif
 
         bool invisible_eye_body_enabled() const {
             bool enabled=invisible_eye_body_;
@@ -1666,26 +1559,20 @@ namespace xi12::native
         }
 #endif
         void begin_scene_actor_snapshot(const ZoneLight &light) {
-#ifdef XI12_SCENE_ACTOR_POSE
             if (scenery_) scenery_->registry.invisible_eye_body = invisible_eye_body_enabled();
             if (scenery_ && scenery_->registry.schedule_actor_pose && scenery_->snapshot_frame != r_.frame) {
                 auto &registry = scenery_->registry;
                 registry.actor_eye_consumer = stereo_.mode != 0;
-                registry.actor_local_entity = light.player ? scene::appearance_word(light.player + 0x70) : 0;
-                registry.actor_local_caster = shadows_.actor_caster() && sun_local_caster_;
-                registry.actor_remote_caster = shadows_.actor_caster() && sun_remote_enabled_;
-                registry.actor_npc_caster = shadows_.actor_caster() && sun_npc_enabled_;
                 if(scenery_->enabled) prepare_owned_snapshot(light);
                 else {scenery_->registry.begin_guarded(&light,r_.frame);scenery_->snapshot_frame=r_.frame;}
                 ActorHandoff::scene_material_tick(scenery_->registry);
             }
-#endif
         }
-		// The one frame entry (zone environment hook): the scene snapshot, then the parked sun map when it is on, then
-		// our scenery. A released device has no scene state and publishes nothing.
+		// The one frame entry (zone environment hook): the scene snapshot, then our scenery. A released device has no
+		// scene state and publishes nothing.
 		void zone_light_frame(const ZoneLight &light)
 		{
-			if (!scenery_ && !sun_installed_) return;
+			if (!scenery_) return;
 			if (r_.frame_times) {   // the recorder's light columns, only while it is on
 				const auto &l = light.light;
 				const float direction[3]{l.Direction.x, l.Direction.y, l.Direction.z}, diffuse[3]{l.Diffuse.r, l.Diffuse.g, l.Diffuse.b};
@@ -1695,94 +1582,10 @@ namespace xi12::native
 			look_glow_view();   // ... and for the far glow cards
 			begin_scene_actor_snapshot(light);
 #ifdef XI12_SCENE_DEBUG
-			if (scenery_) scenery_->inspection.begin(light, r_.frame, xf_[0], xf_[1], *this);
+			scenery_->inspection.begin(light, r_.frame, xf_[0], xf_[1], *this);
 #endif
-			if (sun_installed_) prepare_sun_moon(light);
-			if (scenery_) begin_owned_scenery(light);
+			begin_owned_scenery(light);
 		}
-		void prepare_sun_moon(const ZoneLight &light)
-		{
-			sun_actor_draws_.clear();
-#ifdef XI12_ACTOR_HANDOFF
-            std::vector<ActorShadowDraw> owned_actor_shadows;
-            if(scenery_) scenery_->actor_color.shadows(scenery_->registry,owned_actor_shadows,
-                light.player?scene::appearance_word(light.player+0x70):0,sun_local_caster_,sun_remote_enabled_,sun_npc_enabled_);
-#endif
-			float player_origin[3]{};
-			size_t player_draws = 0;
-#ifdef XI12_ACTOR_HANDOFF
-			sun_local_prepared_ = false;
-#endif
-			D3D12_SAMPLER_DESC packed_sampler;
-			bool enable_packed_cutouts = shadows_.packed_cutouts();
-			if (enable_packed_cutouts)
-				sampler_desc(0, packed_sampler);
-			flush_ui();
-#ifdef XI12_ACTOR_HANDOFF
-			const auto &direct = light.light.Diffuse;
-			const bool share_skin = sun_share_skin_
-				;
-			const bool positions_only = sun_positions_only_
-				;
-			const auto shadow_skin = positions_only ? ActorHandoff::SunSkin::Positions : ActorHandoff::SunSkin::Full;
-			const auto player_skin = share_skin ? ActorHandoff::SunSkin::Shared : shadow_skin;
-			const bool depth_only = sun_depth_appearance_
-				;
-			if (shadows_.actor_caster() && cohort_template && light.player && (direct.r > 0 || direct.g > 0 || direct.b > 0)
-				)
-			{
-				if (sun_local_caster_ && (!scenery_ || !scenery_->actor_color.covers_shadow(light.player)))
-				{
-					if (!sun_player_shadow_)
-						sun_player_shadow_ = cohort_template->cohort_member();
-					sun_player_shadow_->move(uint32_t(light.player), depth_only);
-					sun_local_prepared_ = sun_player_shadow_->prepare_sun_caster(uint32_t(light.player), sun_actor_draws_,
-						player_skin, sun_share_pose_ != 0, shadows_.player_detail() ? player_origin : nullptr);
-					player_draws = sun_actor_draws_.size();
-				}
-				if ((sun_remote_enabled_ || sun_npc_enabled_)
-					)
-					prepare_loaded_sun(light.player, player_skin, shadow_skin, depth_only);
-			}
-#endif
-#ifdef XI12_ACTOR_HANDOFF
-            sun_actor_draws_.insert(sun_actor_draws_.end(),owned_actor_shadows.begin(),owned_actor_shadows.end());
-#endif
-			bool enable_cutouts = true, enable_transports = true, enable_fixed = true, reuse_fixed = true;
-			bool owned=scenery_ && scenery_->enabled;
-			if(owned) { prepare_owned_snapshot(light); owned=!scenery_->registry.view_requested || scenery_->registry.view_ready; }
-#ifdef XI12_SCENE_DEBUG
-			if(scenery_) { shadows_.set_static_casters(scenery_->inspection.sun_merged); shadows_.set_moving_casters(scenery_->inspection.sun_merged_moving); }
-#endif
-			if(r_.frame_times) { r_.ensure_open(); r_.frame_times->gpu_mark(r_.list,FrameTimes::ShadowBegin); }
-			const bool recorded=shadows_.record(light, sun_actor_draws_, enable_cutouts, enable_transports, enable_fixed, reuse_fixed,
-				enable_packed_cutouts ? &packed_sampler : nullptr, player_draws, player_origin, light.position_ready ? light.position.data() : nullptr,
-				owned?&scenery_->registry:nullptr,owned?&scenery_->color:nullptr
-#ifdef XI12_ACTOR_HANDOFF
-				,scenery_?&scenery_->actor_color:nullptr
-#endif
-			);
-			if(r_.frame_times) { r_.ensure_open(); r_.frame_times->gpu_mark(r_.list,FrameTimes::ShadowEnd); }
-			if (recorded)
-			{
-				bound_pso_ = nullptr;
-				bound_topo_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-				dirty_ |= DIRTY_RT | DIRTY_VP | DIRTY_STREAMS | DIRTY_INDICES;
-				if (!sun_actor_draws_.empty() || shadows_.drew_cutouts())
-					dirty_ |= DIRTY_TEX | DIRTY_SAMPLERS;
-				if (shadows_.detail_active())
-					dirty_ |= DIRTY_PSCOMMON;
-			}
-			sun_moon_view_ = xf_[0];
-			sun_moon_projection_ = xf_[1];
-			sun_clip_xyw_ = sun_terrain_precision_
-				;
-			sun_moon_receivers_ = sun_moon_view_active_ = shadows_.receiver_transform(xf_[0], xf_[1],
-				view_to_shadow_, clip_to_shadow_, sun_clip_xyw_);
-			sun_moon_projection_active_ = true;
-			dirty_ |= DIRTY_FFVS | DIRTY_VSC;
-		}
-
 #ifdef XI12_SCENE_DEBUG
         void capture_owned_pair() {
             auto &s=*scenery_;
@@ -1803,7 +1606,6 @@ namespace xi12::native
             const bool owned=save(s.pair_holds_original?picture:s.comparison,L"\\scene-pair-owned.ppm");
             if(FILE *f=_wfopen((dll_dir()+L"\\scene-pair.json").c_str(),L"w")) {
                 fprintf(f,"{\"frame\":%llu,\"original\":%s,\"owned\":%s,\"picture\":\"%s\",\"actor_alpha\":[",r_.frame,original?"true":"false",owned?"true":"false",s.pair_holds_original?"owned":"original");
-#ifdef XI12_ACTOR_HANDOFF
                 // The pair readback can outlast a brief fade. Record its frame's opacity, not a later dump's.
                 bool first=true;
                 for(const auto &[key,object]:s.registry.actor_objects) {
@@ -1812,7 +1614,6 @@ namespace xi12::native
                     fprintf(f,"%s{\"id\":%u,\"alpha\":%u,\"head_alpha\":%u,\"head_current\":%s}",first?"":",",o.entity_id,unsigned(owned_actor_alpha(o.actor)),unsigned(o.view_fade.alpha),(o.view_fade.ready && o.view_fade.frame==r_.frame)?"true":"false");
                     first=false;
                 }
-#endif
                 fprintf(f,"]}");fclose(f);
             }
             static const bool loading_pairs=cfg_int("native.scene_loading_pairs",0)!=0;
@@ -1869,7 +1670,7 @@ namespace xi12::native
             invalidate_owned_state();
         }
 		void invalidate_owned_state() {
-			r_.list->SetGraphicsRootSignature(r_.root); shadows_.invalidate_receiver();
+			r_.list->SetGraphicsRootSignature(r_.root);
 			dirty_=DIRTY_ALL; bound_pso_=nullptr; bound_topo_=D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 			memset(bound_vb_,0,sizeof bound_vb_); memset(bound_stride_,0,sizeof bound_stride_); bound_ib_=0;
 		}
@@ -1900,12 +1701,11 @@ namespace xi12::native
 
 		void start_scenery() {
 			auto &s=*scenery_; const auto text=ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")));
-			// The normal consumer borrows the same discovered world layout as the accepted shadow gather.
 			const char *reason=s.registry.layout.pool_step?nullptr:"world layout unavailable";
 			if(!reason) reason=discover_scenery_layout(text,s.registry.layout,s.registry.scenery_layout);
 			s.registry.scenery_layout.refresh_textures=true; // texture completion (the former switch native.scene_texture_completion)
 #ifndef XI12_SCENE_DEBUG
-			// The CPU shape copies are for the inspection view, which in this build keeps a registry of its own.
+			// The CPU shape copies are for the inspection view, which only the inspection build has.
 			s.registry.caster_copies=false;
 #endif
 			if(!reason) reason=discover_scenery_inputs(text,s.registry.scenery_layout,s.registry.input_layout);
@@ -1913,11 +1713,11 @@ namespace xi12::native
 			s.registry.view_requested=cfg_inspection_int("native.m1_view_select",1)!=0;
 #ifdef XI12_SCENE_DEBUG
 			s.registry.view_compare=s.registry.view_requested && cfg_int("native.m1_view_compare",0)!=0;
-#endif
 			if(s.registry.view_compare) s.registry.view_compare_path=dll_dir()+L"\\m1-view-match-"+std::to_wstring(GetCurrentProcessId())+L".csv";
+#endif
 			if(!reason && s.registry.view_requested) reason=discover_scene_view_layout(text,s.registry.view_layout);
 			if(!reason && s.registry.view_requested && s.registry.layout.pool_data<s.registry.view_layout.pool_data_field) reason="view selection pool relationship unresolved";
-			if(!reason && !(scene_wind_.start(r_,s.registry.layout,true,true) && scene_wind_.initializes())) reason="independent scenery wind updater unavailable";
+			if(!reason && !(scene_wind_.start(r_,s.registry.layout) && scene_wind_.initializes())) reason="independent scenery wind updater unavailable";
 			if(reason) { log("native: owned scenery unavailable (%s)",reason); return; }
 			// Change-driven snapshot: needs the game's placement state pass and its toggle routine. Without them every
 			// frame re-reads every placement (the earlier, slower snapshot); nothing is drawn differently.
@@ -1964,10 +1764,12 @@ namespace xi12::native
 				s.fixed_patched=true;
 			} else log("native: fixed-list scenery call not found; door and lever leaves stay on the original path");
 			log("native: owned scenery enabled; drawn into the game's own picture and depth buffer");
-			// The effect patches below change nothing on the flat screen (inventory section 5): install them only when eyes
-			// are configured, with the same test as the eye effect installs further down. A flat session never has them.
+			// The effect mesh patches below change nothing on the flat screen (inventory section 5): install them only when
+			// eyes are configured, with the same test as the eye effect installs further down. A flat session never has them.
+			// The view-box test and view gate are installed flat too: there they keep only a lit lantern's flame copied into
+			// its dark copies in view (flame_kept).
 			const bool effect_eyes=stereo_.mode || stereo_.producer.configured();
-			if(!effect_eyes) log("native: no eyes configured; effect mesh, view-box, view-gate and billboard patches not installed");
+			if(!effect_eyes) log("native: no eyes configured; effect mesh patches not installed");
 			if(effect_eyes && cfg_inspection_int("native.effect_mesh_view",1)) {
 				if(const auto missing=discover_effect_view(text)) log("native: effect meshes keep the game's camera test (%s)",missing);
 				else {
@@ -1999,7 +1801,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
 			if(cfg_int("native.effect_alloc_census",0)) install_effect_alloc_census(text);
 #endif
-			if(effect_eyes && (view_box_mode=cfg_inspection_int("native.effect_view_generators",1))!=0) {
+			if((view_box_mode=cfg_inspection_int("native.effect_view_generators",1))!=0) {
 				const auto base=uintptr_t(GetModuleHandleW(L"FFXiMain.dll"));
 				if(const auto missing=discover_view_box(text)) { log("native: effect generators keep the game's view test (%s)",missing); view_box=0; }
 				else {
@@ -2031,7 +1833,14 @@ namespace xi12::native
 			if(const auto missing=install_lamp_emitter(text)) log("native: lamp emitter range %s; zone lamps' generators keep the game's range",missing);
 			else log("native: lamp emitter range hooked at +0x%x (zone lamps' generators keep making their flames farther away)",
 				unsigned(lamp_emitter_site-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))));
-			if(effect_eyes && (element_gate_mode=cfg_inspection_int("native.effect_view_elements",1))!=0) {
+			if(const auto missing=discover_model_view(text,model_view_site,model_view)) log("native: effect models keep the game's view test (%s)",missing);
+			else {
+				const auto relative=uint32_t(uintptr_t(&effect_model_view)-model_view_site-5);
+				if(game::write_code(model_view_site+1,&relative,4)) log("native: effect model view test call at +0x%x (test +0x%x)",
+					unsigned(model_view_site-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))),unsigned(model_view-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))));
+				else { log("native: effect model view test patch failed"); model_view_site=model_view=0; }
+			}
+			if((element_gate_mode=cfg_inspection_int("native.effect_view_elements",1))!=0) {
 				const auto base=uintptr_t(GetModuleHandleW(L"FFXiMain.dll"));
 				if(const auto missing=discover_element_gate(text)) { log("native: effect elements keep the game's view gate (%s)",missing); element_gate=0; }
 				else {
@@ -2053,12 +1862,13 @@ namespace xi12::native
 					if(game::write_code(effect_element.site+1,&relative,4)) log("native: effect element matrix call at +0x%x (builder +0x%x); billboards face each eye",
 						unsigned(effect_element.site-base),unsigned(effect_element.builder-base));
 					else { log("native: effect element matrix call patch failed"); effect_element={}; }
+					if(effect_element.builder && (card_push_cutoff=discover_card_push(text,effect_element.builder))>0)
+						log("native: effect cards' near push %.3g at +0x%x: a lit lantern's copied flame is put back from it",card_push_cutoff,unsigned(effect_element.builder+0xec-base));
+					else if(effect_element.builder) log("native: effect cards' near push not matched: a lit lantern's flame is not copied while the game moves its card");
 				}
 			}
-#ifdef XI12_ACTOR_HANDOFF
             install_eye_halos(text);
             install_eye_flares(text);
-#endif
             // Installed when eyes are CONFIGURED: synthetic eyes, or a headset presenter even before its first handshake
             // (the presenter acknowledges later, from its own process, so stereo_.mode is still 0 here). Each detour tests
             // the ACTIVE eyes (stereo_.mode) every time it runs, as the halo and flare installs do. No eyes: nothing here.
@@ -2092,14 +1902,10 @@ namespace xi12::native
 		}
 		void stop_scenery() {
 			if(!scenery_) return;
-#ifdef XI12_ACTOR_HANDOFF
             remove_eye_flares();
             remove_eye_halos();
-#endif
             remove_effect_viewspace();
-#ifdef XI12_ACTOR_HANDOFF
             log("native: actor material effects shine_draws=%llu refraction_draws=%llu",actor_shine_draws_,actor_refraction_draws_);
-#endif
             remove_effect_crossfade();
             remove_effect_history();
 			remove_effect_screen();
@@ -2147,13 +1953,17 @@ namespace xi12::native
 				for(auto &site:view_box_sites) if(site) { const auto relative=uint32_t(view_box-site-5); game::write_code(site+1,&relative,4); site=0; }
 				view_box=0; view_box_all=false;
 			}
+			if(model_view_site) {
+				const auto relative=uint32_t(model_view-model_view_site-5);
+				game::write_code(model_view_site+1,&relative,4); model_view_site=model_view=0;
+			}
 			if(element_gate) {
 				for(auto &site:element_gate_sites) if(site) { const auto relative=uint32_t(element_gate-site-5); game::write_code(site+1,&relative,4); site=0; }
 				element_gate=0; element_gate_all=false;
 			}
 			if(effect_element.site) {
 				const auto relative=uint32_t(effect_element.builder-effect_element.site-5);
-				game::write_code(effect_element.site+1,&relative,4); effect_element={};
+				game::write_code(effect_element.site+1,&relative,4); effect_element={}; card_push_cutoff=0;
 			}
 			effect_depth_rule={}; effect_billboard_={};
 #ifdef XI12_SCENE_DEBUG
@@ -2385,6 +2195,7 @@ namespace xi12::native
 		// eyes keep the plain re-projection. Nothing of the game's own work changes.
 		struct EffectElementLayout { uintptr_t site=0, builder=0; uint32_t matrix=0, flags=0; };
 		static inline EffectElementLayout effect_element{};
+		static inline float card_push_cutoff=0;   // (the builder's near push, discover_card_push: 0 where not matched)
 		struct EffectBillboard { uint64_t frame=UINT64_MAX; float rotation[9]{},depth_offset=0; };
 		EffectBillboard effect_billboard_{};
 		static inline EffectDepthRule effect_depth_rule{};
@@ -2431,6 +2242,7 @@ namespace xi12::native
 			const auto flags=*reinterpret_cast<const uint32_t *>(element+effect_element.flags);
 			const auto *m=reinterpret_cast<const float *>(element+effect_element.matrix);
 			const bool billboard=(flags&1) && !(flags&0x1c0); if(billboard) self->look_glow_note(m);   // (the far glow cards, look_glow_world)
+			if(self->flame_copies_now_) self->note_flame_card(element,flags,m);   // (a lit lantern's flame card, for its copies)
 			if(billboard) {
 				self->effect_billboard_.frame=self->r_.frame;
 				self->effect_billboard_.depth_offset=(flags&0x400000)?0:*reinterpret_cast<const float *>(element+0x128);
@@ -2507,11 +2319,17 @@ namespace xi12::native
 		// elements with flag 0x40000 in +0x10c, which it tests against the GAME camera's frustum (a sphere at the
 		// element's origin): outside, the element is not drawn, although it keeps existing and updating. So effects
 		// behind the player were missing from the eyes. While the eyes are active (native.effect_view_elements = 1,
-			// default) the gate answers yes. Flat mode always retains the original gate. The game's update,
+			// default) the gate answers yes. Flat, it answers yes only for a lit lantern's flame copied into its dark copies
+		// (flame_kept), and is the game's for everything else. The game's update,
 		// emission and timing are untouched. Two call sites (the two update variants), found by pattern and checked.
 		static inline uintptr_t element_gate_sites[2]{}, element_gate=0;
+		// A lit lantern's flame copied into its dark copies (`flame`: its index in the lamp registry's list; look_helper.inl's
+		// flame_copies_): the game's view tests keep it in view, so its pictures are made and drawn, and copied, wherever
+		// the camera turns, as the dark copies may be on screen while the lit lantern is not.
+		static bool flame_kept(int32_t flame) { return flame>=0 && active_scenery_device && active_scenery_device->flame_copies_of(flame); }
 		// The original distance getter returns zero behind the game camera, causing op 2e/48 to erase opacity
-		// before the submit gate. In VR use that getter's own vector-length helper for either direction;
+		// before the submit gate. In VR, and for a lit lantern's copied flame (flame_kept), use that getter's own
+		// vector-length helper for either direction;
 		// the op's distance thresholds and lifetime rules still run unchanged. Other virtual getters stay original.
 		struct EffectDistanceSite { uintptr_t address=0; std::array<uint8_t,7> saved{}; };
 		static inline std::array<EffectDistanceSite,2> effect_distance_sites{};
@@ -2521,7 +2339,7 @@ namespace xi12::native
 			const auto table=*reinterpret_cast<const uintptr_t *>(element);
 			const auto getter=*reinterpret_cast<const uintptr_t *>(table+0x44);
 			float d;
-			if(element_gate_all && getter==effect_distance_getter) {
+			if(getter==effect_distance_getter && (element_gate_all || flame_kept(LampRegistry::running_flame_index()))) {
 				const auto math=*reinterpret_cast<const uintptr_t *>(effect_distance_math);
 				const auto methods=*reinterpret_cast<const uintptr_t *>(math);
 				d=reinterpret_cast<float(__thiscall *)(uintptr_t,const float *)>(*reinterpret_cast<const uintptr_t *>(methods+0x94))(
@@ -2549,7 +2367,7 @@ namespace xi12::native
 				*reinterpret_cast<const float *>(element+0x188),*reinterpret_cast<const float *>(element+0x18c),*reinterpret_cast<const float *>(element+0x190));
 #endif
 			if(element_gate_all) return true;
-			return reinterpret_cast<bool(__thiscall *)(uintptr_t)>(element_gate)(element);
+			return reinterpret_cast<bool(__thiscall *)(uintptr_t)>(element_gate)(element) || flame_kept(LampRegistry::flame_of(effect_generator(element)));
 		}
 		static const char *discover_element_gate(const ClientText &t) {
 			const auto a=t.find("8B CE E8 ?? ?? ?? ?? 84 C0 74 07 8B CE E8 ?? ?? ?? ?? 5F 5E 32 C0");
@@ -2569,7 +2387,9 @@ namespace xi12::native
 		// active (native.effect_view_generators = 1, default), a "not in view" from the game becomes "in
 		// view" when the box's origin (the matrix translation, in game-camera space) lies within the game camera's far
 		// distance: only the view part is lifted, the distance part still applies, and every other generator condition
-		// is the game's own. The generator interpreter starts no sound or script; nothing server-visible depends on it.
+		// is the game's own. Flat, and in VR too, it is "in view" for a lit lantern's flame copied into its dark copies
+		// (flame_kept: the generator being run is that flame's). The generator interpreter starts no sound or script;
+		// nothing server-visible depends on it.
 		static inline uintptr_t view_box_sites[2]{}, view_box=0;
 		static inline bool view_box_all=false;
 		static inline int view_box_mode=0;
@@ -2577,12 +2397,21 @@ namespace xi12::native
 		static bool __cdecl effect_view_box(const float *matrix,const void *box,uint32_t flag,void *occlusion) {
 			const bool game=reinterpret_cast<bool(__cdecl *)(const float *,const void *,uint32_t,void *)>(view_box)(matrix,box,flag,occlusion);
 			const float d=matrix?std::sqrt(matrix[12]*matrix[12]+matrix[13]*matrix[13]+matrix[14]*matrix[14]):-1.f;
-			const bool answer=game || (view_box_all && matrix && camera_far_>0 && d<=camera_far_);
+			const bool answer=game || (view_box_all && matrix && camera_far_>0 && d<=camera_far_) || flame_kept(LampRegistry::running_flame_index());
 #ifdef XI12_SCENE_DEBUG
 			if(element_census_file && active_scenery_device) fprintf(element_census_file,"frame %llu viewbox caller %08x game %u answer %u distance %.2f far %.2f\n",
 				static_cast<unsigned long long>(active_scenery_device->r_.frame),unsigned(uintptr_t(_ReturnAddress())),unsigned(game),unsigned(answer),d,camera_far_);
 #endif
 			return answer;
+		}
+		// An effect picture drawn as a model (an element with +0x179 set, as a lamp's big glow): the model drawer tests the
+		// model's box against the game camera's view and draws nothing out of it. For a lit lantern's flame copied into its
+		// dark copies (flame_copies_now_, while the effect dispatch draws it) the answer is "in view": the copies need the
+		// draws. One call site (client_discovery's discover_model_view).
+		static inline uintptr_t model_view_site=0, model_view=0;
+		static uint32_t __fastcall effect_model_view(uintptr_t drawer,void *,const float *matrix,const void *box) {
+			const uint32_t game=reinterpret_cast<uint32_t(__thiscall *)(uintptr_t,const float *,const void *)>(model_view)(drawer,matrix,box);
+			return game && active_scenery_device && active_scenery_device->flame_copies_now_ ? 0 : game;
 		}
 		static const char *discover_view_box(const ClientText &t) {
 			const auto a=t.find("80 E1 01 51 8B CB E8 ?? ?? ?? ?? 50 55 E8 ?? ?? ?? ?? 8B 6C 24 28 83 C4 10 84 C0");
@@ -2611,10 +2440,8 @@ namespace xi12::native
 #include "effect_history.inl"
 #include "effect_crossfade.inl"
 #include "effect_viewspace.inl"
-#ifdef XI12_ACTOR_HANDOFF
 #include "eye_halos.inl"
 #include "eye_flares.inl"
-#endif
 #include "effect_dispatch.inl"
 #include "look_frame.inl"
 #include "look_motion.inl"
@@ -2738,9 +2565,7 @@ namespace xi12::native
 		}
 		void prepare_owned_snapshot(const ZoneLight &light) {
 			auto &s=*scenery_; if(!s.enabled) return;
-#ifdef XI12_SCENE_ACTOR_POSE
             s.registry.invisible_eye_body = invisible_eye_body_enabled();
-#endif
             if(s.material_frame!=r_.frame) {
                 D3D12_SAMPLER_DESC samplers[2]; sampler_desc(0,samplers[0]); sampler_desc(1,samplers[1]);
                 s.color.material_state(samplers);s.material_frame=r_.frame;
@@ -2783,7 +2608,7 @@ namespace xi12::native
 			}
 			copy_image(color,s.comparison); copy_image(depth,s.comparison_depth);
 			s.pair_frame=r_.frame; s.pair_holds_original=picture_ours;
-			if(!picture_ours) s.color.render(s.registry,s.comparison,s.comparison_depth,vp,eye,&light,view,&shadows_);
+			if(!picture_ours) s.color.render(s.registry,s.comparison,s.comparison_depth,vp,eye,&light,view);
 			dirty_|=DIRTY_RT;
 		}
 #endif
@@ -2831,9 +2656,7 @@ namespace xi12::native
 			}
 			s.color.fog_state(rs_[D3DRS_FOGENABLE]!=0);
 			s.color.fill_state(game_fill_==D3DFILL_WIREFRAME);
-#ifdef XI12_ACTOR_HANDOFF
             s.main_view=view; s.main_projection=projection;
-#endif
 #ifdef XI12_SCENE_DEBUG
 			s.color.trace_draws(dump_);
 #endif
@@ -2864,15 +2687,16 @@ namespace xi12::native
 			if(draw_flat && !look_in_eyes() && look_sun_frame(s.registry,eye,light,color,sun_targets))
 			{
 				s.color.rock_soft(look_used_.rock_soft); s.color.night(night_ambient_,night_moon_);
-				s.color.material_maps(look_used_.material_maps,material_pack_dir(),look_used_.material_check!=0);
+				s.color.material_maps(look_used_.material_maps,material_pack_dir(),look_used_.material_check!=0,
+				    look_traced_wanted() && look_used_.traced_surfaces && look_used_.traced_shine>0);
 				s.color.sun_targets(sun_targets,look_used_.sun_cutouts!=0,look_used_.view==ViewSunOnly,look_used_.sun_rock==RockFlat,look_used_.sun_darkness,
 					look_used_.game_light!=0,1.f-look_used_.paint_shade,sun_all_on_,sun_fixed_kept_,
-					sun_fixed_kept_ ? look_used_.lamps_indoor_light : 1.f,sun_areas_);
+					sun_fixed_kept_ ? look_used_.cave_light : 1.f,sun_areas_);
 				s.color.sun_shape(sun_fade_,sun_ray_shaped_ ? sun_ray_ : nullptr);
 				s.color.sun_lamp_points(&frame_lamp_lookup_,lamps_marked_);
 				s.color.sun_paint(sun_targets_.paint(r_.frame) ? sun_targets_.paint_view() : D3D12_CPU_DESCRIPTOR_HANDLE{});
 			}
-			const bool rendered=!draw_flat || s.color.render(s.registry,color,depth,vp,eye,&light,view,&shadows_,look_main_shift());
+			const bool rendered=!draw_flat || s.color.render(s.registry,color,depth,vp,eye,&light,view,look_main_shift());
 			s.color.sun_targets(nullptr);
 			s.color.sun_shape(1.f,nullptr);
 			s.color.bounce(nullptr);   // (look_sun_frame set it for this draw)
@@ -2894,11 +2718,9 @@ namespace xi12::native
 				if(prepare_stereo_target(scene_decl)) {
 					D3DMATRIX room; stereo_.set_camera_basis(xf_[0],vr_camera_.room_from_view(room)?&room:nullptr);
 					stereo_.set_projection(xf_[1],xf_[1]);
-#ifdef XI12_ACTOR_HANDOFF
                     DirectX::XMFLOAT3 fade_eyes[2];stereo_.scenery_eye_centers(xf_[0],fade_eyes);
                     actor_view_fade_head(s.registry,r_.frame,{(fade_eyes[0].x+fade_eyes[1].x)*.5f,
                         (fade_eyes[0].y+fade_eyes[1].y)*.5f,(fade_eyes[0].z+fade_eyes[1].z)*.5f});
-#endif
 					// (on the main list, as the eyes' scenery: it runs before the eye list's pending draws, which stay outside)
 					if(r_.frame_times) {r_.ensure_open();r_.frame_times->gpu_mark(r_.list,FrameTimes::EyeSceneryBegin);}
 					for(unsigned i=0;i<2;++i) {
@@ -2908,11 +2730,10 @@ namespace xi12::native
 						DirectX::XMStoreFloat3(&eye,DirectX::XMMatrixInverse(nullptr,DirectX::XMLoadFloat4x4(&view)).r[3]);
 						if(s.registry.view_requested) {s.registry.view_eye[i]=eye;s.registry.view_eye_list[i]=s.registry.camera_list(eye);}
 						if(eye_look) { eyes_camera(i,view); eyes_scenery_eye(s.color,i,true); target.mip_bias=eye_mip_bias_; }
-						const bool eye_rendered=s.color.render(s.registry,target,vp,eye,&light,view,&shadows_);
+						const bool eye_rendered=s.color.render(s.registry,target,vp,eye,&light,view);
 						if(eye_look) eyes_scenery_eye(s.color,i,false);
 						if(s.registry.view_requested)s.registry.view_eye_ready[i]=eye_rendered;
 						if(eye_rendered) { ++stereo_.eye_commands; ++eyes_drawn; }
-#ifdef XI12_ACTOR_HANDOFF
                         if(eye_visibility_) {
                             // The native query emits D3D8 draws; scenery left its own graphics root bound.
                             invalidate_owned_state();
@@ -2938,7 +2759,6 @@ namespace xi12::native
                                 eye_condition(nullptr);
                             }
                         } else if(s.actor_color.render(s.registry,target,view,projection)) ++stereo_.eye_commands;
-#endif
 					}
 					if(r_.frame_times) {r_.ensure_open();r_.frame_times->gpu_mark(r_.list,FrameTimes::EyeSceneryEnd);}
 				}
@@ -2952,13 +2772,10 @@ namespace xi12::native
 		void log_pipeline_stats()
 		{
 			environment_.log_stats();
-			shadows_.log_stats(sun_actor_draws_);
-			if (environment_installed_)
-				log("native: sun/moon receiver draws=%llu terrain=%llu", sun_moon_receiver_draws_, sun_moon_terrain_draws_);
 			if (stereo_.mode || stereo_.producer.configured())
-				log("native: stereo frame %llu mode=%u fixed=%llu translated=%llu native_actor=%llu eye_commands=%llu reference_commands=%llu staged_skips=%llu eye_list=%u eye_flushes=%llu submits=%llu",
+				log("native: stereo frame %llu mode=%u fixed=%llu translated=%llu native_actor=%llu eye_commands=%llu reference_commands=%llu eye_list=%u eye_flushes=%llu submits=%llu",
 					r_.frame, stereo_.mode, stereo_.fixed_draws, stereo_.translated_draws, stereo_.actor_draws,
-					stereo_.eye_commands, stereo_.reference_commands, stereo_.staged_skips, unsigned(r_.eye_enabled), r_.stats_eye_flushes, r_.stats_submits);
+					stereo_.eye_commands, stereo_.reference_commands, unsigned(r_.eye_enabled), r_.stats_eye_flushes, r_.stats_submits);
 			stereo_.producer.log_stats();
 			vr_camera_.log_stats();
 			if (vr_labels_installed_ || vr_ui_enabled_)
@@ -3001,13 +2818,10 @@ namespace xi12::native
 				vm.ullAvailVirtual >> 20, vm.ullTotalVirtual >> 20);
 		}
 
-#ifdef XI12_ACTOR_HANDOFF
-        bool has_sun_actor_casters() const { return shadows_.actor_caster(); }
         // native.m1_scenery and native.m1_actor_all both on (support switches): our bodies, and every hook they need.
         bool bodies_on() const { return bodies_on_; }
         bool bodies_on_ = false;
 
-#endif
 
 		HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT i, D3DBACKBUFFER_TYPE, IDirect3DSurface8 **pp) override
 		{
@@ -3218,6 +3032,12 @@ namespace xi12::native
 		{
 			Image *si = src->img, *di = dst->img;
 			const UINT ss = src->subresource(), ds = dst->subresource();
+			// Cut to both surfaces (D3D8 refuses a rectangle that leaves either): no row runs past a CPU copy, and Direct3D 12
+			// is never given a box outside a picture (it can answer that by removing the device).
+			const LONG w = (std::min)({ sr.right - sr.left, LONG(src->width()) - sr.left, LONG(dst->width()) - dp.x });
+			const LONG h = (std::min)({ sr.bottom - sr.top, LONG(src->height()) - sr.top, LONG(dst->height()) - dp.y });
+			if (sr.left < 0 || sr.top < 0 || dp.x < 0 || dp.y < 0 || w <= 0 || h <= 0)
+				return;
 			if (si->res && di->res && !(si->dirty.size() > ss && si->dirty[ss]))
 			{
 				// GPU -> GPU
@@ -3232,7 +3052,8 @@ namespace xi12::native
 				d.pResource = di->res;
 				d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 				d.SubresourceIndex = ds;
-				D3D12_BOX box = { static_cast<UINT>(sr.left), static_cast<UINT>(sr.top), 0, static_cast<UINT>(sr.right), static_cast<UINT>(sr.bottom), 1 };
+				const LONG right = sr.left + w, bottom = sr.top + h;
+				D3D12_BOX box = { static_cast<UINT>(sr.left), static_cast<UINT>(sr.top), 0, static_cast<UINT>(right), static_cast<UINT>(bottom), 1 };
 				UINT dx = UINT(dp.x), dy = UINT(dp.y);
 				if (si->res_w || di->res_w)
 				{
@@ -3246,7 +3067,7 @@ namespace xi12::native
 						return;
 					}
 					box = { UINT(look_map(sr.left, si->res_w, si->width, false)), UINT(look_map(sr.top, si->res_h, si->height, false)), 0,
-						UINT(look_map(sr.right, si->res_w, si->width, false)), UINT(look_map(sr.bottom, si->res_h, si->height, false)), 1 };
+						UINT(look_map(right, si->res_w, si->width, false)), UINT(look_map(bottom, si->res_h, si->height, false)), 1 };
 					dx = UINT(look_map(dp.x, di->res_w, di->width, false)); dy = UINT(look_map(dp.y, di->res_h, di->height, false));
 					box.right = (std::min)(box.right, (std::min)(si->real_width(), box.left + di->real_width() - dx));
 					box.bottom = (std::min)(box.bottom, (std::min)(si->real_height(), box.top + di->real_height() - dy));
@@ -3275,11 +3096,6 @@ namespace xi12::native
 			const FormatInfo &fi = format_info(si->format);
 			const UINT spitch = row_pitch(si->format, src->width()), dpitch = row_pitch(di->format, dst->width());
 			const UINT bw = fi.block ? 4 : 1;
-			// Cut to both surfaces (D3D8 refuses a rectangle that leaves either): no row runs past a CPU copy.
-			const LONG w = (std::min)({ sr.right - sr.left, LONG(src->width()) - sr.left, LONG(dst->width()) - dp.x });
-			const LONG h = (std::min)({ sr.bottom - sr.top, LONG(src->height()) - sr.top, LONG(dst->height()) - dp.y });
-			if (sr.left < 0 || sr.top < 0 || dp.x < 0 || dp.y < 0 || w <= 0 || h <= 0)
-				return;
 			const UINT rows = (h + bw - 1) / bw, bytes = row_pitch(si->format, w);
 			for (UINT y = 0; y < rows; ++y)
 			{
@@ -3361,58 +3177,7 @@ namespace xi12::native
 			if (ds_) ds_->AddRef();
 			return ds_ ? D3D_OK : D3DERR_NOTFOUND;
 		}
-#ifndef XI12_SCENE_DEBUG
-        void scene_overlay() {
-            if (!scene_inspection_requested()) {
-                inspection_environment_active_=false;
-                if (inspection_) {
-                    inspection_.reset();
-                    if (!inspection_environment_owned_) environment_.restore_position_slot(inspection_previous_position_slot_);
-                }
-                scene_inspection_stopped();
-                return;
-            }
-            if (!inspection_) {
-                WorldCasterLayout layout{}; TransportCasterLayout transport{};
-                if (!environment_installed_) {
-                    inspection_environment_active_=true;
-                    environment_installed_=environment_.init(*this, [](IDirect3DDevice8 &,const ZoneLight &) {},layout,&transport,false,&inspection_environment_active_);
-                    inspection_environment_owned_=environment_installed_;
-                } else {
-                    layout=inspection_layout_; transport=inspection_transport_;
-                }
-                if (environment_installed_ && layout.placement_step) { inspection_layout_=layout; inspection_transport_=transport; }
-                if (!environment_installed_ || !layout.placement_step) {
-                    log("native: normal inspection unavailable (environment or scenery layout)");
-                    inspection_environment_active_=false; scene_inspection_failed(); scene_inspection_stopped(); return;
-                }
-                inspection_environment_active_=true;
-                inspection_previous_position_slot_=environment_.position_slot();
-                if (!environment_.enable_position()) {
-                    log("native: normal inspection unavailable (local position discovery)");
-                    inspection_environment_active_=false; scene_inspection_failed(); scene_inspection_stopped(); return;
-                }
-                inspection_=std::make_unique<InspectionState>();
-                inspection_->color.init(*this,r_);
-                if (!inspection_->view.init(*this,r_,layout,transport)) {
-                    inspection_.reset(); inspection_environment_active_=false;
-                    if (!inspection_environment_owned_) environment_.restore_position_slot(inspection_previous_position_slot_);
-                    scene_inspection_failed(); scene_inspection_stopped(); return;
-                }
-            }
-            flush_ui();
-            D3D12_SAMPLER_DESC samplers[2]; sampler_desc(0,samplers[0]); sampler_desc(1,samplers[1]);
-            inspection_->color.material_state(samplers); inspection_->color.fog_state(rs_[D3DRS_FOGENABLE]!=0);
-            const auto *light=environment_.light();
-            if (light) inspection_->view.begin(*light,r_.frame,xf_[0],xf_[1],*this);
-            Image *bb=backbuffer_->img;
-            if(inspection_->view.present(*bb,light)) {
-                r_.list->SetGraphicsRootSignature(r_.root);
-                dirty_=DIRTY_ALL; bound_pso_=nullptr; bound_topo_=D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-                memset(bound_vb_,0,sizeof(bound_vb_)); memset(bound_stride_,0,sizeof(bound_stride_)); bound_ib_=0;
-            }
-        }
-#else
+#ifdef XI12_SCENE_DEBUG
         void scene_overlay() {
             if (!scenery_) return;
             flush_ui();
@@ -3539,10 +3304,6 @@ namespace xi12::native
 			// far = _43 / (_33 + 1).
 			if (i == 1 && m->_34 == 1 && m->_33 > 1.0001f) { const float near_ = -m->_43 / m->_33; camera_far_ = near_ * m->_33 / (m->_33 - 1); }
 			else if (i == 1 && m->_34 == -1 && m->_33 < -1.0000001f) camera_far_ = m->_43 / (m->_33 + 1);
-			if (i == 0 && sun_moon_receivers_)
-				sun_moon_view_active_ = memcmp(m, &sun_moon_view_, sizeof(*m)) == 0;
-			if (i == 1 && sun_moon_receivers_)
-				sun_moon_projection_active_ = memcmp(m, &sun_moon_projection_, sizeof(*m)) == 0;
 			dirty_ |= DIRTY_FFVS;
 			if (stereo_.mode && i == 1)
 			{
@@ -3914,7 +3675,6 @@ namespace xi12::native
 			{
 				o->code.assign(fn, fn + sm1::token_length(fn));
 				o->hash = fnv1a(o->code.data(), o->code.size() * 4);
-				o->sun_moon_terrain = environment_installed_ && sun_moon_terrain_shader(*o);
 #ifdef XI12_SCENE_DEBUG
 				// native.dump_game_programs = 1: every vertex program the game creates, translated, beside the DLL
 				// (game-programs/vs-HASH.hlsl, the hash the draw dump prints), to read which program does what.
@@ -3925,7 +3685,7 @@ namespace xi12::native
 					wchar_t name[64]; swprintf(name, 64, L"\\vs-%016llx.hlsl", static_cast<unsigned long long>(o->hash));
 					if (FILE *f = _wfopen((folder + name).c_str(), L"w")) {
 						const auto res = sm1::translate_vs(o->code.data());
-						fprintf(f, "// sun receiver program %u, %zu tokens\n%s\n", unsigned(o->sun_moon_terrain), o->code.size(), res.ok ? res.hlsl.c_str() : res.error.c_str());
+						fprintf(f, "// %zu tokens\n%s\n", o->code.size(), res.ok ? res.hlsl.c_str() : res.error.c_str());
 						fclose(f);
 					}
 				}
@@ -4010,7 +3770,6 @@ namespace xi12::native
 			o->pixel = true;
 			o->code.assign(fn, fn + sm1::token_length(fn));
 			o->hash = fnv1a(o->code.data(), o->code.size() * 4);
-			o->sun_moon_terrain = environment_installed_ && sun_moon_terrain_shader(*o);
 			const DWORD h = 0x40000000u | ++next_shader_;
 			shaders_[h] = o;
 			*handle = h;
@@ -4064,8 +3823,40 @@ namespace xi12::native
 		}
 
 		// ---- drawing ------------------------------------------------------------------------------------------------
+		// A lit lantern's flame picture (flame_copies_now_, set by the effect dispatch): drawn as the game asked, then
+		// again in each dark copy of that lantern in the camera's view, moved by the copy's offset in the world. Screen-space
+		// and shader draws do not move with the world matrix and are left as they are. True: the draw is done.
+		template <class Draw> bool flame_copy_draws(Draw draw)
+		{
+			if (!flame_copies_now_ || flame_copying_ || recording_ || lamp_halo_hidden_) return false;
+			flame_copying_ = true; ++flame_copy_sources_;
+			draw();
+			if ((vs_ & 0x80000000) || (vs_ & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) { ++flame_copy_unmoved_; flame_copying_ = false; return true; }
+			const D3DMATRIX world = xf_[10];
+			DirectX::XMFLOAT4X4 w, view, camera, projection, moved;
+			memcpy(&w, &world, 64); memcpy(&view, &xf_[0], 64); memcpy(&projection, &xf_[1], 64);
+			memcpy(&camera, glow_view_frame_ == r_.frame ? &glow_view_ : &camera_view_, 64);
+			constexpr float kFlameReach = 5.f;   // (a lantern's flame pictures and glow stand within a few units of it)
+			if (flame_card_.kind) {   // the game pushed the card out (note_flame_card): the copies from the card at its own place
+				DirectX::XMFLOAT4X4 put;
+				if (flame_card_.kind == 2 || !card_draw_world(w, flame_card_.built, flame_card_.card, put)) { ++flame_copy_pushed_; flame_copying_ = false; return true; }
+				w = put; ++flame_copy_put_back_;
+			}
+			for (const FlameCopy &c : *flame_copies_now_) {
+				const auto piece = scenery_->registry.objects.find(c.piece);
+				if (piece == scenery_->registry.objects.end() || piece->second.hidden) continue;
+				if (!ball_in_view(c.at, kFlameReach, camera, projection)) { ++flame_copy_unseen_; continue; }
+				if (!moved_draw_world(w, view, camera, c.offset, moved)) continue;
+				memcpy(&xf_[10], &moved, 64); dirty_ |= DIRTY_FFVS;   // (not SetTransform: the glow-card hold is the game's draw's alone)
+				draw(); ++flame_copy_draws_;
+			}
+			xf_[10] = world; dirty_ |= DIRTY_FFVS;
+			flame_copying_ = false;
+			return true;
+		}
 		HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE type, UINT start, UINT prims) override
 		{
+			if (flame_copy_draws([&] { DrawPrimitive(type, start, prims); })) return D3D_OK;
 #ifdef XI12_SCENE_DEBUG
 			env_audit_native(prims);
 #endif
@@ -4106,7 +3897,7 @@ namespace xi12::native
 			}
 			if (type == D3DPT_TRIANGLEFAN)
 			{
-				if (!fan_indices(prims, nullptr, D3DFMT_UNKNOWN, 0))
+				if (!fan_indices(prims, nullptr, D3DFMT_UNKNOWN))
 					return D3D_OK;
 				draw_indexed(prims * 3, 0, start);
 			}
@@ -4117,8 +3908,9 @@ namespace xi12::native
 			return D3D_OK;
 		}
 
-		HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT min_vertex, UINT, UINT start, UINT prims) override
+		HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT min_vertex, UINT vertices, UINT start, UINT prims) override
 		{
+			if (flame_copy_draws([&] { DrawIndexedPrimitive(type, min_vertex, vertices, start, prims); })) return D3D_OK;
 #ifdef XI12_SCENE_DEBUG
 			env_audit_native(prims);
 #endif
@@ -4142,7 +3934,7 @@ namespace xi12::native
 			{
 				const uint8_t *src = ib_->buf.dynamic ? ib_->buf.slice.cpu : ib_->buf.shadow.data();
 				const UINT isz = ib_->format == D3DFMT_INDEX32 ? 4 : 2;
-				if (!src || !fan_indices(prims, src + SIZE_T(start) * isz, ib_->format, 0))
+				if (!src || !fan_indices(prims, src + SIZE_T(start) * isz, ib_->format))
 					return D3D_OK;
 				draw_indexed(prims * 3, 0, base_vertex_);
 				dirty_ |= DIRTY_INDICES;
@@ -4167,6 +3959,7 @@ namespace xi12::native
 
 		HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT prims, const void *data, UINT stride) override
 		{
+			if (flame_copy_draws([&] { DrawPrimitiveUP(type, prims, data, stride); })) return D3D_OK;
 #ifdef XI12_SCENE_DEBUG
 			env_audit_native(prims);
 #endif
@@ -4213,6 +4006,7 @@ namespace xi12::native
 		HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT min_index, UINT num_vertices, UINT prims, const void *idx,
 			D3DFORMAT ifmt, const void *data, UINT stride) override
 		{
+			if (flame_copy_draws([&] { DrawIndexedPrimitiveUP(type, min_index, num_vertices, prims, idx, ifmt, data, stride); })) return D3D_OK;
 #ifdef XI12_SCENE_DEBUG
 			env_audit_native(prims);
 #endif
@@ -4245,7 +4039,7 @@ namespace xi12::native
 			bound_vb_[0] = 0;
 			if (fan)
 			{
-				if (!fan_indices(prims, static_cast<const uint8_t *>(idx), ifmt, 0))
+				if (!fan_indices(prims, static_cast<const uint8_t *>(idx), ifmt))
 					return D3D_OK;
 				draw_indexed(prims * 3, 0, 0);
 				return D3D_OK;
@@ -4343,30 +4137,40 @@ namespace xi12::native
             if (!d) return;
             if (d->Textures)
                 for (ImTextureData *t : *d->Textures) if (t->Status != ImTextureStatus_OK) panel_texture(t);
-            if (d->TotalVtxCount == 0) return;
-            DWORD block = 0;
-            if (FAILED(CreateStateBlock(D3DSBT_ALL, &block))) return;
+            if (d->TotalVtxCount == 0 || recording_) return;
+            static const DWORD render_states[][2] = {
+                {D3DRS_ZENABLE, FALSE}, {D3DRS_ZWRITEENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE}, {D3DRS_CULLMODE, D3DCULL_NONE},
+                {D3DRS_LIGHTING, FALSE}, {D3DRS_FOGENABLE, FALSE}, {D3DRS_STENCILENABLE, FALSE}, {D3DRS_FILLMODE, D3DFILL_SOLID},
+                {D3DRS_SHADEMODE, D3DSHADE_GOURAUD}, {D3DRS_ALPHABLENDENABLE, TRUE}, {D3DRS_BLENDOP, D3DBLENDOP_ADD},
+                {D3DRS_SRCBLEND, D3DBLEND_SRCALPHA}, {D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA}, {D3DRS_COLORWRITEENABLE, 0xf}};
+            static const DWORD stage_states[][3] = {   // (stage, state, value)
+                {0, D3DTSS_COLOROP, D3DTOP_MODULATE}, {0, D3DTSS_COLORARG1, D3DTA_TEXTURE}, {0, D3DTSS_COLORARG2, D3DTA_DIFFUSE},
+                {0, D3DTSS_ALPHAOP, D3DTOP_MODULATE}, {0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE}, {0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE},
+                {0, D3DTSS_MINFILTER, D3DTEXF_LINEAR}, {0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR}, {0, D3DTSS_MIPFILTER, D3DTEXF_NONE},
+                {0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP}, {0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP}, {0, D3DTSS_TEXCOORDINDEX, 0},
+                {0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE}, {1, D3DTSS_COLOROP, D3DTOP_DISABLE}, {1, D3DTSS_ALPHAOP, D3DTOP_DISABLE}};
+            // The game's values of all that is set below, put back at the end. Only these: a block of the whole state
+            // was some 550 small allocations a frame, for the FPS counter alone.
+            DWORD old_render[std::size(render_states)], old_stage[std::size(stage_states)];
+            for (size_t i = 0; i < std::size(render_states); ++i) old_render[i] = rs_[render_states[i][0]];
+            for (size_t i = 0; i < std::size(stage_states); ++i) old_stage[i] = tss_[stage_states[i][0]][stage_states[i][1]];
+            const D3DVIEWPORT8 old_viewport = vp_;
+            const DWORD old_vs = vs_, old_ps = ps_;
+            IDirect3DBaseTexture8 *const old_texture = tex_[0];
+            const auto old_stream = streams_[0];   // (a draw from memory leaves stream 0 and the indices unset)
+            IndexBuffer8 *const old_indices = ib_;
+            const UINT old_base = base_vertex_;
+            if (old_texture) old_texture->AddRef();
+            if (old_stream.vb) old_stream.vb->AddRef();
+            if (old_indices) old_indices->AddRef();
             IDirect3DSurface8 *rt = nullptr, *ds = nullptr;
             GetRenderTarget(&rt);
             GetDepthStencilSurface(&ds);
             SetRenderTarget(backbuffer_, nullptr);
             SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
             SetPixelShader(0);
-            static const DWORD render_states[][2] = {
-                {D3DRS_ZENABLE, FALSE}, {D3DRS_ZWRITEENABLE, FALSE}, {D3DRS_ALPHATESTENABLE, FALSE}, {D3DRS_CULLMODE, D3DCULL_NONE},
-                {D3DRS_LIGHTING, FALSE}, {D3DRS_FOGENABLE, FALSE}, {D3DRS_STENCILENABLE, FALSE}, {D3DRS_FILLMODE, D3DFILL_SOLID},
-                {D3DRS_SHADEMODE, D3DSHADE_GOURAUD}, {D3DRS_ALPHABLENDENABLE, TRUE}, {D3DRS_BLENDOP, D3DBLENDOP_ADD},
-                {D3DRS_SRCBLEND, D3DBLEND_SRCALPHA}, {D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA}, {D3DRS_COLORWRITEENABLE, 0xf}};
             for (const auto &s : render_states) SetRenderState(D3DRENDERSTATETYPE(s[0]), s[1]);
-            static const DWORD stage_states[][2] = {
-                {D3DTSS_COLOROP, D3DTOP_MODULATE}, {D3DTSS_COLORARG1, D3DTA_TEXTURE}, {D3DTSS_COLORARG2, D3DTA_DIFFUSE},
-                {D3DTSS_ALPHAOP, D3DTOP_MODULATE}, {D3DTSS_ALPHAARG1, D3DTA_TEXTURE}, {D3DTSS_ALPHAARG2, D3DTA_DIFFUSE},
-                {D3DTSS_MINFILTER, D3DTEXF_LINEAR}, {D3DTSS_MAGFILTER, D3DTEXF_LINEAR}, {D3DTSS_MIPFILTER, D3DTEXF_NONE},
-                {D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP}, {D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP}, {D3DTSS_TEXCOORDINDEX, 0},
-                {D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE}};
-            for (const auto &s : stage_states) SetTextureStageState(0, D3DTEXTURESTAGESTATETYPE(s[0]), s[1]);
-            SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-            SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+            for (const auto &s : stage_states) SetTextureStageState(s[0], D3DTEXTURESTAGESTATETYPE(s[1]), s[2]);
             const float width = float(backbuffer_->width()), height = float(backbuffer_->height());
             for (const ImDrawList *list : d->CmdLists) {
                 panel_vertices_.resize(list->VtxBuffer.Size);
@@ -4389,8 +4193,21 @@ namespace xi12::native
             SetRenderTarget(rt, ds);
             if (rt) rt->Release();
             if (ds) ds->Release();
-            ApplyStateBlock(block);
-            DeleteStateBlock(block);
+            for (size_t i = 0; i < std::size(render_states); ++i) SetRenderState(D3DRENDERSTATETYPE(render_states[i][0]), old_render[i]);
+            for (size_t i = 0; i < std::size(stage_states); ++i)
+                SetTextureStageState(stage_states[i][0], D3DTEXTURESTAGESTATETYPE(stage_states[i][1]), old_stage[i]);
+            SetViewport(&old_viewport);   // (after the target: setting a target sets its whole size)
+            SetTexture(0, old_texture);
+            restore_visibility_shader(old_vs);   // (not SetVertexShader: it would load the shader's own constants over the game's)
+            SetPixelShader(old_ps);
+            SetStreamSource(0, old_stream.vb, old_stream.stride);
+            SetIndices(old_indices, old_base);
+            if (old_texture) old_texture->Release();
+            if (old_stream.vb) old_stream.vb->Release();
+            if (old_indices) old_indices->Release();
+            // The game's next draw sends its constants again, as after the whole block's restore.
+            dirty_ |= DIRTY_FFVS | DIRTY_VSC | DIRTY_PSC;
+            if (stereo_.mode) stereo_projection_dirty_ = true;
         }
 
         void draw_mouse_pointer()
@@ -4612,16 +4429,12 @@ namespace xi12::native
 		void emit_prepared_draw(Draw draw)
 		{
             if(independent_view_target_) {
-#if defined(XI12_SCENE_DEBUG) && defined(XI12_ACTOR_HANDOFF)
+#ifdef XI12_SCENE_DEBUG
                 if (drawing_flare_) ++flare_draw_count_;
 #endif
                 draw(); count_sun_draw(); if(effect_recipe_drawing_) ++effect_recipe_draws_; if(vr_names_.drawing()) { if(vr_names_.cursor_scope()) ++vr_names_.cursor_draws; else ++vr_names_.glyphs; ++stereo_.eye_commands; } return; }
-#ifdef XI12_ACTOR_HANDOFF
             // A body our copy covers on the main view: its game draws stay out of the game's picture (ours is drawn there).
             const bool actor_main_covered=scenery_ && scenery_->original_actor_in_picture;
-#else
-            const bool actor_main_covered=false;
-#endif
             if(screen_copy_scope_ && !independent_view_target_ && stereo_selected_ && stereo_scene_ &&
                rt_!=stereo_scene_.Get() && image_of(tex_[0])==static_cast<Surface8 *>(stereo_scene_.Get())->img &&
                vs_==(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1) && !ps_ &&
@@ -4635,9 +4448,7 @@ namespace xi12::native
 #ifdef XI12_SCENE_DEBUG
 			if(scenery_ && scenery_->pair_frame==r_.frame && rt_==scenery_->reference.Get() &&
 			   (scenery_->pair_holds_original || (!scenery_->original_covered
-#ifdef XI12_ACTOR_HANDOFF
 			    && !scenery_->original_actor_covered
-#endif
 			   ))) {
 				auto &s=*scenery_; r_.transition(s.comparison.res,s.comparison.state,D3D12_RESOURCE_STATE_RENDER_TARGET);
 				r_.transition(s.comparison_depth.res,s.comparison_depth.state,D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -4652,13 +4463,9 @@ namespace xi12::native
 			}
             if(full_distortion_consumer_) return; // native flat above ran once; pure eye recipe follows this primitive
 			if(scenery_ && scenery_->rendered_frame==r_.frame && scenery_->original_eye_covered) return;
-#ifdef XI12_ACTOR_HANDOFF
             if(scenery_ && scenery_->original_actor_eyes==3) return;
-#endif
 
-#ifdef XI12_ACTOR_HANDOFF
             if (native_halo_drawing_ || native_flare_drawing_ || native_flash_drawing_) return; // Its private queued snapshot supplies the eye submissions.
-#endif
 			auto *list = r_.list;
 			if (panel_pso_ && !(vr_skip_&4))
 			{
@@ -4706,9 +4513,7 @@ namespace xi12::native
 			list->SetPipelineState(stereo_pso_);
 			stereo_.set_viewport(stereo_label_constants_ ? 0.f : vp_.MinZ, stereo_label_constants_ ? 1.f : vp_.MaxZ);
             unsigned actor_eyes=0;
-#ifdef XI12_ACTOR_HANDOFF
             if(scenery_)actor_eyes=scenery_->original_actor_eyes;
-#endif
 			if (stereo_.mode == 1)
 			{
                 if(!(actor_eyes&1)) {
@@ -4744,7 +4549,6 @@ namespace xi12::native
 		}
 
         template<class Draw> void conditioned_draw(Draw draw) {
-#ifdef XI12_ACTOR_HANDOFF
             const auto *answer=eye_draw_condition_;
             if(answer && (answer->state==CharacterEyeAnswer::Hidden || answer->state==CharacterEyeAnswer::Unavailable))return;
             const bool conditional=answer && answer->state==CharacterEyeAnswer::Conditional;
@@ -4752,7 +4556,6 @@ namespace xi12::native
                 if(r_.recording_eye())r_.eye_reference(answer->predicate);
                 r_.list->SetPredication(answer->predicate,answer->offset,D3D12_PREDICATION_OP_EQUAL_ZERO);
             }
-#endif
             draw();
 #ifdef XI12_SCENE_DEBUG
             if(full_distortion_consumer_) {
@@ -4760,9 +4563,7 @@ namespace xi12::native
                 else ++full_distortion_native_commands_;
             }
 #endif
-#ifdef XI12_ACTOR_HANDOFF
             if(conditional)r_.list->SetPredication(nullptr,0,D3D12_PREDICATION_OP_EQUAL_ZERO);
-#endif
         }
 
 		void draw_indexed(UINT count, UINT first, INT base)
@@ -4798,7 +4599,7 @@ namespace xi12::native
 			bound_vb_[0] = 0;
 			if (type == D3DPT_TRIANGLEFAN)
 			{
-				if (!fan_indices(prims, nullptr, D3DFMT_UNKNOWN, 0))
+				if (!fan_indices(prims, nullptr, D3DFMT_UNKNOWN))
 					return D3D_OK;
 				draw_indexed(prims * 3, 0, 0);
 			}
@@ -4825,7 +4626,7 @@ namespace xi12::native
 			return false;   // (together more than the ring holds)
 		}
 
-		bool fan_indices(UINT prims, const uint8_t *src, D3DFORMAT fmt, UINT)
+		bool fan_indices(UINT prims, const uint8_t *src, D3DFORMAT fmt)
 		{
 			UploadAlloc a = r_.upload(UINT64(prims) * 3 * 4, 16);
 			if (!a.cpu)
@@ -5028,9 +4829,7 @@ namespace xi12::native
 		}
 
 		bool prepare(D3DPRIMITIVETYPE type, UINT primitive_count
-#ifdef XI12_ACTOR_HANDOFF
 			, const D3D12_VERTEX_BUFFER_VIEW *actor_streams = nullptr
-#endif
 		)
 		{
 			if (!rt_ || lamp_halo_hidden_)   // (a lamp's glow card, lamp_halos off: the game ran it; nothing of it is drawn)
@@ -5045,6 +4844,10 @@ namespace xi12::native
 			if (effect_light_kind_ && !independent_view_target_ && !ui_count_ &&
 				(rt_->img == world_picture_ || (stereo_.mode && stereo_selected_ && rt_ == stereo_scene_.Get())))
 				effect_light_note(primitive_count);
+			if (effect_crystal_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+				effect_crystal_note(primitive_count);   // (a glowing crystal's colour, for its light: look_helper.inl)
+			if (effect_flame_ >= 0 && !independent_view_target_ && !ui_count_ && rt_->img == world_picture_)
+				effect_flame_note();   // (a flame or lamp as the game draws it, for its light: lamps_flames)
 
 			// vertex input and shaders
 			const VertexDecl *decl = nullptr;
@@ -5122,13 +4925,21 @@ namespace xi12::native
 				dirty_ |= DIRTY_VSCOMMON;
 			}
 			look_world_draw(*decl);   // the camera shift and texture sharpness of a world draw
+			{   // the game's 2D art (screen_art.hpp): a screen draw's stages that read an ordinary texture, not one of its pictures
+				uint8_t art = 0;
+				if (decl->rhw)
+					for (UINT s = 0; s < 4; ++s)
+						if (const Image *t = image_of(tex_[s]); t && !t->rt) art |= uint8_t(1u << s);
+				if (art != art_bound_) { art_bound_ = art; dirty_ |= DIRTY_SAMPLERS; }
+			}
 			eye_layer_ = false;
 			sun_draw_mask_ = sun_body_draw(*decl, vso != nullptr);   // a character's sun share beside its colour
 			sun_layer_ = false;
+			bool layer_kind = false;   // (this draw's own answer: a character's draw is never of the layers' kind)
 			if (!sun_draw_mask_ && !sun_draw_kind_)   // or one of the game's sun-lit scenery layers, with our own light
-				sun_draw_mask_ = sun_layer_draw(*decl, vso != nullptr);
-			// "sun gamelayers off" (the default; the Experimental tab): a draw of the layers' kind is not drawn at all.
-			if (!look_used_.sun_layers_drawn && sun_layer_kind_) { sun_layer_ = false; sun_draw_mask_ = 0; sun_draw_kind_ = SunDrawNone; ++layers_hidden_; return false; }
+				sun_draw_mask_ = sun_layer_draw(*decl, vso != nullptr, layer_kind);
+			// "sun gamelayers off" (ray and path tracing: look_always_on): a draw of the layers' kind is not drawn at all.
+			if (!look_used_.sun_layers_drawn && layer_kind) { sun_layer_ = false; sun_draw_mask_ = 0; sun_draw_kind_ = SunDrawNone; ++layers_hidden_; return false; }
 			// Lamps and torches as our own lights on characters: such a draw (never a layer) writes the lamp surface too.
 			sun_draw_lamps_ = sun_draw_mask_ && !sun_layer_ && lamps_marked_ && frame_lamps_frame_ == r_.frame &&
 				(independent_view_target_ ? sun_targets_for(*independent_view_target_) : sun_targets_).lamps(r_.frame);
@@ -5183,11 +4994,9 @@ namespace xi12::native
 				{
 					if (!(decl->stream_mask & (1u << s)))
 						continue;
-#ifdef XI12_ACTOR_HANDOFF
 					if (actor_streams && s < 2)
 						views[s] = actor_streams[s];
 					else
-#endif
 					{
 						VertexBuffer8 *vb = streams_[s].vb;
 						if (!vb)
@@ -5321,14 +5130,12 @@ namespace xi12::native
 						if (!k.stage_type[s])
 							k.ff_tc[s] = 0;
 			}
-#ifdef XI12_ACTOR_HANDOFF
             if (drawing_flare_ && flare_gpu_alpha_ && !vso && !pso) k.stage_misc[0] |= 16;
             if (drawing_flare_tint_ && !pso) k.stage_misc[0] |= 32;
             if (drawing_halo_ && halo_gpu_alpha_ && !pso) {
                 k.stage_misc[0] |= 4;
                 if (drawing_halo_->element[0x16c]==0x44) k.stage_misc[0] |= 8;
             }
-#endif
 			if (!vso)
 			{
 				uint32_t &f = k.ff_vs;
@@ -5348,7 +5155,7 @@ namespace xi12::native
 				if (!(f & FFVS_NORMAL) || !((f & FFVS_LIGHTING) || normal_gen))
 					f &= ~FFVS_NORMALIZE;
 			}
-			if (k.alpha_func == D3DCMP_ALWAYS)
+			if (k.alpha_func >= D3DCMP_ALWAYS)   // (always, or no comparison at all: the test's text is a table of the eight)
 				k.alpha_func = 0;
 			k.blend = rs_[D3DRS_ALPHABLENDENABLE] ? 1 : 0;
 			if (k.blend)
@@ -5368,6 +5175,14 @@ namespace xi12::native
 				if (k.zenable)   // with depth off, write, function and bias don't change anything
 				{
 					k.zwrite = rs_[D3DRS_ZWRITEENABLE] ? 1 : 0;
+					// The game's heat haze and distortions: its copy of the world (a picture it rendered into) drawn back
+					// over the scene as a blended fan, with the alpha test off and depth writing on. The fan is air, not
+					// a surface: left in the depth, everything that reads it took the fan for a wall a few units away
+					// (light shafts stopped there: a dark diamond in the sky behind a brazier's flame). It writes none.
+					if (k.zwrite && rs_[D3DRS_ALPHABLENDENABLE] && !rs_[D3DRS_ALPHATESTENABLE] &&
+						(rt_->img == world_picture_ || (stereo_.mode && rt_ == stereo_scene_.Get())))
+						if (const Image *shown = image_of(tex_[0]); shown && shown->rt)
+							k.zwrite = 0;
 					k.zfunc = static_cast<uint8_t>(rs_[D3DRS_ZFUNC]);
 					k.zbias = static_cast<int8_t>(rs_[D3DRS_ZBIAS] & 0x1F);
 				}
@@ -5392,43 +5207,22 @@ namespace xi12::native
 			k.fill = static_cast<uint8_t>(rs_[D3DRS_FILLMODE]);
 			k.topology = static_cast<uint8_t>(type == D3DPT_POINTLIST ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT
 				: (type == D3DPT_LINELIST || type == D3DPT_LINESTRIP) ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
-			const bool opaque_replace = !k.blend || (k.src == D3DBLEND_ONE && k.dst == D3DBLEND_ZERO && k.op == D3DBLENDOP_ADD);
-			bool sun_receiver = sun_moon_view_active_ && !vso && !pso && k.zwrite && opaque_replace &&
-				(k.ff_vs & (FFVS_LIGHTING | FFVS_NORMAL)) == (FFVS_LIGHTING | FFVS_NORMAL);
-			// Authored terrain transition layers carry the same directional/ambient
-			// shader terms as the base; preserve their original alpha and depth state.
-			bool terrain_transition = k.zenable && k.blend && k.src == D3DBLEND_SRCALPHA &&
-				k.dst == D3DBLEND_INVSRCALPHA && k.op == D3DBLENDOP_ADD;
-			const bool terrain_surface = (k.zwrite && !k.blend) || terrain_transition;
-			const bool sun_terrain = sun_moon_view_active_ && sun_moon_projection_active_ && vso && pso &&
-				vso->sun_moon_terrain && pso->sun_moon_terrain && terrain_surface && shadows_.uses_zone_light()
-				;
 			if (sun_draw_mask_)
 			{
-				// the ray-traced sun's share and depth beside the colour (the parked shadow map does not also
-				// receive here). A fading body's offscreen pass, below full opacity, blends its share by its fade (aref.y).
+				// the ray-traced sun's share and depth beside the colour. A fading body's offscreen pass, below full
+				// opacity, blends its share by its fade (aref.y).
 				// One of the game's sun-lit scenery layers (sun_layer_draw) blends its share by its own alpha alone.
-				sun_receiver = false;
+				// (A character in a zone whose fixed light the game keeps takes only our lamps: sun_lamps_only_.)
 				if (!eye_layer_)   // (VR's layer: the light split for the eyes' copy alone, below)
 					k.ff_vs |= FFVS_SUN_TERM | (!sun_layer_ && sun_body_fade_ < 1.f ? FFVS_SUN_TERM_FADED : 0u) |
-						(!sun_layer_ && look_used_.bodies_pixel ? FFVS_SUN_PIXEL : 0u);   // (a character: its sun and moon per pixel)
+						(!sun_layer_ && !sun_lamps_only_ && look_used_.bodies_pixel ? FFVS_SUN_PIXEL : 0u);   // (a character: its sun and moon per pixel)
 				// Bounce light: such a draw (a character, one of the game's sun-lit layers) reads the light meters too, in
 				// a frame our scenery does.
-				if (bounce_ff_frame_ == r_.frame && !vso && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW))
+				if (bounce_ff_frame_ == r_.frame && !sun_lamps_only_ && !vso && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW))
 					k.stage_misc[0] |= 64;
 				// Lamps and torches as our own lights: a character's draw writes the lamp surface as a fourth target.
 				if (sun_draw_lamps_)
 					k.stage_misc[0] |= 128;
-			}
-			if (sun_receiver)
-				k.ff_vs |= FFVS_SUN_SHADOW;
-			if (sun_terrain)
-				k.ff_vs |= VS_SUN_TERRAIN | (sun_clip_xyw_ ? VS_SUN_CLIP_XYW : 0);
-			if ((sun_receiver || sun_terrain) && shadows_.detail_active())
-			{
-				k.ff_vs |= PS_SUN_DETAIL;
-				if (shadows_.near_world_active())
-					k.ff_vs |= PS_SUN_NEAR_WORLD;
 			}
 
 			if (feedback_mask)
@@ -5494,11 +5288,9 @@ namespace xi12::native
 				eye_class_ = (k.blend?1u:0u)|(vso?2u:0u)|(!k.zwrite?4u:0u)|(stereo_label?8u:0u)|(sprite?32u:0u);
 				if (stereo_pso_ && !stereo_label)
 				{
-#ifdef XI12_ACTOR_HANDOFF
 					if (actor_streams)
 						{ ++stereo_.actor_draws; eye_class_|=16u; }
 					else
-#endif
 					if (vso)
 						++stereo_.translated_draws;
 					else
@@ -5521,24 +5313,16 @@ namespace xi12::native
 			// constants
 			if (vso)
 			{
-				if (dirty_ & DIRTY_VSC || !vsc_addr_ || vs_shadow_bound_ != sun_terrain)
+				if (dirty_ & DIRTY_VSC || !vsc_addr_)
 				{
-					UploadAlloc a = r_.upload(sizeof(vsc_) + (sun_terrain ? sizeof clip_to_shadow_ : 0), 256);
+					UploadAlloc a = r_.upload(sizeof(vsc_), 256);
 					memcpy(a.cpu, vsc_, sizeof(vsc_));
-					if (sun_terrain)
-						memcpy(a.cpu + sizeof(vsc_), &clip_to_shadow_, sizeof clip_to_shadow_);
 					vsc_addr_ = a.gpu;
-					vs_shadow_bound_ = sun_terrain;
 					dirty_ &= ~DIRTY_VSC;
 				}
 				l->SetGraphicsRootConstantBufferView(0, vsc_addr_);
 				ff_bound_ = false;
 				cur_bounce_ = 0;
-				if (sun_terrain)
-				{
-					shadows_.bind_receiver();
-					++sun_moon_terrain_draws_;
-				}
 			}
 			else
 			{
@@ -5550,6 +5334,8 @@ namespace xi12::native
 				const uint32_t shade_sources = body_shade != 0 ? (k.ff_vs >> FFVS_SRC_DIFFUSE_SHIFT) & 0xF : 0u;
 				// The check "characters' ambient light off": a body's own draws get none.
 				const bool body_ambient_off = sun_char_ambient_off_ && sun_light_frame_ == r_.frame && body_scope_actor_ != 0;   // (only in a frame of our own light)
+				// A character in a cave or indoor zone that keeps the game's fixed light: that light at its share.
+				const float body_fixed = body_fixed_light();
 				// The check "FFXI's own light off": such a layer keeps only its copies of the zone's light, as our scenery does.
 				const bool layer_light_off = layer && sun_game_light_off_;
 				// Lamps and torches as our own lights: this draw's game lamps that the helper lights by are left out.
@@ -5559,12 +5345,12 @@ namespace xi12::native
 				// lamps light the character, and anything else unmatched during the hand-over's swing.
 				const uint32_t body_rule = !(sun_draw_mask_ && !sun_layer_ && sun_all_on_) ? 0u :
 					(look_used_.sun_layers ? 1u : 0u) | (sun_draw_lamps_ || sun_swinging_ ? 2u : 0u);
-				if (dirty_ & DIRTY_FFVS || !ffvs_addr_ || !ff_bound_ || ff_shadow_bound_ != sun_receiver || ff_sun_bound_ != sun_draw_mask_ || ff_lamps_bound_ != own_lamps || ff_body_rule_bound_ != body_rule ||
-					ff_shade_bound_ != body_shade || ff_shade_sources_ != shade_sources || ff_ambient_off_bound_ != body_ambient_off ||
+				if (dirty_ & DIRTY_FFVS || !ffvs_addr_ || !ff_bound_ || ff_sun_bound_ != sun_draw_mask_ || ff_lamps_bound_ != own_lamps || ff_body_rule_bound_ != body_rule ||
+					ff_shade_bound_ != body_shade || ff_shade_sources_ != shade_sources || ff_ambient_off_bound_ != body_ambient_off || ff_fixed_bound_ != body_fixed ||
 					ff_layer_off_bound_ != layer_light_off || (sun_draw_mask_ && ff_shape_bound_ != sun_shape_serial_))
 				{
 					FFVSConstants c;
-					build_ffvs(c, sun_receiver ? environment_.light() : nullptr, sun_draw_mask_, body_shade, shade_sources, own_lamps != 0, body_rule);
+					build_ffvs(c, sun_draw_mask_, body_shade, shade_sources, own_lamps != 0, body_rule);
 					ff_lamps_bound_ = own_lamps;
 					ff_body_rule_bound_ = body_rule;
 					if (body_ambient_off || layer_light_off)
@@ -5577,18 +5363,27 @@ namespace xi12::native
 						for (auto &light : c.lights)
 							if (light.att2_cost_cosp[3] == 0)
 								light.diffuse[0] = light.diffuse[1] = light.diffuse[2] = light.specular[0] = light.specular[1] = light.specular[2] = 0;
+					if (body_fixed != 1.f)   // (as darker nights: the ambient and directional lights, not lamps)
+					{
+						for (int ch = 0; ch < 3; ++ch) c.global_ambient[ch] *= body_fixed;
+						for (int k = 0; k < int(c.misc[1]); ++k)
+						{
+							FFLight &o = c.lights[k];
+							for (int ch = 0; ch < 3; ++ch) o.ambient[ch] *= body_fixed;
+							if (o.direction[3] == float(D3DLIGHT_DIRECTIONAL))
+								for (int ch = 0; ch < 3; ++ch) { o.diffuse[ch] *= body_fixed; o.specular[ch] *= body_fixed; }
+						}
+					}
+					ff_fixed_bound_ = body_fixed;
 					ff_ambient_off_bound_ = body_ambient_off;
 					ff_layer_off_bound_ = layer_light_off;
 					ff_sun_bound_ = sun_draw_mask_;
 					ff_shape_bound_ = sun_shape_serial_;
 					ff_shade_bound_ = body_shade;
 					ff_shade_sources_ = shade_sources;
-					UploadAlloc a = r_.upload(sizeof(c) + (sun_receiver ? sizeof view_to_shadow_ : 0), 256);
+					UploadAlloc a = r_.upload(sizeof(c), 256);
 					memcpy(a.cpu, &c, sizeof(c));
-					if (sun_receiver)
-						memcpy(a.cpu + sizeof(c), &view_to_shadow_, sizeof view_to_shadow_);
 					ffvs_addr_ = a.gpu;
-					ff_shadow_bound_ = sun_receiver;
 					dirty_ &= ~DIRTY_FFVS;
 				}
 				l->SetGraphicsRootConstantBufferView(0, ffvs_addr_);
@@ -5608,11 +5403,6 @@ namespace xi12::native
 					cur_bounce_table_ = r_.gpu_srv_table(pictures, 2);
 					l->SetGraphicsRootDescriptorTable(r_.bounce_root + 1, cur_bounce_table_);
 					cur_bounce_ = bounce_ff_addr_;   // (an eye draw binds the same on the eye list)
-				}
-				if (sun_receiver)
-				{
-					shadows_.bind_receiver();
-					++sun_moon_receiver_draws_;
 				}
 			}
 			if (pso && (dirty_ & DIRTY_PSC || !psc_addr_))
@@ -5681,18 +5471,14 @@ namespace xi12::native
 				color4(rs_[D3DRS_TEXTUREFACTOR], c.tfactor);
 				color4(rs_[D3DRS_FOGCOLOR], c.fog_color);
 				c.alpha_ref[0] = static_cast<float>(rs_[D3DRS_ALPHAREF] & 0xFF);
-#ifdef XI12_ACTOR_HANDOFF
                 if (drawing_halo_) {
                     c.alpha_ref[1]=float(drawing_halo_->element[0xfb]);
                     c.alpha_ref[2]=halo_opacity_;
                     c.alpha_ref[3]=*reinterpret_cast<const float *>(drawing_halo_->element+0x134);
                 }
-#endif
 				if (term_fade)   // never with a halo (sun_body_draw)
 					c.alpha_ref[1] = term_fade;
 				pscommon_fade_ = term_fade;
-				if (shadows_.detail_active())
-					memcpy(c.sun_detail, shadows_.detail_mapping().data(), sizeof c.sun_detail);
 				UploadAlloc a = r_.upload(sizeof(c), 256);
 				memcpy(a.cpu, &c, sizeof(c));
 				pscommon_addr_ = a.gpu;
@@ -5701,14 +5487,12 @@ namespace xi12::native
 			}
 
 			// descriptor tables
-#ifdef XI12_ACTOR_HANDOFF
             if (drawing_flare_)
                 l->SetGraphicsRootShaderResourceView(r_.glow_root,flare_answer_->predicate->GetGPUVirtualAddress()+flare_answer_->offset);
             if (drawing_flare_tint_)
                 l->SetGraphicsRootShaderResourceView(r_.glow_root,flare_tint_address_+flare_eye_*4);
             if (drawing_halo_ && halo_gpu_alpha_ && !pso)
                 l->SetGraphicsRootShaderResourceView(r_.glow_root,halo_answer_->predicate->GetGPUVirtualAddress()+halo_answer_->offset);
-#endif
 			if (dirty_ & DIRTY_TEX || memcmp(srvs, last_srvs_, sizeof(srvs)) != 0)
 			{
 				cur_srv_table_ = r_.gpu_srv_table(srvs, 8);
@@ -5724,6 +5508,7 @@ namespace xi12::native
 					sampler_desc(s, sd[s]);
 					add_mip_bias(sd[s], bias_bound_);   // world texture sharpness (0: off)
 					add_aniso(sd[s], aniso_bound_ && !(tss_[s][D3DTSS_TEXTURETRANSFORMFLAGS] & D3DTTFF_PROJECTED));
+					smooth_screen_art(sd[s], (art_bound_ >> s) & 1);
 				}
 				cur_sampler_table_ = r_.gpu_sampler_table(sd, 4);
 				l->SetGraphicsRootDescriptorTable(5, cur_sampler_table_);
@@ -5778,9 +5563,7 @@ namespace xi12::native
 			// is pending then, so it cannot happen twice.
 			if (r_.epoch != epoch_)
 				return prepare(type, primitive_count
-#ifdef XI12_ACTOR_HANDOFF
 					, actor_streams
-#endif
 					);
 			return true;
 		}
@@ -5809,8 +5592,7 @@ namespace xi12::native
 			d.MaxLOD = mp == D3DTEXF_NONE ? d.MinLOD : D3D12_FLOAT32_MAX;
 		}
 
-		// zone_light: the parked map's receivers weigh the light equal to it bit for bit. sun_copies:
-		// instead, light slot i is weighed when bit i is set (sun_bodies.hpp's rule, sun_body_draw).
+		// sun_copies: light slot i is weighed when bit i is set (sun_bodies.hpp's rule, sun_body_draw).
 		// body_shade (the tuning tab's characters in shade, with sun_copies): the first sun copy takes that share of the
 		// global ambient light (look_move_light), weighed by the material's colours when both sources are the material, by
 		// 1 when both are the same vertex colour, otherwise the ambient alone is scaled; shade_sources: the draw's diffuse
@@ -5819,7 +5601,7 @@ namespace xi12::native
 		// frame (own_lamp) are marked (position.w 2) for the vertex shader to leave out, and misc.z says to write its colour.
 		// `body_rule` (a character under our own light on everything): its directional lights that are no copy of the
 		// zone's are left out: bit 0 the covered light (straight down), bit 1 any other.
-		void build_ffvs(FFVSConstants &c, const ZoneLight *zone_light, uint32_t sun_copies = 0, float body_shade = 0.f, uint32_t shade_sources = 0,
+		void build_ffvs(FFVSConstants &c, uint32_t sun_copies = 0, float body_shade = 0.f, uint32_t shade_sources = 0,
 			bool own_lamps = false, uint32_t body_rule = 0)
 		{
 			memset(&c, 0, sizeof(c));
@@ -5833,13 +5615,11 @@ namespace xi12::native
 				projection._11 = std::copysign(std::abs(projection._22) * 0.75f, projection._11);
 			}
 			memcpy(c.proj, &projection, 64);
-#ifdef XI12_ACTOR_HANDOFF
             if (drawing_halo_) {
                 D3DMATRIX projection;
                 stereo_.billboard_eye_matrices(drawing_halo_eye_,xf_[0],xf_[10],wv,projection,effect_depth_offset(),effect_depth_rule);
                 memcpy(c.world_view,&wv,64);memcpy(c.proj,&projection,64);
             }
-#endif
 			D3DMATRIX n;
 			normal_matrix(wv, n);
 			memcpy(c.normal, &n, 64);
@@ -5851,7 +5631,7 @@ namespace xi12::native
 			memcpy(c.mat_emissive, &material_.Emissive, 16);
 			color4(rs_[D3DRS_AMBIENT], c.global_ambient);
 			c.misc[0] = material_.Power;
-			c.body[0] = body_gain_; c.body[1] = body_own_light_; c.body[2] = 1.f;
+			c.body[0] = body_gain_; c.body[1] = body_own_light_; c.body[2] = 1.f; c.body[3] = body_flash_;
 			int count = 0;
 			const D3DMATRIX &view = xf_[0];
 			for (size_t i = 0; i < lights_.size() && count < 8; ++i)
@@ -5919,11 +5699,6 @@ namespace xi12::native
 						if (before > 0) c.body[2] = after / before;
 						body_shade = 0;   // once, on the first sun copy
 					}
-				}
-				else if (zone_light && L.Type == D3DLIGHT_DIRECTIONAL)
-				{
-					const auto &d = zone_light->light.Direction;
-					o.att2_cost_cosp[3] = L.Direction.x == d.x && L.Direction.y == d.y && L.Direction.z == d.z ? 1.f : 0.f;
 				}
 				if (body_rule && L.Type == D3DLIGHT_DIRECTIONAL && o.att2_cost_cosp[3] == 0)
 				{
@@ -6312,12 +6087,6 @@ namespace xi12::native
 				fprintf(f, " vs %016llx", static_cast<unsigned long long>(vso->hash));
 			else
 				fprintf(f, " ffvs %08x", k.ff_vs);
-#ifdef XI12_SCENE_DEBUG
-			// The sun-shadow receiver's inputs for a program draw (the terrain receiver below needs all of them).
-			if (vso && pso)
-				fprintf(f, " sun_programs %u%u zone_light %u view %u projection %u", unsigned(vso->sun_moon_terrain), unsigned(pso->sun_moon_terrain),
-					unsigned(shadows_.uses_zone_light()), unsigned(sun_moon_view_active_), unsigned(sun_moon_projection_active_));
-#endif
 			if (pso)
 				fprintf(f, " ps %016llx", static_cast<unsigned long long>(pso->hash));
 			else
@@ -6475,6 +6244,62 @@ namespace xi12::native
 		PadSearch pad_search_;
 		GameTime game_time_;
 		uint32_t player_id_ = 0, player_index_ = 0;   // your character as last named outside an event (Present)
+		// Your character's Invisible (invisible_step): its body, the frame the game last drew it (and that draw's colour)
+		// and the frame XIris drew it in the game's place; while Invisible, the frame and time its body was first missed.
+		struct {
+			uintptr_t actor = 0; bool on = false; uint32_t colour = 0, draw_colour = 0;
+			uint64_t drawn_frame = UINT64_MAX, ours_frame = UINT64_MAX, missed_frame = UINT64_MAX;
+			ULONGLONG missed_ms = 0; bool missed_logged = false;
+		} invisible_watch_;
+		// Once a frame at Present, for your character's entity (0: not known): a line when Invisible begins or ends, when the
+		// game changes its see-through colour meanwhile, and when its body goes undrawn for a second or more while Invisible
+		// and when it is drawn again. Lines only on those changes: nothing while Invisible is off.
+		void invisible_step(uintptr_t entity) {
+			auto &w = invisible_watch_;
+			const auto *registry = scene_registry;
+			InvisibleState s{};
+			if (!entity || !registry || !registry->entity_layout.invisible || !environment_.players().actor ||
+				!read_invisible_state(entity, registry->entity_layout.invisible, environment_.players().actor, s) || !s.actor)
+				return;   // (between zones: no body; the state is taken up again with the next one)
+			const bool on = (s.status & 64) != 0;
+			if (s.actor != w.actor) {   // a new body (a zone change, a model reload): Invisible's state carries on
+				if (w.actor && w.on && on)
+					log("native: your character's Invisible: its body was replaced (frame %llu)", static_cast<unsigned long long>(r_.frame - 1));
+				w.actor = s.actor; w.drawn_frame = w.ours_frame = UINT64_MAX; w.missed_frame = UINT64_MAX; w.missed_logged = false;
+			}
+			const uint64_t shown = r_.frame - 1;   // (Present has counted the frame on)
+			const bool drawn = w.drawn_frame == shown, ours = w.ours_frame == shown;
+			char state[256];
+			snprintf(state, sizeof state, "status=%08X colour=%08X refraction=%u waits=%08X arrival=%.3f near=%.3f hide=%04X "
+				"tested=%u drawn=%s draw_colour=%08X", s.status, s.colour, (s.bits >> 1) & 1, s.waits, s.arrival, s.near_camera,
+				s.hide, s.tested, ours ? "by XIris" : drawn ? "by the game" : "no", w.draw_colour);
+			if (on != w.on) {
+				log("native: your character's Invisible %s (frame %llu): %s", on ? "began" : "ended",
+					static_cast<unsigned long long>(shown), state);
+				w.on = on; w.colour = s.colour; w.missed_frame = UINT64_MAX; w.missed_logged = false;
+				return;
+			}
+			if (!on) return;
+			if (s.colour != w.colour) {
+				log("native: your character's Invisible: the game changed its colour from %08X (frame %llu): %s", w.colour,
+					static_cast<unsigned long long>(shown), state);
+				w.colour = s.colour;
+			}
+			const auto now = GetTickCount64();
+			if (!drawn && !ours) {
+				if (w.missed_frame == UINT64_MAX) { w.missed_frame = shown; w.missed_ms = now; }
+				else if (!w.missed_logged && now - w.missed_ms >= 1000) {
+					log("native: your character's Invisible: its body has not been drawn for 1 s (since frame %llu): %s",
+						static_cast<unsigned long long>(w.missed_frame), state);
+					w.missed_logged = true;
+				}
+			} else if (w.missed_frame != UINT64_MAX) {
+				if (w.missed_logged)
+					log("native: your character's Invisible: its body is drawn again after %.1f s (frame %llu): %s",
+						double(now - w.missed_ms) / 1000, static_cast<unsigned long long>(shown), state);
+				w.missed_frame = UINT64_MAX; w.missed_logged = false;
+			}
+		}
         VrNames vr_names_;
         VrCursor vr_cursor_;
         bool vr_cursor_installed_=false,vr_cursor_draw_=false;
@@ -6504,21 +6329,17 @@ namespace xi12::native
         UINT pointer_width_=0,pointer_height_=0,pointer_hot_x_=0,pointer_hot_y_=0;
 		ZoneEnvironment environment_;
 		std::string memory_notice_;   // (empty unless the game has only 2 GB of address space)
-#ifdef XI12_ACTOR_HANDOFF
         std::unique_ptr<CharacterEyeVisibility> eye_visibility_;
         const CharacterEyeAnswer *eye_draw_condition_=nullptr;
-#endif
         struct SceneryState {
             SceneRegistry registry;
             LampRegistry lamps;
             SceneryRenderer color;
-#ifdef XI12_ACTOR_HANDOFF
             OwnedActorRenderer actor_color;
             DirectX::XMFLOAT4X4 main_view{},main_projection{}; // the main camera of this frame's scenery pass
             bool original_actor_covered=false;   // our copy covers the body the game is drawing (picture or pair image)
             bool original_actor_in_picture=false; // ... and was drawn into the game's own picture, so the game's draws stay out
             unsigned original_actor_eyes=0; // Per-eye coverage, including partial independent-view failure.
-#endif
 #ifdef XI12_SCENE_DEBUG
             // Same-frame pair (m1-pair): an image of its own, kept for the capture frame only. When the picture shows
             // ours it collects the game's own draws; when the picture is the game's (m1-original) it gets ours.
@@ -6541,9 +6362,7 @@ namespace xi12::native
             ActorScheduler actors;
             ~SceneryState() {
                 actors.shutdown();
-#ifdef XI12_ACTOR_HANDOFF
                 actor_color.shutdown();
-#endif
                 color.shutdown();
 #ifdef XI12_SCENE_DEBUG
                 inspection.shutdown();
@@ -6551,47 +6370,8 @@ namespace xi12::native
             }
         };
         std::unique_ptr<SceneryState> scenery_;
-#ifndef XI12_SCENE_DEBUG
-        struct InspectionState {
-            SceneRegistry registry;
-            SceneryRenderer color;
-            SceneDebugView view{registry,color};
-            ~InspectionState() { view.shutdown(); color.shutdown(); }
-        };
-        std::unique_ptr<InspectionState> inspection_;
-        bool inspection_environment_active_=false, inspection_environment_owned_=false;
-        uint32_t inspection_previous_position_slot_=0;
-        WorldCasterLayout inspection_layout_{};
-        TransportCasterLayout inspection_transport_{};
-#endif
-		DirectionalShadows shadows_;
-		SceneWind scene_wind_;   // the ordinary scene's wind; the parked sun map uses the same
-		bool sun_installed_ = false;
-		std::vector<ActorShadowDraw> sun_actor_draws_;
-#ifdef XI12_ACTOR_HANDOFF
-		std::unique_ptr<ActorHandoff> sun_player_shadow_;
-		struct RemoteShadow {
-			std::unique_ptr<ActorHandoff> handoff;
-			uint64_t seen = 0, prepared = UINT64_MAX;
-			bool npc = false;
-		};
-		std::unordered_map<uint32_t, RemoteShadow> sun_remote_shadows_;
-		uint64_t sun_remote_visits_ = 0, sun_remote_draws_ = 0;
-		uint64_t sun_npc_visits_ = 0, sun_npc_draws_ = 0;
-		bool sun_local_caster_ = false, sun_share_skin_ = false, sun_local_prepared_ = false;
-		bool sun_positions_only_ = false;
-		bool sun_depth_appearance_ = false;
-		unsigned sun_share_pose_ = 0;
-		bool sun_remote_enabled_ = false, sun_npc_enabled_ = false;
-		bool sun_initial_pose_ = false;
-#endif
+		SceneWind scene_wind_;   // the ordinary scene's wind
 		bool environment_installed_ = false, torn_down_ = false;
-		bool sun_moon_receivers_ = false, sun_moon_view_active_ = false, sun_moon_projection_active_ = false;
-		bool sun_terrain_precision_ = false, sun_clip_xyw_ = false;
-		bool ff_shadow_bound_ = false, vs_shadow_bound_ = false;
-		D3DMATRIX sun_moon_view_{}, sun_moon_projection_{};
-		DirectX::XMFLOAT4X4 view_to_shadow_{}, clip_to_shadow_{};
-		uint64_t sun_moon_receiver_draws_ = 0, sun_moon_terrain_draws_ = 0;
 		Microsoft::WRL::ComPtr<IDirect3DSurface8> stereo_scene_, stereo_scene_depth_;
 		Microsoft::WRL::ComPtr<IDirect3DSurface8> vr_ui_target_, vr_ui_candidate_;
 		ID3D12PipelineState *stereo_pso_ = nullptr, *panel_pso_ = nullptr, *framegen_layer_pso_ = nullptr;
@@ -6667,8 +6447,6 @@ namespace xi12::native
 		bool has4444_ = false;
 		BOOL cursor_ = FALSE;
 		D3DGAMMARAMP gamma_ = {};
-		PALETTEENTRY palette_[256][256] = {};
-		UINT palette_index_ = 0;
 
 		DWORD rs_[256] = {};
 		DWORD game_fill_ = D3DFILL_SOLID;
@@ -6676,13 +6454,11 @@ namespace xi12::native
 		D3DMATRIX xf_[14] = {};   // view, projection, texture 0-7, world 0-3
 		D3DMATERIAL8 material_ = {};
 		std::vector<LightSlot> lights_;
-#ifdef XI12_ACTOR_HANDOFF
 		std::vector<LightSlot> actor_lights_;
         std::unordered_map<uint64_t,Microsoft::WRL::ComPtr<IDirect3DTexture8>> fade_targets_; // one offscreen per view size (fading bodies)
         std::unordered_map<uint64_t,Microsoft::WRL::ComPtr<IDirect3DTexture8>> glow_targets_; // by size: the picture a body's glow is taken from
         GlowPass glow_pass_;
-        float body_gain_=1,body_own_light_=0;   // the body's pass being drawn (FFVSConstants::body)
-#endif
+        float body_gain_=1,body_own_light_=0,body_flash_=0;   // the body's pass being drawn (FFVSConstants::body)
         const SceneryTarget *independent_view_target_=nullptr;
 		D3DVIEWPORT8 vp_ = {};
 		float clip_[6][4] = {};
@@ -6703,6 +6479,7 @@ namespace xi12::native
 		StateBlock *recording_ = nullptr;
 
 		bool ui_batch_ = cfg_int("native.ui_batch", 1) != 0;
+		uint8_t art_bound_ = 0;   // the bound samplers' stages that read the game's 2D art (screen_art.hpp)
 		UINT ui_count_ = 0;
 		uint64_t ui_quads_ = 0, ui_batches_ = 0;
 		std::array<uint8_t, 256 * 6 * 28> ui_vertices_{};
@@ -6752,12 +6529,11 @@ namespace xi12::native
 	Renderer &renderer_of(Device *d) { return d->renderer(); }
 	const D3DMATRIX &view_of(Device *d) { return d->view_transform(); }
 	IDirect3DDevice8 *iface_of(Device *d) { return d; }
+#ifdef XI12_SCENE_DEBUG
     extern "C" __declspec(dllexport) void __cdecl xi12_scene_overlay() {
-#ifndef XI12_SCENE_DEBUG
-        if (!scene_inspection_poll()) return;
-#endif
         if(play_device) play_device->scene_overlay();
     }
+#endif
 	bool supports_4444(Device *d) { return d->has4444(); }
 
 	HRESULT create_device(Direct3D8 *d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD behavior, D3DPRESENT_PARAMETERS8 *pp, IDirect3DDevice8 **out)
@@ -6773,15 +6549,15 @@ namespace xi12::native
 			return D3DERR_NOTAVAILABLE;
 		}
 		*out = d;
+#ifdef XI12_SCENE_DEBUG
         play_device = d;
-#ifdef XI12_ACTOR_HANDOFF
+#endif
 		active_actor_device = d;
-        if(cfg_int("native.m1_actor_entity",0) || d->bodies_on() || d->has_sun_actor_casters()) {
-            const bool ready=install_actor_client(d->has_sun_actor_casters());
+        if(cfg_int("native.m1_actor_entity",0) || d->bodies_on()) {
+            const bool ready=install_actor_client();
             if(!ready)d->disable_owned_actor_color();
             log("native: actor body observer %s",ready?"enabled":"unavailable");
         }
-#endif
 		if (const int answer = cfg_int("native.visibility_answer", 1); answer == 1 || answer == 2)
 		{
 			log("native: visibility answering %s", install_screen_visibility(d, unsigned(answer), cfg_inspection_int("native.visibility_every_frame", 1) != 0)
@@ -6793,7 +6569,6 @@ namespace xi12::native
 	}
 }
 
-#ifdef XI12_ACTOR_HANDOFF
 namespace xi12::native
 {
 	Device *actor_device() { return active_actor_device; }
@@ -6835,26 +6610,4 @@ namespace xi12::native
 	}
 	void invalidate_actor_pipeline(Device *d) { d->invalidate_actor_pipeline(); }
 
-	bool start_sun_cohort(uint32_t base)
-	{
-		auto *d = actor_device();
-		if (!d || d->cohort_template)
-			return false;
-		auto prototype = std::make_unique<ActorHandoff>(d);
-		if (!prototype->start(base))
-			return false;
-		d->cohort_template = std::move(prototype);
-		return true;
-	}
-
-	void retire_sun_cohort(uint32_t actor)
-	{
-		if (auto *d = actor_device()) {
-			d->retire_remote_sun(actor);
-			if (!actor)
-				d->cohort_template.reset();
-		}
-	}
-
 }
-#endif

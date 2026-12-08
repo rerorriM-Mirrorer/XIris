@@ -1,10 +1,22 @@
 cmake_minimum_required(VERSION 3.15)
-project(xiris-helper LANGUAGES CXX)
+project(xiris-helper LANGUAGES CXX RC)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Build xiris-helper for x64")
 endif()
+# The helper's version details (company, product, version), the same as d3d8.dll's and read from its resource file.
+set(XI12_VERSION_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../d3d8/res/d3d8to9.rc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${XI12_VERSION_SOURCE}")
+file(STRINGS "${XI12_VERSION_SOURCE}" XI12_VERSION_LINE REGEX "^ *FILEVERSION [0-9]+,[0-9]+,[0-9]+,[0-9]+")
+string(REGEX MATCH "[0-9]+,[0-9]+,[0-9]+,[0-9]+" XI12_VERSION_COMMAS "${XI12_VERSION_LINE}")
+if(NOT XI12_VERSION_COMMAS)
+  message(FATAL_ERROR "No FILEVERSION in ${XI12_VERSION_SOURCE}")
+endif()
+string(REPLACE "," "." XI12_VERSION_FILE "${XI12_VERSION_COMMAS}")
+string(REGEX REPLACE "\\.[0-9]+$" "" XI12_VERSION_PRODUCT "${XI12_VERSION_FILE}")
+configure_file(xiris-helper.rc.in "${CMAKE_CURRENT_BINARY_DIR}/xiris-helper.rc" @ONLY)
 # The renderer's 64-bit helper: the look role.
-add_executable(xiris-helper main.cpp look_protocol.hpp look_role.cpp look_role.hpp look_upscale.hpp look_framegen.hpp protocol.hpp)
+add_executable(xiris-helper main.cpp look_protocol.hpp look_role.cpp look_role.hpp look_upscale.hpp look_framegen.hpp protocol.hpp
+  "${CMAKE_CURRENT_BINARY_DIR}/xiris-helper.rc")
 target_compile_features(xiris-helper PRIVATE cxx_std_17)
 target_compile_definitions(xiris-helper PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(xiris-helper PRIVATE d3d12 dxgi dxguid d3dcompiler)
@@ -41,12 +53,32 @@ if(XI12_DXC)
   add_custom_command(OUTPUT "${XI12_SUN_SHAFTS_HEADER}"
     COMMAND "${XI12_DXC}" -T cs_6_5 -E shafts -O3 -Fh "${XI12_SUN_SHAFTS_HEADER}" -Vn kLookSunShaftsCs "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
     DEPENDS look_sun.hlsl look_lamps.hlsli VERBATIM)
+  # Without rays (look_maps.hpp): the sun pass and light shafts' walk asking the shadow maps (look_sun.hlsl built with
+  # SHADOW_MAPS, shader model 6.0, so a card without ray tracing can run them), and the maps' own drawing (look_maps.hlsl).
+  set(XI12_MAPS_HEADERS)
+  foreach(entry main shafts)
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/look_sun_maps_${entry}_cs.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${XI12_DXC}" -T cs_6_0 -E ${entry} -O3 -D SHADOW_MAPS -Fh "${header}" -Vn kLookSunMaps_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_sun.hlsl"
+      DEPENDS look_sun.hlsl look_lamps.hlsli VERBATIM)
+    list(APPEND XI12_MAPS_HEADERS "${header}")
+  endforeach()
+  foreach(pair solid:vs card:vs cut:ps body:vs body_cut:ps)
+    string(REPLACE ":" ";" pair "${pair}")
+    list(GET pair 0 entry)
+    list(GET pair 1 stage)
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/look_maps_${entry}_${stage}.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${XI12_DXC}" -T ${stage}_6_0 -E ${entry} -O3 -Fh "${header}" -Vn kLookMaps_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_maps.hlsl"
+      DEPENDS look_maps.hlsl VERBATIM)
+    list(APPEND XI12_MAPS_HEADERS "${header}")
+  endforeach()
   # Soft shadow edges' programs (look_soft.hlsl), the same way.
   set(XI12_SOFT_HEADERS)
   foreach(entry tidy spread across occlude_across compose air)
     set(header "${CMAKE_CURRENT_BINARY_DIR}/look_soft_${entry}_cs.h")
     add_custom_command(OUTPUT "${header}"
-      COMMAND "${XI12_DXC}" -T cs_6_5 -E ${entry} -O3 -Fh "${header}" -Vn kLookSoft_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_soft.hlsl"
+      COMMAND "${XI12_DXC}" -T cs_6_0 -E ${entry} -O3 -Fh "${header}" -Vn kLookSoft_${entry} "${CMAKE_CURRENT_SOURCE_DIR}/look_soft.hlsl"
       DEPENDS look_soft.hlsl VERBATIM)
     list(APPEND XI12_SOFT_HEADERS "${header}")
   endforeach()
@@ -68,7 +100,7 @@ if(XI12_DXC)
       DEPENDS look_clean.hlsl VERBATIM)
     list(APPEND XI12_CLEAN_HEADERS "${header}")
   endforeach()
-  target_sources(xiris-helper PRIVATE look_scene.cpp look_scene.hpp look_bodies.cpp look_bodies.hpp "${XI12_SUN_HEADER}" "${XI12_SUN_LAMPS_HEADER}" "${XI12_SUN_AO_HEADER}" "${XI12_SUN_SHAFTS_HEADER}" ${XI12_BOUNCE_HEADERS} ${XI12_SOFT_HEADERS} ${XI12_CLEAN_HEADERS})
+  target_sources(xiris-helper PRIVATE look_scene.cpp look_scene.hpp look_bodies.cpp look_bodies.hpp look_maps.cpp look_maps.hpp look_map_axes.hpp ${XI12_MAPS_HEADERS} "${XI12_SUN_HEADER}" "${XI12_SUN_LAMPS_HEADER}" "${XI12_SUN_AO_HEADER}" "${XI12_SUN_SHAFTS_HEADER}" ${XI12_BOUNCE_HEADERS} ${XI12_SOFT_HEADERS} ${XI12_CLEAN_HEADERS})
   target_include_directories(xiris-helper PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(xiris-helper PRIVATE XI12_SUN=1)
   message(STATUS "xiris-helper: the sun pass on (dxc ${XI12_DXC})")

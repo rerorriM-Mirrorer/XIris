@@ -48,6 +48,16 @@ int main() {
     put64(names, 0x1234), put64(names, 77);
     CHECK(!ix.read(names) && ix.read(names, "XMNM") && ix.find(0x1234, map) && map == 77);
 
+    // A specific piece takes precedence. Another model using the same texture takes the texture's class.
+    std::vector<uint8_t> labels{'X', 'M', 'L', 'B'};
+    put32(labels, 2);
+    put64(labels, 0x1234), put64(labels, 1);
+    put64(labels, 0x137c37988b5ec8a2ull), put64(labels, 3);
+    CHECK(ix.read(labels, "XMLB"));
+    CHECK(ix.find_surface(0x1234, "fixture         ", map) && map == 3);
+    CHECK(ix.find_surface(0x1234, "another         ", map) && map == 1);
+    CHECK(!ix.find_surface(0x5678, "fixture         ", map));
+
     // A map file: 8 x 8 with two levels (8 x 8, 4 x 4): 4 + 1 blocks of 16 bytes for each map.
     std::vector<uint8_t> vmat{'V', 'M', 'A', 'T'};
     for (uint32_t v : {1u, 8u, 8u, 2u}) put32(vmat, v);
@@ -60,6 +70,10 @@ int main() {
     vmat[16] = 2;
     vmat.pop_back();
     CHECK(!f.read(vmat));   // cut short
+    // 20 bytes that say 65536 x 65536: in the 32-bit game that level's size wraps to 0, so only the side limit refuses it.
+    std::vector<uint8_t> huge{'V', 'M', 'A', 'T'};
+    for (uint32_t v : {1u, 65536u, 65536u, 1u}) put32(huge, v);
+    CHECK(!f.read(huge));
     CHECK(material_path(L"C:\\pack", 0x12ab00ull << 40) == L"C:\\pack\\maps\\12\\12ab000000000000.vmat");
     std::printf("material maps: %u checks passed\n", checks);
     return 0;

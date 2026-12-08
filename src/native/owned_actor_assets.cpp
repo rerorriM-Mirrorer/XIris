@@ -154,8 +154,12 @@ bool capture_owned_actor_vertices(OwnedActorPart &part, uint32_t raw, uint32_t b
     return true;
 }
 std::shared_ptr<OwnedActorAssets> capture_owned_actor_assets(uint32_t model, uint32_t manager,
-    uint32_t textures, uint32_t default_factor, const char **cause) {
-    const auto refuse = [&](const char *why) -> std::shared_ptr<OwnedActorAssets> { if (cause) *cause = why; return {}; };
+    uint32_t textures, uint32_t default_factor, const char **cause, bool *lasting) {
+    const auto refuse = [&](const char *why, bool by_its_data = false) -> std::shared_ptr<OwnedActorAssets> {
+        if (cause) *cause = why;
+        if (lasting) *lasting = by_its_data;
+        return {};
+    };
     if (!model) return refuse("no model");
     if (rd(model + 4)) return refuse("linked model (mount/attachment chain)");
     // Only a guard against a damaged part list: an offline sweep of every model file finds up to
@@ -174,7 +178,8 @@ std::shared_ptr<OwnedActorAssets> capture_owned_actor_assets(uint32_t model, uin
         if (kind == 1) {
             if (assets->parts.size() == most_parts) return refuse("more than 64 mesh parts");
             auto &part = assets->parts.emplace_back();
-            if (const char *why = capture_owned_cloth_part(part, raw, node, ordinary_declaration)) return refuse(why);
+            if (const char *why = capture_owned_cloth_part(part, raw, node, ordinary_declaration))
+                return refuse(why, (read<uint8_t>(raw + 0x34) & 1) != 0);   // (mirrored cloth is never taken)
             const auto bind = [](void *context, uint32_t address) -> uint64_t {
                 auto &textures = *static_cast<std::vector<Microsoft::WRL::ComPtr<IDirect3DBaseTexture8>> *>(context);
                 auto *texture = reinterpret_cast<IDirect3DBaseTexture8 *>(address);
@@ -186,7 +191,7 @@ std::shared_ptr<OwnedActorAssets> capture_owned_actor_assets(uint32_t model, uin
             ++assets->cloth_parts;
             continue;
         }
-        if (kind) return refuse("unknown mesh kind");
+        if (kind) return refuse("unknown mesh kind", true);
         const auto buffer = rd(raw + 0x5e);
         if (!buffer) return refuse("mesh buffers not built yet");
         if (rd(buffer + 0x38) != 8) return refuse("unexpected mesh buffer format");
@@ -212,7 +217,7 @@ std::shared_ptr<OwnedActorAssets> capture_owned_actor_assets(uint32_t model, uin
         part.recipes = resolve_recipes(raw, textures, 0, bind, &part.textures, 0, true, default_factor, light_gain, false, &recipe_cause, &recipe_detail, &carried_texture);
         if (part.recipes.empty()) {
             char text[160]; snprintf(text, sizeof text, "%s (code 0x%x, mesh part %zu)", recipe_cause, recipe_detail, assets->parts.size());
-            return refuse(scene_cause(text));
+            return refuse(scene_cause(text), recipe_detail != 0);   // (a code: a record of the mesh's own that we do not read)
         }
         if (assets->parts.size()==1 && part.one==3 && !part.two && part.recipes.size()==1 &&
             read<uint8_t>(raw+0x32)==128 && counter_proxy_vertices(read<const void *>(buffer+0x6e))) {

@@ -14,9 +14,11 @@ namespace xi12::panel {
 using Values = std::unordered_map<std::string, std::string>;
 double num(const Values &v, const std::string &key);   // the value as a number, 0 when absent or not a number
 
-// A choice's or a view's entry: its value and label; a view's also its `view` word and, on the first of a group, the group's name.
-struct Item { double value; std::string label, word, group; };
-enum class Kind { Toggle, Slider, Choice, Heading, State, Modes, View, Button };
+// A choice's or a view's entry: its value and label; a view's also its `view` word and, on the first of a group, the group's
+// name. `off`: shown, not to be picked (a lighting mode this card cannot run).
+struct Item { double value; std::string label, word, group; bool off = false; };
+// Fold: a section's fine-tune settings, folded away; the rows marked `fine` after it are in it.
+enum class Kind { Toggle, Slider, Choice, Heading, State, Modes, View, Button, Fold };
 using Set = std::function<void(const std::string &key, const std::string &value)>;   // a change, as the player's (sent, saved)
 using Send = std::function<void(const std::string &line)>;                           // a renderer command, as it is
 struct Row {
@@ -35,15 +37,30 @@ struct Row {
     std::string vr_note;       // a note in the headset
     bool headset = false;      // one of the headset's own settings (needs headset_ready)
     bool check = false;        // a diagnostic: sent, never saved
+    bool rays = false;         // needs ray tracing: greyed while shadow maps stand in for it (rows() marks whole tabs too)
+    bool any_card = false;     // works without ray tracing and our own light: never greyed for them by rows()
     std::string note;          // the line under it, worked out by rows()
+    bool fine = false;         // in the fold before it (Kind::Fold)
+    bool pair = false;         // a switch drawn beside the one before it
+    bool reset = false;        // changed from its default: the reset mark beside it (rows())
     std::function<void(const Set &, const Send &)> act;   // Button
 };
 
 struct Tab { std::string word, title; bool vr = false; };
-const std::vector<Tab> &tabs();
-int tab_of(const std::string &word);   // the tab a word opens (old words too: "upscaling", "pt"...), its index in tabs(); -1 if none
-// The rows of a tab from the values, each with `off` and `note` worked out; States without text are left out.
+const std::vector<Tab> &tabs();      // the first, "lighting", is the chosen lighting mode's (shown unless it is Off)
+const std::vector<Tab> &subtabs();   // the lighting tab's own; "quality" only with path tracing
+// The tab a word opens (old words too: "upscaling", "pt"...), its index in tabs(), and in `sub` the lighting tab's own
+// (its index in subtabs(), else -1); -1 if none.
+int tab_of(const std::string &word, int *sub = nullptr);
+// The rows of a tab or a lighting tab's own from the values, each with `off`, `note`, `pair` and `reset` worked out; States
+// without text are left out. "top": what is over the tabs (XIris Graphics, Lighting, Quality).
 std::vector<Row> rows(const std::string &tab, const Values &v);
+// The lighting chosen (0 Off, 1 Shadow Maps, 2 Ray Tracing, 3 Path Tracing), from the sun's, shadow maps' and path
+// tracing's switches; the settings that choose one, in the order they are set; and its name.
+int lighting(const Values &v);
+std::vector<std::pair<std::string, std::string>> lighting_keys(int mode);
+std::string lighting_name(int mode);
+bool changed(const Values &v, const std::string &key);   // a remembered setting away from its default (default_<key>)
 
 // The renderer command that sets a setting to a value (as the renderer reports it: "1", "0.500"); empty for a key without one.
 std::string command(const std::string &key, const std::string &value);

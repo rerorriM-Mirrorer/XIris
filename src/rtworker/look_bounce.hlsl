@@ -93,6 +93,8 @@ cbuffer job : register(b0) {
     float4 water_box[16];    // the water's surface (water_set.x pieces, 16 at most): each one's box on the ground (min
     float4 water_height[4];  // x, min z, max x, max z) and its height in the world (one a component); water_set.y: its
     float4 water_set;        // mirror's strength (0: none)
+    float4 cave;             // x: how much of the zone's light is a cave's fixed one (the game's own marker), 0 the sun and moon
+                             // to 1: every spot counts that much closed in for the game's light made ours (tune.y)
 };
 #include "look_lamps.hlsli"   // the lamps and torches, as the picture has them (b1; the meters' dial: lamp_more.y)
 #include "look_bounce_read.hlsli"
@@ -242,7 +244,7 @@ float3 sky_from(float3 way) { return sky.rgb * saturate(0.5 - 8 * way.y); }
 // `given`: that light, for a spot facing `facing` of colour `colour` on a piece whose game light is `fill`, where the meters
 // hold `met` and see `open` of the sky (path tracing's bounces send it too).
 float3 fill_given(float3 facing, float3 colour, uint2 fill, float4 met, float open) {
-    const float closed = tune.y * bounce_closed(met, open, tune.z);
+    const float closed = tune.y * max(bounce_closed(met, open, tune.z), cave.x * met.a);   // (in a cave every known spot)
     float3 given = closed * float3(fill.x & 255, (fill.x >> 8) & 255, (fill.x >> 16) & 255) / 127.5 * saturate(1 - colour * sun_colour.w);
     if (fill.y)
         given -= closed * colour * sun_colour.w *
@@ -266,7 +268,8 @@ float3 spot_light(float3 at, float3 facing, float3 colour, float t, uint2 fill) 
     // Lamps and torches: each one within reach lights the spot as the game's own lamps light (its colour times its
     // power over the distance squared, and never more than 1 of its brightest colour, as the game's lit corners are capped),
     // fading out toward the end of its reach where the game cuts it off, and only where nothing stands between. The
-    // ray stops 1 unit short of the light's point, which often sits inside its own lamp's model.
+    // ray stops 1 unit short of the light's point, which often sits inside its own lamp's model (lamp_stop: a crystal's
+    // light, as wide as the crystal, at its edge).
     // (Those that can reach the spot: the wide ones and its world column's, look_lamps.hlsli.)
     const LampWalk walk = lamp_walk(at);
     const float lamp_dial = asfloat(lamp_more.y);
@@ -279,7 +282,8 @@ float3 spot_light(float3 at, float3 facing, float3 colour, float t, uint2 fill) 
         const float3 way = to / max(d, 1e-4);
         const float toward_lamp = dot(facing, way);
         if (toward_lamp <= 0) continue;
-        if (d > 1.05 && shaded(at + facing * (0.02 + 0.002 * t), way, d - 1)) continue;
+        const float stop = lamp_stop(i);
+        if (d > stop + 0.05 && shaded(at + facing * (0.02 + 0.002 * t), way, d - stop)) continue;
         const float edge = d / reach, window = saturate(1 - edge * edge * edge * edge);
         float3 gives = lamp_colour[i].rgb * (toward_lamp * window * window / max(d2, 1e-2));
         light += lamp_dial * gives / max(1, max(gives.r, max(gives.g, gives.b)));   // (its own colour kept)
@@ -408,7 +412,7 @@ void meters(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         // as the game lights a surface by it: a floor under a light from above takes all of it, a wall or a character's
         // back none (from all round, it lit them with the whole room: the Metalworks' lift car 78 against the game's 48).
         if (!buried && tune.y > 0 && shine_all.w > 0 && dot(aim_all.xyz, aim_all.xyz) > 0)
-            light += tune.y * (1 - smoothstep(0, tune.z, open)) * shine_all.rgb / shine_all.w *
+            light += tune.y * max(1 - smoothstep(0, tune.z, open), cave.x) * shine_all.rgb / shine_all.w *
                      max(dot(n, normalize(aim_all.xyz)), 0);
         if (!fresh) light = lerp(held.rgb, light, tune.x);
         light_out[light_square + px] = float4(light, open);
@@ -609,29 +613,30 @@ static float3 truth_card = 0;
 float3 truth_off(float3 face, float3 l, bool along) {
     return any(truth_card != 0) ? (dot(truth_card, l) < 0 ? -truth_card : truth_card) : along ? l : face;
 }
-bool truth_glass_body(uint i, float gap) { return truth_glass && lamp_more.w != 0 && gap <= asfloat(lamp_more.w); }
+bool truth_glass_body(float gap) { return truth_glass && lamp_more.w != 0 && gap <= asfloat(lamp_more.w); }
 // A spell's ball of light (look_lamps.hlsli's spell_ball) on a character's pixel (truth_character, set by truth_pixel for
 // its own point; a bounce's point never): lit whichever way it faces, and a ray answers only for the share beyond it.
 static bool truth_character = false;
 float truth_spell_ball(uint i, float gap) { return truth_character ? spell_ball(i, gap) : 0; }
-float3 truth_lamp_gives(uint i, float3 p, float3 n, float3 face, bool along, float lift = 0) {
+float3 truth_lamp_gives(uint i, float3 p, float3 n, float3 face, bool along) {
     const float3 to = lamp_at[i].xyz - p;
     const float d2 = dot(to, to), reach = lamp_at[i].w;
     if (d2 >= reach * reach) return 0;
     const float gap = sqrt(d2);
     const float3 way = to / max(gap, 1e-4);
-    const bool body = truth_glass_body(i, gap);
+    const bool body = truth_glass_body(gap);
     const float ball = truth_spell_ball(i, gap);
     const float toward = body ? 1 : max(dot(n, way), ball);
     if (toward <= 0 || (!body && !along && dot(face, way) <= 0)) return 0;
     const float edge = gap / reach, window = saturate(1 - edge * edge * edge * edge);
     const float3 gives = lamp_colour[i].rgb * (window * window / (body ? max(max(lamp_colour[i].r, max(lamp_colour[i].g, lamp_colour[i].b)), 1e-4)
                                                                      : max(d2, 1e-2) / toward));
-    return gives / max(1, max(gives.r, max(gives.g, gives.b))) * (ball > 0 ? spell_ball_share(i, ball, dot(n, way)) : 1);
+    return gives / max(1, max(gives.r, max(gives.g, gives.b))) * (ball > 0 ? spell_ball_share(i, ball) : 1);
 }
 bool truth_lamp_blocked(uint i, float3 p, float3 face, float lift, bool along, float body_gap, inout uint rng, uint own = 0xFFFFFFFF) {
     const float3 to = lamp_at[i].xyz - p;
-    if (length(to) <= 1.05 + lift || truth_glass_body(i, length(to))) return false;
+    const float stop = lamp_stop(i);
+    if (length(to) <= stop + 0.05 + lift || truth_glass_body(length(to))) return false;
     // (inside a spell's ball, free by its share: on the mean, the ball's share plus the rest as the ray finds it)
     const float ball = truth_spell_ball(i, length(to));
     if (ball > 0)
@@ -639,10 +644,13 @@ bool truth_lamp_blocked(uint i, float3 p, float3 face, float lift, bool along, f
     const float3 target = to + truth_ball(0.5 * lamp_colour[i].w, rng);
     const float far = length(target);
     const float3 aim = target / max(far, 1e-4);
-    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, far - 1 - lift, body_gap, rng, own);
+    // (a light wider than its 1-unit stop, a crystal's: the ray ends where it enters the light's ball, on its way to the
+    // point picked within it)
+    const float toward = dot(to, aim), enter = toward - sqrt(max(stop * stop - (dot(to, to) - toward * toward), 0));
+    return truth_blocked(p + truth_off(face, aim, along) * lift, aim, (stop > 1 ? enter : far - 1) - lift, body_gap, rng, own);
 }
 float3 truth_lamp(uint i, float3 p, float3 n, float3 face, float lift, bool along, float body_gap, inout uint rng, uint own = 0xFFFFFFFF) {
-    const float3 gives = truth_lamp_gives(i, p, n, face, along, lift);
+    const float3 gives = truth_lamp_gives(i, p, n, face, along);
     return any(gives > 0) && !truth_lamp_blocked(i, p, face, lift, along, body_gap, rng, own) ? gives : 0;
 }
 // Two picks from one walk over the lamps: each pick its own draw at each lamp, so each takes a lamp by the same odds as a
@@ -653,7 +661,7 @@ float3 truth_lamps_two(LampWalk walk, float3 p, float3 n, float3 face, float lif
     uint a = 0, b = 0;
     for (uint k = 0; k < walk.count; ++k) {
         const uint i = lamp_of(walk, k);
-        const float3 gives = truth_lamp_gives(i, p, n, face, along, lift);
+        const float3 gives = truth_lamp_gives(i, p, n, face, along);
         const float w = gives.r + gives.g + gives.b;
         if (!(w > 0)) continue;
         all += gives;
@@ -684,7 +692,7 @@ float3 truth_lamps_picked(LampWalk walk, uint picks, float3 p, float3 n, float3 
         all = 0;
         for (uint k = 0; k < walk.count; ++k) {
             const uint i = lamp_of(walk, k);
-            const float3 gives = truth_lamp_gives(i, p, n, face, along, lift);
+            const float3 gives = truth_lamp_gives(i, p, n, face, along);
             const float w = gives.r + gives.g + gives.b;
             if (!(w > 0)) continue;
             all += gives;
@@ -1052,7 +1060,23 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     // between them at random, too unlike from one pixel and frame to the next for the grain remover while the camera
     // moved (trees and grass flickered walking, and stood steady standing still).
     const bool steady = cached && marked && !character;
-    for (uint k = 0; k < (steady || closed ? 0 : bounces); ++k) {
+    // Contact shading: its own rule, look_sun.hlsl's ao_pixel, at its strength and reach, by a short ray of its own aimed
+    // round the true face, as that one's is. (Round the smooth normal, as the light's rays go, it leaned out of a crease on
+    // rounded rock: a cave's creases took a third of ray tracing's shading.) As there, only the nearest SOLID thing closes
+    // a spot in: leaves and blades, met at random each frame and swaying, made a trunk's light come and go.
+    if (traced_dials.x > 0 && traced_dials.y > 0 && !steady && !closed) {
+        const float3 way = truth_cosine(face, rng);
+        const float3 from = p + (marked ? way : face) * lift;
+        const Spot s = nearest(from, way, traced_dials.y, PICTURE_RAYS, plant);
+        float body;
+        float3 tint;
+        const float closing = truth_body(from, way, marked ? 0.25 : 0.05, s.met ? s.t : traced_dials.y, body, tint) ? body : s.sight;
+        if (closing < traced_dials.y) {
+            const float far = closing / traced_dials.y;
+            open = 1 - traced_dials.x * (1 - far * far);
+        }
+    }
+    for (uint k = 0; k < (steady || closed || mirror_only ? 0 : bounces); ++k) {
         float3 way = truth_cosine(facing, rng);
         if (!along && dot(way, side) <= 0) way = reflect(way, side);   // never into its own face
         const float3 from = at + (along ? way : side) * off;
@@ -1062,21 +1086,16 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
         float body;
         float3 tint;
         const bool figure = truth_body(from, way, !k && marked ? 0.25 : 0.05, s.met ? s.t : 4000, body, tint);
-        // (the least light's corners: contact shading's own rule, look_sun.hlsl's ao_pixel, at its strength and reach;
-        // as there, only the nearest SOLID thing closes a spot in: leaves and blades, met at random each frame and swaying,
-        // made a trunk's light come and go under path tracing)
-        const float closing = figure ? body : s.sight;
-        if (!k && traced_dials.y > 0 && closing < traced_dials.y) {
-            const float far = closing / traced_dials.y;
-            open = 1 - traced_dials.x * (1 - far * far);
-        }
-        if (mirror_only) break;   // (the first ray only for the least light's corners)
         if (figure) {
             bounced += through * tint * sun_colour.w * bounce_read(from + way * body, -way, -way).rgb;
             break;
         }
         if (!s.met) {
             bounced += through * truth_sky(way);
+            // In a cave (the game's fixed light) the sky gives nothing, and the light comes from all round: a ray that
+            // reaches it brings the meters' light where it left, as today's picture takes it (an open deck under a
+            // fixed light went black: only rays that met something brought the game's light).
+            if (cave.x > 0) bounced += through * cave.x * bounce_read(at, facing, side).rgb;
             break;
         }
         if (s.back) break;   // the inside of a wall or of the ground: no light
@@ -1095,7 +1114,7 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
             // directional game light, from that light's way, where the pixel sees no open sky (a floor under a light
             // from above: all of it)
             if (!k && s.fill.y)
-                bounced += tune.y * (1 - smoothstep(0, tune.z, sky)) *
+                bounced += tune.y * max(1 - smoothstep(0, tune.z, sky), cave.x) *
                            float3((s.fill.y >> 16) & 31, (s.fill.y >> 21) & 63, s.fill.y >> 27) / float3(31, 63, 31) * 2 *
                            max(dot(n, bounce_unoct(float2(s.fill.y & 255, (s.fill.y >> 8) & 255) / 255 * 2 - 1)), 0);
         }
@@ -1105,7 +1124,10 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
             here += sun_colour.w * bounce_read(at, facing, side).rgb;
         bounced += through * here;
     }
-    bounced = least.w * min(bounced, 8);   // (a rare ray that finds a lamp at arm's length must not blind)
+    // Contact shading on all the bounced light, as ray tracing takes it off all but the sun; never on the sun, moon or
+    // lamps on the pixel itself (`direct`, `sunlit`). (On the meters' share alone, covered streets' corners hardly changed:
+    // most of their light from all round is traced.)
+    bounced = least.w * min(open * bounced, 8);   // (a rare ray that finds a lamp at arm's length must not blind)
     if (bounces_only) bounced /= 1 - mirror_odds;
     if (steady) bounced = held;
     const float3 lifted = open * max(least.rgb - held, 0);
@@ -1117,8 +1139,10 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     case 4: light = max(held, least.rgb); break;
     }
     // A character's pixel (marked, and no card of its own stored at its depth: look_sun.hlsl's card_at) at the
-    // characters' dial.
-    if (character) light *= asfloat(traced_job.z);
+    // characters' dial, the sun's or moon's share below too. Its traced light at 1.3 times the dial: the game lights a
+    // character by a copy of the sun about 1.3 times the world's, so the dial's 1 keeps it as bright as today's picture.
+    const float body = character ? asfloat(traced_job.z) : 1;
+    if (character) light *= 1.3 * body;
     float mirror = 0;
     float3 seen = 0;
     // Water over this pixel (truth_water): what the game draws of the water stays (its plane, and its moving water laid
@@ -1155,7 +1179,7 @@ bool truth_pixel(uint2 px, inout uint rng, uint bounces, bool cached, out float3
     colour = lerp(float3((f >> 16) & 255, (f >> 8) & 255, f & 255) / 255, own * light * (1 - mirror) + mirror * seen, keep);
     if (inside > 0 && !traced_job.y) colour = lerp(colour, max(truth_base(px) - term, 0) + keep * own * by_lamps, inside);
     if (glowing > 0 && !traced_job.y) colour = lerp(colour, max(truth_base(px) - term, 0), glowing);   // (its own light, as drawn)
-    if (traced_job.y <= 1) colour += sunlit * (1 - mirror);   // (the share is in the picture's units, fogged already)
+    if (traced_job.y <= 1) colour += sunlit * (1 - mirror) * body;   // (the share is in the picture's units, fogged already)
     albedo = lerp(0.5, 0.5 * own * (1 - mirror), keep);
     specular = mirror > 0 ? mirror * keep : truth_specular(0.04, 1, dot(n, toward));
     normal = n;

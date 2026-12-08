@@ -21,7 +21,8 @@ void shutdown();
 // none shows (nothing is drawn or read then).
 ImDrawData *frame(unsigned width, unsigned height);
 // "panel ..." (xi12_look_command, without "panel"): 1 when understood. Done at the next frame, whatever thread asks.
-//   ""  open or close         "on", "off"            "<tab word>"  open on a tab ("sun", "pt", "vr", ...)
+//   ""  open or close         "hide"  close          "<tab word>"  open on a tab ("sun", "pt", "vr", ...)
+//   "on", "off" (or "graphics on|off"), "cel on|off", "pt on|off", "preset off|low|medium|high|ultra": that setting, kept
 //   "fps"  the FPS counter    "character <name>"     the character logged in (their saved settings)
 //   "import <folder>"  the settings an older add-on saved there (settings.txt, characters\*.txt), where none are here yet
 int command(const char *words);

@@ -1,5 +1,7 @@
 #include "scenery_assets.hpp"
+#include "left_models.hpp"
 #include "xi.hpp"
+#include <chrono>
 #include <cmath>
 #include <cfloat>
 #include <cstdint>
@@ -22,6 +24,19 @@ bool finite(const DirectX::XMFLOAT3 &v) { return std::isfinite(v.x) && std::isfi
 inline bool finite_bits(float v) { uint32_t u; std::memcpy(&u, &v, 4); return (u & 0x7f800000u) != 0x7f800000u; }
 bool retained(const BufferStore &b) { return !b.dynamic && b.size && b.shadow.size() == b.size; }
 }
+LeftModels &left_models() {
+    static LeftModels session;
+    static const bool read = [] {
+        session.names = LeftModels::parse(cfg("native.leave_models", ""));
+        std::string list;
+        for (const auto &n : session.names) list += (list.empty() ? "" : ", ") + n;
+        if (!list.empty()) log("native: models left to the game's own drawing (native.leave_models): %s", list.c_str());
+        return true;
+    }();
+    (void)read;
+    return session;
+}
+double left_models_clock() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 unsigned scenery_pose(unsigned count, float phase) {
     if (!count || !finite_bits(phase)) return UINT_MAX;
     // The game's own phase passes 1 by up to about 0.002 at the end of a sway (issue 15, La Theine Plateau): the last
@@ -398,7 +413,9 @@ bool refresh_scenery_textures(SceneryAsset &asset, const WorldCasterLayout &w, c
     if (bound.size() != asset.surfaces.size()) return false;
     for (size_t i = 0; i < bound.size(); ++i) {
         asset.surfaces[i].texture = bound[i].first; asset.surfaces[i].normal_map = bound[i].second;
-        asset.surfaces[i].texture_identity = identities[i]; asset.surfaces[i].water_sheet = sheets[i];
+        auto &surface = asset.surfaces[i];
+        if (surface.texture_identity != identities[i]) surface.label = material_label(identities[i], asset.name);
+        surface.texture_identity = identities[i]; surface.water_sheet = sheets[i];
     }
     asset.pending_texture_slots = std::move(pending);
     return true;
@@ -409,6 +426,7 @@ std::shared_ptr<SceneryAsset> read_scenery_asset(uintptr_t a, const WorldCasterL
     if (!a || !l.instance) return fail("missing asset or unqualified scenery layout");
     result->kind = rd<uint32_t>(a + w.cutout.asset_kind);
     text_at(a + 8, result->name, 16);
+    if (left_models().left(result->name)) return fail("left to the game's own drawing (native.leave_models)");
 #ifdef XI12_SCENE_DEBUG
     memcpy(result->header_bytes.data(), reinterpret_cast<const void *>(a), result->header_bytes.size());
 #endif
@@ -477,6 +495,7 @@ std::shared_ptr<SceneryAsset> read_scenery_asset(uintptr_t a, const WorldCasterL
             if ((base && base->GetType() != D3DRTYPE_TEXTURE) || (normal && normal->GetType() != D3DRTYPE_TEXTURE)) return fail("unsupported scenery texture type");
             ScenerySurface surface; surface.texture = base; surface.normal_map = normal; surface.bump = bump;
             surface.texture_identity = base ? scenery_texture_identity(rd<uintptr_t>(part + l.texture)) : 0;
+            surface.label = material_label(surface.texture_identity, result->name);
             surface.water_sheet = base && scenery_texture_water(rd<uintptr_t>(part + l.texture));
             surface.blend = rd<int16_t>(part + w.mesh_blend) != 0; surface.two_sided = rd<int16_t>(part + l.two_sided) != 0;
             surface.vertices.resize(vertices);
@@ -531,6 +550,14 @@ std::shared_ptr<SceneryAsset> read_scenery_asset(uintptr_t a, const WorldCasterL
         }
     }
     result->covered = true; result->empty = result->surfaces.empty();
+    // Issue 46: each model as it becomes ours, once by name, with `dred = 1` (the setting for a lost graphics card).
+    static const bool name_models = cfg_int("dred") != 0;
+    if (left_models().joined(result->name, left_models_clock()) && name_models) {
+        size_t vertices = 0, indices = 0;
+        for (const auto &s : result->surfaces) { vertices += s.vertices.size(); indices += s.indices.size(); }
+        log("native: model taken over: '%.*s' (%s), %zu surfaces, %zu vertices, %zu indices", int(LeftModels::trimmed(result->name).size()),
+            result->name, plain_stream ? "furniture family" : "scenery", result->surfaces.size(), vertices, indices);
+    }
     if (result->empty) result->bounds = {};
     result->reason = result->empty ? "verified zero drawable primitives" : "all scenery surfaces resident and retained";
     return result;

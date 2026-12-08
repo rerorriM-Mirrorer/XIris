@@ -1,0 +1,78 @@
+name: Something is wrong
+description: A crash, a wrong picture, a slowdown, or something that stopped working.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. The log is what lets us find the cause: `xiris.log` sits beside `d3d8.dll` in your game folder.
+        Please attach it as it is after the fault happened, before starting the game again.
+  - type: input
+    id: version
+    attributes:
+      label: XIris version
+      description: The first line of xiris.log names it, and so does the settings panel.
+      placeholder: "1.0.10"
+    validations:
+      required: true
+  - type: dropdown
+    id: launcher
+    attributes:
+      label: How you start the game
+      options:
+        - Ashita 4
+        - Windower 4
+        - Something else (say which below)
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Where you play
+      description: Retail, or the name of the private server.
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card
+      placeholder: "RTX 4070, RX 9070, Arc B580 ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Proton or Wine)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, what you expected, and where in the game (zone and spot, time of day if it is about light).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: If you know. "Every time I zone into ..." is enough.
+  - type: upload
+    id: log
+    attributes:
+      label: xiris.log
+      description: From beside d3d8.dll. Zip it if it is large. A crash also leaves xiris-helper.log there; add it if it exists.
+    validations:
+      required: true
+      accept: ".log,.txt,.zip"
+  - type: upload
+    id: pictures
+    attributes:
+      label: Pictures or a clip
+      description: For anything about how it looks, a picture says the most.
+    validations:
+      required: false

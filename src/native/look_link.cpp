@@ -9,6 +9,9 @@ void log(const char *fmt, ...);   // the renderer's log (src/front); the offline
 
 namespace xi12::native {
 namespace {
+// First-use driver compilation can take as long as opening a new set of pictures. The game can still draw while either is pending.
+constexpr ULONGLONG kSetupTimeoutMs = 60000;
+
 // (`slices`: an array of that many; `clear`: a render target's own clear value, its fast clear.)
 HRESULT make_shared(ID3D12Device *dev, DXGI_FORMAT format, UINT width, UINT height, D3D12_RESOURCE_FLAGS flags,
                     const wchar_t *name, Microsoft::WRL::ComPtr<ID3D12Resource> &out, HANDLE &handle, UINT16 slices = 1,
@@ -178,10 +181,12 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
         PROCESS_INFORMATION process{};
         // The helper's alone: copied into its environment, then cleared (no later child of the game inherits it).
         SetEnvironmentVariableW(L"XI12_LOOK_TIMES", times_ ? L"1" : nullptr);
+        SetEnvironmentVariableW(L"XI12_FSR_FG", fsr_framegen_.empty() ? nullptr : fsr_framegen_.c_str());
         const BOOL created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                                             nullptr, nullptr, &startup, &process);
         const DWORD error = GetLastError();
         SetEnvironmentVariableW(L"XI12_LOOK_TIMES", nullptr);
+        SetEnvironmentVariableW(L"XI12_FSR_FG", nullptr);
         if (!created) {
             hr = HRESULT_FROM_WIN32(error);
             missing_ = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
@@ -225,9 +230,10 @@ void LookLink::poll() {
             GetExitCodeProcess(process_, &code);
             other_version_ = code == look::exit_other_version;
             fail("the helper ended at start (exit code %lu%s)", code, other_version_ ?
-                 ": xiris-helper.exe and d3d8.dll are from different XIris versions; copy both from one download" : "");
-        } else if (GetTickCount64() - started_ > 15000) {
-            fail("no Ready from the helper within 15 seconds");
+                 ": xiris-helper.exe and d3d8.dll are from different XIris versions; copy both from one download" :
+                 ": the last \"start:\" line in xiris-helper.log names the step it stopped in");
+        } else if (GetTickCount64() - started_ >= kSetupTimeoutMs) {
+            fail("no Ready from the helper within 60 seconds");
         }
     } else if (state_ == Ready || record_) {
         check(own_->GetCompletedValue());
@@ -315,7 +321,7 @@ void LookLink::check(uint64_t own_done) {
         if (opening_ != published) {
             opening_ = published;
             opening_since_ = now;
-        } else if (now - opening_since_ >= 60000) {
+        } else if (now - opening_since_ >= kSetupTimeoutMs) {
             fail("the helper did not open new pictures within a minute (generation %llu)", static_cast<unsigned long long>(published));
             return;
         }

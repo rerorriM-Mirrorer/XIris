@@ -9,7 +9,7 @@
 namespace xi12::look {
 class Fg final : public Framegen {
   public:
-    // On a started NGX: frame generation available, and its own parameter map. False: why(). Logs how many frames
+    // On a started NGX: frame generation available, and its own parameter map. False: the log says why. Logs how many frames
     // between two NVIDIA allows (MultiFrameCountMax).
     bool start(Ngx &ngx);
     // The feature for pictures of `width` x `height` in `format` (the result's), with motion and depth at the render

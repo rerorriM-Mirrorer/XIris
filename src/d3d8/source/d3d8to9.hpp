@@ -17,8 +17,6 @@ public:
 	Direct3D8(IDirect3D9 *ProxyInterface);
 	~Direct3D8();
 
-	IDirect3D9 *GetProxyInterface() const { return ProxyInterface; }
-
 	virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppvObj) override;
 	virtual ULONG STDMETHODCALLTYPE AddRef() override;
 	virtual ULONG STDMETHODCALLTYPE Release() override;
@@ -45,12 +43,6 @@ private:
 	UINT CurrentAdapterModeCount[MAX_ADAPTERS] = {};
 	std::vector<D3DDISPLAYMODE> CurrentAdapterModes[MAX_ADAPTERS];
 };
-
-#include <fstream>
-
-#ifndef D3D8TO9NOLOG
-extern std::ofstream LOG;
-#endif
 
 // XIris hooks
 #include "xi.hpp"

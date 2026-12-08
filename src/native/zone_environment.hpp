@@ -28,8 +28,7 @@ struct CelestialFrame {
 class ZoneEnvironment {
 public:
     using PublishLight = void (*)(IDirect3DDevice8 &, const ZoneLight &);
-    bool init(IDirect3DDevice8 &device, PublishLight publish, WorldCasterLayout &casters, TransportCasterLayout *transport,
-        bool remote_players, const bool *inspection_active = nullptr);
+    bool init(IDirect3DDevice8 &device, PublishLight publish, WorldCasterLayout &casters, TransportCasterLayout *transport);
     void shutdown();
     void end_frame();
     void log_stats() const;
@@ -62,17 +61,18 @@ public:
     // The calls made while smoothing was on (smoothed + passed) and those passed through, over the last 64 frames.
     void continuous_recent(uint32_t &calls, uint32_t &passed) const { calls = recent_.smoothed + recent_.passed; passed = recent_.passed; }
 
+    // The game's own word on the zone's light (a cave's fixed light or the sun and moon, and a weather blend between
+    // them), read now; not `known` where the game's marker was not found (zone_kind_unavailable says why) or between zones.
+    ZoneLightKind zone_kind() const { return sets_.zone && active_ == this ? zone_light_kind(*reinterpret_cast<const uint32_t *>(sets_.zone), sets_.number) : ZoneLightKind{}; }
+    const char *zone_kind_unavailable() const { return sets_reason_; }
+
     const ZoneLight *light() const { return fresh_ ? &light_ : nullptr; }
     const PlayerPresence &players() const { return player_; }
-    ActorServerHide server_hide() const { return server_hide_; }
-    uint32_t position_slot() const { return position_slot_; }
     bool enable_position();
-    void restore_position_slot(uint32_t slot) { position_slot_ = slot; }
 
 private:
     using SetTransform = HRESULT (__thiscall *)(uintptr_t, DWORD, const D3DMATRIX *);
     static HRESULT __fastcall projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix);
-    static HRESULT __fastcall inspection_projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix);
     static void __fastcall celestial_hook(uintptr_t self, void *, int clock);
     static void __fastcall clock_reader_hook(uintptr_t self, void *, int *out);
     static void producer_hook();
@@ -89,6 +89,8 @@ private:
     const char *celestial_reason_ = "the zone environment did not start";
     bool celestial_installed_ = false, celestial_want_ = false, celestial_on_ = false, celestial_switched_ = false;
     const char *reader_reason_ = "the zone environment did not start";
+    ZoneLightSets sets_{};
+    const char *sets_reason_ = "the zone environment did not start";
     int staged_want_ = -1, staged_ = -1;
     CelestialFrame celestial_frame_{}, window_{}, recent_{};
     unsigned window_frames_ = 0;
@@ -96,11 +98,9 @@ private:
     PlayerPresence player_{};
     uint32_t position_slot_ = 0;
     uintptr_t position_getter_ = 0;
-    ActorServerHide server_hide_{};
     ZoneLight light_{};
     uint64_t samples_ = 0, frames_without_light_ = 0, second_light_ = 0;
     bool fresh_ = false;
-    const bool *inspection_active_ = nullptr;
 };
 
 } // namespace xi12::native

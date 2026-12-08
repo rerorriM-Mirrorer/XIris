@@ -11,7 +11,7 @@
 namespace xi12::look {
 class Fsr final : public Upscaler {
   public:
-    // AMD's loader from `folder` (the helper's own), its functions found. False: why().
+    // AMD's loader from `folder` (the helper's own), its functions found. False: the log says why.
     bool start(ID3D12Device *dev, const wchar_t *folder, FILE *log);
     bool create(ID3D12GraphicsCommandList *list, unsigned render_w, unsigned render_h, unsigned output_w, unsigned output_h,
                 unsigned mode) override;   // (needs no list: nothing is recorded)

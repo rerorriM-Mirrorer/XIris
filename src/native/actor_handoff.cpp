@@ -1,17 +1,11 @@
 #include "actor_handoff.hpp"
 #include "native_owned_memory.hpp"
 #include "scene_registry.hpp"
+#include "body_fade_math.hpp"
 #include "lamps.hpp"
-#ifdef XI12_SCENE_DEBUG
-#include "interaction_proxy.hpp"
-#endif
 #include "client_discovery.hpp"
-#include "cpu_deform.hpp"
 #include "owned_actor_animation.hpp"
-#include "owned_actor_vertices.hpp"
-#include "directional_shadows.hpp"
 #include "game_time.hpp"
-#include <xmmintrin.h>
 #include "../scene/animation.hpp"
 #include "../scene/animation_input.hpp"
 #include "../scene/actor_appearance.hpp"
@@ -83,43 +77,6 @@ bool resolve_pose(uintptr_t base) {
     return true;
 }
 
-struct Part {
-    uint32_t raw, buffer;
-    UINT vertices, mirrors, required_bones = 0;
-    UINT cpu_offset = 0, cpu_stride = 0;
-    unsigned one = 0, two = 0;
-    std::vector<SkinWork> cpu_work;
-    OwnedActorVertices cpu_source;
-    ComPtr<VertexBuffer8> uv;
-    ComPtr<IndexBuffer8> indices;
-    DWORD declaration;
-    uint32_t authored_groups;
-    bool reflective;
-    std::vector<RecipeDraw> recipes;
-    std::vector<ComPtr<IDirect3DBaseTexture8>> textures;
-};
-
-enum class DirectCpu : uint32_t { Off, Pending, Ready };
-DirectCpu direct_cpu;
-
-bool direct_cpu_arithmetic() {
-    // The verified Frame_Render wrapper sets x87 precision on the game thread.
-    // Stock selects its x87 or SSE helper from the application environment.
-    using Feature = uint8_t(__cdecl *)();
-    uint16_t control;
-    __asm fnstcw control
-    return (control & 0xf3f) == 0x23f && (_mm_getcsr() & 0xffc0) == 0x1f80 &&
-        !reinterpret_cast<Feature>(actor_render.cpu_feature[0])() &&
-        !reinterpret_cast<Feature>(actor_render.cpu_feature[1])();
-}
-
-uint64_t bind_texture(void *context, uint32_t address) {
-    auto &textures = *static_cast<std::vector<ComPtr<IDirect3DBaseTexture8>> *>(context);
-    auto *texture = reinterpret_cast<IDirect3DBaseTexture8 *>(address);
-    if (std::none_of(textures.begin(), textures.end(), [=](const auto &t) { return t.Get() == texture; }))
-        textures.emplace_back(texture);
-    return address;
-}
 struct StockPoseStats {
     uint32_t prepared, audited, published, fallback;
     uint32_t masks_differ, weights_differ, matrices_differ, input_differ;
@@ -183,7 +140,7 @@ uint64_t model_parts_signature(uint32_t model) {
     return h | 1;
 }
 
-bool capture_stock_motion(uint32_t model, std::vector<StockMotion> &out, bool scene = false) {
+bool capture_stock_motion(uint32_t model, std::vector<StockMotion> &out) {
     using namespace animation_input;
     out.clear();
     const auto manager = rd(actor_render.resources);
@@ -191,7 +148,7 @@ bool capture_stock_motion(uint32_t model, std::vector<StockMotion> &out, bool sc
         for (auto node = rd(model + 0x28 + slot * motion_stride); node; node = rd(node + 4)) {
             const auto method = rd(rd(node) + 0x38);
             const bool sampled = method == actor_pose.motion_start;
-            if ((!scene && slot > 3) || (!sampled && !(scene && empty_sample(method))) || out.size() == 128)
+            if ((!sampled && !empty_sample(method)) || out.size() == 128)
                 return false;
             const auto handle = sampled ? rd(node + 0x34) : 0;
             const auto raw = resident(handle, manager);
@@ -201,7 +158,7 @@ bool capture_stock_motion(uint32_t model, std::vector<StockMotion> &out, bool sc
     return true;
 }
 
-bool same_stock_motion(uint32_t model, const std::vector<StockMotion> &expected, bool scene = false) {
+bool same_stock_motion(uint32_t model, const std::vector<StockMotion> &expected) {
     using namespace animation_input;
     const auto manager = rd(actor_render.resources);
     size_t i = 0;
@@ -211,8 +168,8 @@ bool same_stock_motion(uint32_t model, const std::vector<StockMotion> &expected,
                 return false;
             const auto method = rd(rd(node) + 0x38);
             const bool sampled = method == actor_pose.motion_start;
-            if (scene && !sampled && !empty_sample(method)) return false;
-            const auto handle = scene && !sampled ? 0 : rd(node + 0x34);
+            if (!sampled && !empty_sample(method)) return false;
+            const auto handle = sampled ? rd(node + 0x34) : 0;
             const auto raw = resident(handle, manager);
             if (expected[i++] != StockMotion{node, handle, raw, rd(node + 0x10), rd(node + 0x1c), rd(node + 0x24)})
                 return false;
@@ -221,11 +178,10 @@ bool same_stock_motion(uint32_t model, const std::vector<StockMotion> &expected,
     return i == expected.size();
 }
 
-bool prepare_stock_pose(uint32_t actor, uint32_t model, uint32_t required_bones,
-                        StockPreparedPose &out, const float *root = nullptr, uint32_t look = 0, bool scene = false,
-                        std::array<float, 3> *eased = nullptr) {
+bool prepare_stock_pose(uint32_t actor, uint32_t model, StockPreparedPose &out, const float *root, uint32_t look,
+                        std::array<float, 3> &eased) {
     using namespace animation_input;
-    if (rd(model + 4) || !(scene ? scene_constraints(actor) : ordinary_stock_constraints(actor)))
+    if (rd(model + 4) || !scene_constraints(actor))
         return false;
     const auto manager = rd(actor_render.resources);
     out.rig = resident(rd(model + 0xc), manager);
@@ -235,7 +191,7 @@ bool prepare_stock_pose(uint32_t actor, uint32_t model, uint32_t required_bones,
     if (!out.rig || !out.palette || !out.live_mask)
         return false;
     const auto bones = read<uint16_t>(out.rig + 0x32);
-    if (bones < required_bones || bones > pose_max_bones || !capture_stock_motion(model, out.motions, scene))
+    if (bones > pose_max_bones || !capture_stock_motion(model, out.motions))
         return false;
 
     const auto body = animation_input::body(actor, bones, 0);
@@ -263,7 +219,7 @@ bool prepare_stock_pose(uint32_t actor, uint32_t model, uint32_t required_bones,
     std::copy_n(binding, bones + 2, previous_binding.begin());
     // Carry-point lookup precedes the inner driver's bind. The ordinary renderer has already selected this rig;
     // private preparation must select its private model explicitly before those lookups.
-    if (scene) reinterpret_cast<BindShared>(actor_pose.bind)(uint32_t(reinterpret_cast<uintptr_t>(shadow.data())) + 8);
+    reinterpret_cast<BindShared>(actor_pose.bind)(uint32_t(reinterpret_cast<uintptr_t>(shadow.data())) + 8);
     const auto stock = reinterpret_cast<StockAnimate>(actor_pose.animate);
     const auto ok = stock(uint32_t(reinterpret_cast<uintptr_t>(shadow.data())), actor, out.root.data(),
                           out.scale, look, rd(actor + 0x6a4) | 1);
@@ -275,16 +231,14 @@ bool prepare_stock_pose(uint32_t actor, uint32_t model, uint32_t required_bones,
 
     for (unsigned slot = 0; slot < motion_slots; ++slot)
         out.weights[slot] = shadow[(weight_offset + slot * motion_stride) / 4];
-    if (eased) std::memcpy(eased->data(), reinterpret_cast<const uint8_t *>(shadow.data()) + 0xb0, sizeof *eased);
+    std::memcpy(eased.data(), reinterpret_cast<const uint8_t *>(shadow.data()) + 0xb0, sizeof eased);
     out.ready = true;
     return true;
 }
 
-bool same_stock_pose_inputs(uint32_t actor, uint32_t model, uint32_t body, uint32_t look,
-                            const StockPreparedPose &pose, bool scene = false) {
+bool same_stock_pose_inputs(uint32_t actor, uint32_t model, uint32_t body, const StockPreparedPose &pose) {
     using namespace animation_input;
-    if ((!scene && (look || read<float>(model + 0xbc) != 0.f)) ||
-        !(scene ? scene_constraints(actor) : ordinary_stock_constraints(actor)) ||
+    if (!scene_constraints(actor) ||
         rd(model + 4) || rd(model + 0x14) != pose.palette || rd(model + 0x1c) != pose.live_mask ||
         rd(actor + 0xbc) != pose.scale ||
         resident(rd(model + 0xc), rd(actor_render.resources)) != pose.rig)
@@ -296,7 +250,7 @@ bool same_stock_pose_inputs(uint32_t actor, uint32_t model, uint32_t body, uint3
     for (unsigned i = 0; i < pose.bones(); ++i)
         if ((mask[i] ^ pose.mask[i]) & 0x80)
             return false;
-    return same_stock_motion(model, pose.motions, scene);
+    return same_stock_motion(model, pose.motions);
 }
 
 void publish_stock_pose(uint32_t model, const StockPreparedPose &pose) {
@@ -359,14 +313,14 @@ static bool same_shared_pose(uint32_t actor, uint32_t model, uint32_t body, uint
         (look && std::memcmp(shared.look_input.data(), reinterpret_cast<const void *>(look), sizeof shared.look_input))) return false;
     // (A resource the game let go since the pose was prepared makes the check throw; at the game's draw, where this is
     // asked too, nothing would catch it: then it is not the same pose.)
-    try { return same_stock_pose_inputs(actor, model, body, 0, shared.prepared, true); }
+    try { return same_stock_pose_inputs(actor, model, body, shared.prepared); }
     catch (const std::runtime_error &) { return false; }
 }
 
 std::shared_ptr<PoseData> ActorHandoff::scene_shared_pose(SceneObject &o, uint32_t model, uint64_t tick,
                                                        const float *body, uint32_t look, bool reuse) {
     using namespace animation_input;
-    // The early eye/shadow pose must not apply the next draw step's head easing. Active looks take their existing
+    // The early eye pose must not apply the next draw step's head easing. Active looks take their existing
     // independent early pose; the main body and game readers can share the later native pose at their own deadline.
     const auto weight = read<float>(model + 0xbc);
     if (!body && weight != 0.f && weight != -1.f) {
@@ -393,7 +347,7 @@ std::shared_ptr<PoseData> ActorHandoff::scene_shared_pose(SceneObject &o, uint32
     std::memcpy(palette_before.data(), reinterpret_cast<const void *>(palette), palette_before.size() * sizeof(float));
     std::memcpy(mask_before.data(), reinterpret_cast<const void *>(mask), mask_before.size());
 #endif
-    const bool ready = prepare_stock_pose(actor, model, 0, shared.prepared, body, look, true, &shared.eased);
+    const bool ready = prepare_stock_pose(actor, model, shared.prepared, body, look, shared.eased);
 #ifdef XI12_SCENE_DEBUG
     o.shared_private_writes +=
         std::memcmp(header_before.data(), reinterpret_cast<const void *>(model), header_before.size()) != 0 ||
@@ -495,323 +449,6 @@ static IDirect3DBaseTexture8 *actor_sky(uint32_t actor) {
     if (!reflection_switch_on() || !(appearance_word(actor + r.flags) & r.sky_loaded)) return nullptr;
     return bound_texture(appearance_word(actor + r.sky));
 }
-#ifdef XI12_SCENE_ACTOR_POSE
-static uint64_t next_owned_assets_owner;
-#endif
-
-struct ActorHandoff::State {
-    explicit State(Device *d) : device(d), renderer(renderer_of(d)) {}
-    Device *device;
-    Renderer &renderer;
-    uint32_t actor = 0, model = 0;
-    bool ready = false, cohort = false, cpu_skin = false;
-    bool direct_layout = true;
-#ifdef XI12_SCENE_DEBUG
-    bool counter_proxy = false;
-#endif
-    OwnedActorAnimation animation;
-    std::shared_ptr<PoseData> prepared;
-    StockPreparedPose stock_prepared;
-    IDirect3DBaseTexture8 *environment = nullptr; // a reflection-bound body is not prepared (no environment pass here)
-    bool specular_recipe = false;
-
-    // Non-owning values view: native scratch uses an aligned allocator, GPU/CPU-only poses need not.
-    std::pair<const float *,size_t> packet_matrices() const {
-        if (stock_prepared.ready)
-            return {stock_prepared.matrices.data(),stock_prepared.matrices.size()};
-        if (prepared)
-            return {prepared->matrices.data(),prepared->matrices.size()};
-        return {};
-    }
-
-    bool sun_npc = false, sun_initial_pose = false;
-    bool matches(uint32_t candidate) const {
-        const auto entity = appearance_word(candidate + 0x70);
-        if (!entity)
-            return false;
-        if (!cohort)
-            return false;
-        // Only player updates use this index range. NPC and pet materials stay on the game path.
-        const auto index = appearance_word(entity + 0x74);
-        if (sun_npc)
-            return index < 0x400 && ActorHandoff::npc_shadow_candidate(candidate);
-        return index >= 0x400 && index < 0x700;
-    }
-    uint32_t palette_bones = 0, cpu_bytes = 0;
-    std::optional<AppearanceState> appearance;
-    std::vector<Part> parts;
-    std::vector<ActorPartDraw> draws;
-    UploadAlloc sun_streams;
-    UINT sun_size_class = 0;
-    uint64_t sun_stream_frame = 0;
-    uint64_t sun_pose_frame = UINT64_MAX;
-
-    void release_sun_streams() {
-        if (sun_streams.res) {
-            renderer.dyn_free(sun_streams, sun_size_class);
-            sun_streams = {};
-        }
-    }
-
-    void clear() {
-        release_sun_streams();
-        stock_prepared.ready = false;
-        parts.clear();
-        draws.clear();
-        ready = false;
-#ifdef XI12_SCENE_DEBUG
-        counter_proxy = false;
-#endif
-        direct_layout = true;
-        specular_recipe = false;
-        palette_bones = cpu_bytes = 0;
-        prepared.reset();
-        animation.clear();
-    }
-
-#ifdef XI12_SCENE_DEBUG
-    bool is_counter_proxy() const {
-        if (!sun_npc || parts.size() != 1 || parts[0].recipes.size() != 1)
-            return false;
-        const auto &part = parts[0];
-        const auto &draw = part.recipes[0].draw;
-        const auto *counts = appearance_read<const uint16_t *>(part.raw + 0x42);
-        if (counts[0] != 3 || counts[1] || draw.count != 3 || draw.topology != 4 || draw.mirror ||
-            appearance_read<uint8_t>(part.raw + 0x32) != 128)
-            return false;
-        try {
-            const auto rig = animation_input::resident(animation_input::rd(model + 0xc), animation_input::rd(actor_render.resources));
-            return rig && animation_input::read<uint16_t>(rig + 0x32) == 2 &&
-                counter_proxy_vertices(appearance_read<const void *>(part.buffer + 0x6e));
-        } catch (const std::runtime_error &) {
-            return false;
-        }
-    }
-#endif
-
-#ifdef XI12_SCENE_ACTOR_POSE
-    uint64_t owned_assets_owner = ++next_owned_assets_owner;
-    uint64_t owned_assets_revision = 0;
-    void publish_owned_assets() const {
-        if (!scene_registry || !scene_registry->capture_actor_pose || scene_registry->schedule_actor_pose || !sun_npc || !ready ||
-            !cpu_skin || !direct_layout || direct_cpu != DirectCpu::Ready ||
-            !scene_registry->actor_assets_needed(actor, model, owned_assets_owner, owned_assets_revision))
-            return;
-        auto assets = std::make_shared<OwnedActorAssets>();
-        assets->parts.reserve(parts.size());
-        for (const auto &part : parts) {
-            auto &out = assets->parts.emplace_back();
-            out.vertices = part.vertices; out.mirrors = part.mirrors; out.one = part.one; out.two = part.two;
-            out.required_bones = part.required_bones; out.declaration = part.declaration;
-            out.authored_groups = part.authored_groups; out.reflective = part.reflective;
-            out.source = part.cpu_source; out.work = part.cpu_work; out.recipes = part.recipes;
-            out.uv = part.uv; out.indices = part.indices; out.textures = part.textures;
-        }
-        scene_registry->actor_assets_snapshot(actor, model, owned_assets_owner, owned_assets_revision, std::move(assets));
-    }
-#endif
-
-    bool add(uint32_t raw, uint32_t buffer, float &light_gain) {
-        Part part{};
-        part.raw = raw;
-        part.buffer = buffer;
-        part.uv = appearance_read<VertexBuffer8 *>(buffer + 0x4c);
-        part.indices = appearance_read<IndexBuffer8 *>(buffer + 0x40);
-        part.declaration = appearance_word(buffer + 0x64);
-        part.authored_groups = authored_hidden_groups(raw);
-        part.reflective = appearance_read<uint8_t>(buffer + 0x69) != 0;
-        if (!actor_declaration(device, part.declaration))
-            return false;
-        part.recipes = resolve_recipes(raw, appearance_word(actor_render.textures), 0,
-                                      bind_texture, &part.textures, 0, true, actor_render.v2_default_factor, light_gain);
-        if (part.recipes.empty() || std::any_of(part.recipes.begin(), part.recipes.end(),
-                [](const auto &pass) { return !pass.draw.textures[0]; }))
-            return false;
-
-        specular_recipe |= std::any_of(part.recipes.begin(), part.recipes.end(),
-            [](const auto &pass) { return (pass.authored[10] & 0x7fffffff) != 0; });
-
-        const auto counts = appearance_read<const uint16_t *>(raw + 0x42);
-        Mesh mesh{};
-        mesh.one = counts[0];
-        mesh.two = counts[1];
-        mesh.duplicates = appearance_word(buffer + 0x60);
-        mesh.mirrored = appearance_read<uint8_t>(raw + 0x34) & 1;
-        mesh.remaps = (appearance_read<uint8_t>(raw + 0x32) & 128) ? 128 : 0;
-        part.vertices = mesh.one + mesh.two + mesh.duplicates;
-        part.mirrors = 1 + mesh.mirrored;
-        if (!cpu_skin)
-            return false;
-        if (part.vertices > appearance_word(buffer + 0x58))
-            return false;
-        part.cpu_offset = cpu_bytes;
-        part.cpu_stride = (part.vertices * 12 + 15) & ~15u;
-        cpu_bytes += part.cpu_stride * part.mirrors * 2;
-        if (direct_cpu == DirectCpu::Ready) {
-            OwnedActorPart copied;
-            try {
-                if (capture_owned_actor_vertices(copied, raw, buffer)) {
-                    part.one = copied.one; part.two = copied.two; part.required_bones = copied.required_bones;
-                    part.cpu_work = std::move(copied.work); part.cpu_source = std::move(copied.source);
-                }
-            } catch (const std::runtime_error &) {
-                // Retain the existing helper for a layout outside the decoded contract.
-            }
-            direct_layout &= !part.cpu_work.empty();
-        }
-        auto &draw = draws.emplace_back();
-        draw.uv = part.uv.Get();
-        draw.indices = part.indices.Get();
-        draw.declaration = part.declaration;
-        draw.passes.reserve(part.recipes.size());
-        parts.push_back(std::move(part));
-        return true;
-    }
-
-    static void set_streams(ActorPartDraw &draw, const Part &part, D3D12_GPU_VIRTUAL_ADDRESS base, UINT stride) {
-        for (UINT mirror = 0; mirror < part.mirrors; ++mirror)
-            for (UINT stream = 0; stream < 2; ++stream) {
-                const auto index = mirror + stream * part.mirrors;
-                draw.streams[mirror][stream] = {base + index * stride, part.vertices * 12, 12};
-            }
-    }
-
-#ifdef XI12_SCENE_DEBUG
-    void inspect_streams(const UploadAlloc &streams, bool positions_only = false) {
-        if (!scene_registry) return;
-        auto mesh = std::make_shared<SceneGeometry>();
-        uint64_t material = 0;
-        for (size_t i = 0; i < parts.size(); ++i) {
-            const auto &part = parts[i]; const auto &draw = draws[i];
-            if (!draw.indices || draw.indices->buf.dynamic || draw.indices->buf.shadow.empty()) continue;
-            const auto &indices = draw.indices->buf.shadow;
-            const bool index32 = draw.indices->format == D3DFMT_INDEX32;
-            for (const auto &pass : draw.passes) {
-                if (pass.type != D3DPT_TRIANGLELIST && pass.type != D3DPT_TRIANGLESTRIP) continue;
-                if (uint64_t(pass.first) + pass.count > indices.size() / (index32 ? 4 : 2)) continue;
-                const auto offset = (positions_only ? part.cpu_offset / 2 : part.cpu_offset) + pass.mirror * part.cpu_stride;
-                const uint64_t fields[]{uintptr_t(pass.texture), pass.ambient, pass.factor, pass.first, pass.count, pass.mirror, uintptr_t(pass.environment)};
-                material = (material ^ scene_hash(fields, sizeof fields)) * 1099511628211ull;
-                scene_add_triangles(*mesh, streams.cpu + offset, 12, part.vertices, indices.data(), index32,
-                    pass.first, pass.count, pass.type == D3DPT_TRIANGLESTRIP);
-            }
-        }
-        scene_registry->actor_geometry(actor, model, std::move(mesh), material);
-    }
-#endif
-    void deform_direct(const UploadAlloc &streams, const float *palette) {
-        for (size_t i = 0; i < parts.size(); ++i) {
-            const auto &part = parts[i];
-            if (draws[i].passes.empty())
-                continue;
-            auto *target = streams.cpu + part.cpu_offset;
-            for (unsigned mirror = 0; mirror < part.mirrors; ++mirror) {
-                auto *p = reinterpret_cast<float *>(target + mirror * part.cpu_stride);
-                auto *n = reinterpret_cast<float *>(target + (mirror + part.mirrors) * part.cpu_stride);
-                const auto *source = part.cpu_source.streams[mirror].data();
-                const auto *work = part.cpu_work.data() + mirror * part.vertices;
-                write_cpu_skin(p, n, source, palette, work, part.one, part.two, part.vertices, mirror != 0);
-            }
-            set_streams(draws[i], part, streams.gpu + part.cpu_offset, part.cpu_stride);
-        }
-    }
-
-    void deform_sun_positions(const UploadAlloc &streams, const float *palette) {
-        for (size_t i = 0; i < parts.size(); ++i) {
-            const auto &part = parts[i];
-            auto &draw = draws[i];
-            if (draw.passes.empty())
-                continue;
-            // The full layout reserves equal aligned spans for positions and normals.
-            const auto offset = part.cpu_offset / 2;
-            for (unsigned mirror = 0; mirror < part.mirrors; ++mirror) {
-                const auto start = offset + mirror * part.cpu_stride;
-                auto *position = reinterpret_cast<float *>(streams.cpu + start);
-                const auto *source = part.cpu_source.streams[mirror].data();
-                const auto *work = part.cpu_work.data() + mirror * part.vertices;
-                write_cpu_shadow_positions(position, source, palette, work, part.one, part.two, part.vertices, mirror != 0);
-                draw.streams[mirror][0] = {streams.gpu + start, part.vertices * 12, 12};
-            }
-        }
-    }
-
-    uint32_t select(uint8_t *group_flags) {
-        return select(group_flags, appearance_word(actor_render.ambient));
-    }
-
-    uint32_t select(uint8_t *group_flags, uint32_t ambient_source) {
-        uint32_t triangle_count = 0;
-        uint32_t hidden_groups = 0;
-        for (unsigned group = 0; group < 16; ++group)
-            hidden_groups |= uint32_t(group_flags[group] != 0) << group;
-        for (unsigned i = 0; i < parts.size(); ++i) {
-            const auto &part = parts[i];
-            auto &draw = draws[i];
-            hidden_groups |= part.authored_groups;
-            for (unsigned group = 0; group < 16; ++group)
-                if (part.authored_groups & (1u << group))
-                    group_flags[group] = 1;
-            draw.passes.clear();
-            for (const auto &pass : part.recipes) {
-                const auto group = recipe_group(pass.authored[3], pass.authored[7], part.reflective);
-                if (hidden_groups & (1u << group))
-                    continue;
-                float gain;
-                std::memcpy(&gain, &pass.authored[4], sizeof gain);
-                uint32_t ambient = 0;
-                for (const unsigned shift : {0u, 8u, 16u})
-                    ambient |= uint32_t((std::min)(255.0, double((ambient_source >> shift) & 255) * gain)) << shift;
-                const auto &d = pass.draw;
-                const auto type = static_cast<D3DPRIMITIVETYPE>(d.topology);
-                auto *env = pass.authored[3] >> 16 ? environment : nullptr;
-                float strength; // authored word 9 is a float (the body draw loads it with FLD)
-                std::memcpy(&strength, &pass.authored[9], sizeof strength);
-                const auto alpha = env ? uint32_t(int32_t(strength * .5f)) & 255 : 128u;
-                draw.passes.push_back({reinterpret_cast<IDirect3DBaseTexture8 *>(uint32_t(d.textures[0])),
-                    ambient, (alpha << 24) | (pass.authored[0] & 0xffffff), gain, d.first, d.count, type, d.mirror, env});
-                triangle_count += type == D3DPT_TRIANGLESTRIP ? d.count - 2 : d.count / 3;
-            }
-        }
-        return triangle_count;
-    }
-
-};
-
-ActorHandoff::ActorHandoff(Device *d) : state_(std::make_unique<State>(d)) {}
-ActorHandoff::~ActorHandoff() {
-    state_->clear();
-}
-
-// The parked sun cohort's template: CPU skinning only (the old GPU-compute hand-off is gone).
-bool ActorHandoff::start(uint32_t base) {
-    auto &s = *state_;
-    const auto text = ClientText::loaded(base);
-    // Scene initialization also discovers optional inputs (such as aura passes).
-    // A later caster start must not replace them with the core-only discovery record.
-    if (!actor_render.animate) {
-        if (const auto *reason = discover_actor_render(text, actor_render)) {
-            log("actor render discovery: %s unresolved", reason);
-            return false;
-        }
-    }
-    resolve_pose(base);
-
-    s.cpu_skin = true;
-    // The parked sun cohort's direct CPU deformation (with its parked adapter; default on as before).
-    if (cfg_int("native.cpu_deform", 1)) {
-        if (!actor_render.cpu_feature[0]) {
-            direct_cpu = DirectCpu::Off;
-            log("actor handoff: direct CPU deformation unavailable (stock arithmetic selector unresolved)");
-        } else {
-            direct_cpu = IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE) ? DirectCpu::Pending : DirectCpu::Off;
-            if (direct_cpu == DirectCpu::Off)
-                log("actor handoff: direct CPU deformation unavailable (AVX)");
-        }
-    } else {
-        direct_cpu = DirectCpu::Off;
-    }
-    return true;
-}
 
 bool ActorHandoff::scene_pose_ready(ClientText text) {
     actor_material_layout={};actor_material_layout.enabled=cfg_int("native.actor_material_effects",1)!=0;
@@ -885,10 +522,11 @@ void ActorHandoff::scene_pose_tick(SceneRegistry &scene, uint32_t actor) {
     const auto parts = model_parts_signature(model);
     if (!scene.actor_assets_needed(actor, model, 0, parts)) return;
     const char *cause = "asset capture refused";
+    bool lasting = false;
     try {
-        if (auto assets = capture_owned_actor_assets(model, manager, appearance_word(actor_render.textures), actor_render.v2_default_factor, &cause))
+        if (auto assets = capture_owned_actor_assets(model, manager, appearance_word(actor_render.textures), actor_render.v2_default_factor, &cause, &lasting))
             scene.actor_assets_snapshot(actor, model, 0, parts, std::move(assets));
-        else scene.actor_assets_refused(actor, cause);
+        else scene.actor_assets_refused(actor, cause, lasting ? model : 0, 0, parts);
     } catch (const std::runtime_error &error) {
         // Incomplete or unsupported assets retain the ordinary body path.
         scene.actor_assets_refused(actor, scene_cause(error.what()));
@@ -918,7 +556,7 @@ void ActorHandoff::scene_material_object(SceneRegistry &scene, SceneObject &o) {
     auto &out = o.owned_materials;
     if (!out.begin(actor, model, scene.actor_scene_ticks)) return;
     const char *cause = "appearance refused";
-    auto appearance = early_appearance(actor_render, actor, true, false, &cause);
+    auto appearance = early_appearance(actor_render, actor, true, &cause);
     if (!appearance) { o.material_cause = cause; return; }
     // Reflective gear is drawn the game's way: the environment map on stage 1 from the camera-space normal, through
     // the game's transform (draw_actor). Each view uses its own camera, so the eyes get their own reflection.
@@ -966,7 +604,9 @@ void ActorHandoff::scene_material_object(SceneRegistry &scene, SceneObject &o) {
         selection = (selection & ~0x06000004u) | (out.selection & 0x06000004u);
         pulse = out.pulse;
     }
+    const auto pulse_before = pulse, selection_before = selection;
     reinterpret_cast<void(__thiscall *)(uint32_t)>(actor_pose.prepare_lights)(actor);
+    out.flash = target_flash(pulse_before, pulse, selection_before);
     memcpy(out.filtered.data(), filtered, sizeof out.filtered);
     out.flags = flags; out.selection = selection; out.pulse = pulse;
     out.ambient = ambient;
@@ -1116,8 +756,6 @@ bool ActorHandoff::scene_draw(Device *device, const scene::Material &material,
         appearance_word(actor_render.device), true, environment_transform, &lit,special);
 }
 
-bool ActorHandoff::aura_supported() { return actor_render.aura_setting != 0; }
-
 // The aura's definition and angle behind an actor (0: none), every read guarded: the eyes' ordering under path tracing
 // (device.cpp) asks it of each character in the frame's snapshot, and one gone since left its old place to be read (an
 // access violation in the headset with path tracing; a character there has no aura, as one with nothing there).
@@ -1172,241 +810,6 @@ bool ActorHandoff::npc_shadow_candidate(uint32_t actor) {
         appearance_word(table + 0x110) == actor_pose.blend &&
         appearance_word(table + 0x1bc) == actor_pose.position &&
         appearance_word(table + 0x1c0) == actor_pose.direction;
-}
-
-std::unique_ptr<ActorHandoff> ActorHandoff::cohort_member(bool sun_npc, bool sun_initial_pose) const {
-    auto member = std::make_unique<ActorHandoff>(state_->device);
-    auto &s = *member->state_;
-    s.cohort = true;
-    s.sun_npc = sun_npc;
-    s.sun_initial_pose = sun_initial_pose && actor_pose.initial_skeleton_blend == 0xbc;
-    s.cpu_skin = state_->cpu_skin;
-    return member;
-}
-
-void ActorHandoff::move(uint32_t actor, bool depth_only) {
-    auto &s = *state_;
-    if (!s.matches(actor))
-        return;
-    const auto model = appearance_word(actor + 0x6b8);
-#ifdef XI12_SCENE_ACTOR_POSE
-    if (scene_registry && scene_registry->capture_actor_pose && !scene_registry->schedule_actor_pose && s.sun_npc && model && actor_pose.motion_start &&
-        ordinary_stock_constraints(actor) && !(appearance_word(actor + 0x840) & 3))
-        scene_registry->actor_pose_snapshot(actor, model, animation_input::rd(actor_render.resources), uint32_t(actor_pose.motion_start));
-#endif
-    if (s.actor != actor || s.model != model) {
-        s.clear();
-        s.actor = actor;
-        s.model = model;
-    }
-    s.appearance = early_appearance(actor_render, actor, true, depth_only);
-    // This older path has no aura outline: a body carrying one stays on the game's drawing.
-    if (const auto aura = appearance_word(actor + 0x714); aura && appearance_word(aura)) s.appearance.reset();
-    if (!model || appearance_word(model + 4) || !s.appearance)
-        return;
-    s.environment = nullptr;
-    if (s.appearance->reflection_bound)
-        return;
-
-    std::array<std::pair<uint32_t, uint32_t>, 16> resident{};
-    unsigned count = 0;
-    const auto manager = appearance_word(actor_render.resources);
-    auto part = appearance_word(model + 0x20);
-    for (; part; part = appearance_word(part + 4)) {
-        const auto handle = appearance_word(part + 8);
-        if (appearance_word(part + 0xc) || !handle)
-            continue;
-        const auto raw = appearance_word(handle);
-        if (!raw || (raw >= manager + 8 && raw <= manager + 0x40004))
-            break;
-        const auto buffer = appearance_word(raw + 0x5e);
-        if (!buffer || appearance_word(buffer + 0x38) != 8)
-            break;
-        if (!appearance_word(buffer + 0x40) && !appearance_word(buffer + 0x4c))
-            continue; // resident empty resources have no indexed geometry
-        if ((appearance_read<uint8_t>(raw + 0x32) & 127) || !appearance_word(buffer + 0x40) ||
-            !appearance_word(buffer + 0x4c) || !appearance_word(buffer + 0x58) ||
-            !appearance_read<uint8_t>(buffer + 0x68) || count == resident.size())
-            break;
-        resident[count++] = {raw, buffer};
-    }
-    if (part || !count) {
-        if (s.ready)
-            s.clear();
-        return;
-    }
-    if (s.ready && count == s.parts.size() && std::equal(resident.begin(), resident.begin() + count, s.parts.begin(),
-            [](const auto &address, const auto &part) { return address.first == part.raw && address.second == part.buffer; })) {
-#ifdef XI12_SCENE_DEBUG
-        if (s.counter_proxy && scene_registry) scene_registry->actor_interaction_proxy(actor);
-#endif
-#ifdef XI12_SCENE_ACTOR_POSE
-        s.publish_owned_assets();
-#endif
-        return;
-    }
-    if (s.cpu_skin && direct_cpu == DirectCpu::Pending) {
-        direct_cpu = direct_cpu_arithmetic() ? DirectCpu::Ready : DirectCpu::Off;
-        log("actor handoff: direct CPU deformation %s",
-            direct_cpu == DirectCpu::Ready ? "enabled" : "unavailable (render FP environment)");
-    }
-    s.clear();
-    float light_gain = 1.f;
-    for (unsigned i = 0; i < count; ++i) {
-        const auto [raw, buffer] = resident[i];
-        if (!s.add(raw, buffer, light_gain)) {
-            s.clear();
-            return;
-        }
-    }
-    s.ready = true;
-#ifdef XI12_SCENE_ACTOR_POSE
-    ++s.owned_assets_revision;
-#endif
-#ifdef XI12_SCENE_DEBUG
-    s.counter_proxy = s.is_counter_proxy();
-    if (s.counter_proxy && scene_registry) scene_registry->actor_interaction_proxy(actor);
-#endif
-#ifdef XI12_SCENE_ACTOR_POSE
-    s.publish_owned_assets();
-#endif
-}
-
-bool ActorHandoff::can_prepare_visibility(uint32_t actor, bool sun_caster) const {
-    const auto &s = *state_;
-    if (!actor_pose.compose || !s.cpu_skin || !s.ready || !s.appearance ||
-        s.appearance->reflection_bound || s.actor != actor ||
-        s.model != appearance_word(actor + 0x6b8) ||
-        !appearance_read<uint8_t>(actor_render.enable_model) || appearance_word(actor_render.deformation_override))
-        return false;
-    const auto mode = appearance_word(actor + 0x6a4);
-    if (mode != 16 && !(sun_caster && s.sun_npc && !mode))
-        return false;
-    // The shadow pose uses the world position and scale below. The two
-    // reference-view fade terms can zero the visible model in first person.
-    if (!sun_caster && appearance_read<float>(actor + 0x59c) * appearance_read<float>(actor + 0x664) != 1.f)
-        return false;
-    const auto entity = appearance_word(actor + 0x70);
-    const auto table = appearance_word(actor);
-    const auto blend = appearance_read<float>(s.model + 0xbc);
-    const bool initial_pose = sun_caster && s.sun_npc && s.sun_initial_pose && blend == -1.f;
-    if (!entity || appearance_read<uint16_t>(entity + 0x1f8) || appearance_word(entity + 0x170) ||
-        (appearance_word(actor + 0x840) & 3) || (blend != 0.f && !initial_pose) ||
-        appearance_word(table + 0x110) != actor_pose.blend ||
-        appearance_word(table + 0x1bc) != actor_pose.position ||
-        appearance_word(table + 0x1c0) != actor_pose.direction)
-        return false;
-
-    return true;
-}
-
-bool ActorHandoff::prepare_visibility(uint32_t actor, bool sun_caster) {
-    auto &s = *state_;
-    s.prepared.reset();
-    s.stock_prepared.ready = false;
-    if (!can_prepare_visibility(actor, sun_caster))
-        return false;
-    if (!s.animation.capture(actor, s.model, animation_input::rd(actor_render.resources), actor_pose.motion_start))
-        return false;
-    s.prepared = s.animation.evaluate(s.model, nullptr);
-    return s.prepared && s.prepared->matrices.size() >= s.palette_bones * 16;
-}
-
-bool ActorHandoff::prepare_sun_caster(uint32_t actor, std::vector<ActorShadowDraw> &out, SunSkin skin,
-    bool prepare_shared_pose, float *world_origin) {
-    auto &s = *state_;
-    s.release_sun_streams();
-    if (!s.cpu_skin || direct_cpu != DirectCpu::Ready || !s.ready || !s.direct_layout ||
-        !s.appearance || s.appearance->reflection_bound)
-        return false;
-    try {
-        s.sun_pose_frame = UINT64_MAX;
-        s.stock_prepared.ready = false;
-        if (prepare_shared_pose && can_prepare_visibility(actor, true) && prepare_stock_pose(actor, s.model, s.palette_bones, s.stock_prepared)) {
-            s.prepared.reset();
-            s.sun_pose_frame = s.renderer.frame;
-        } else if (!prepare_visibility(actor, true))
-            return false;
-    } catch (const std::runtime_error &) {
-        return false; // unsupported motion contract
-    }
-    const auto matrices = s.packet_matrices();
-    if (!matrices.first)
-        return false;
-
-    const auto &material = s.appearance->material;
-    const auto &stage = material.stages[0].state;
-    if (material.state[AlphaFunc] != D3DCMP_GREATER || material.state[AlphaRef] != 69 ||
-        stage[AlphaOp] != D3DTOP_MODULATE2X || stage[AlphaArg1] != D3DTA_TEXTURE ||
-        stage[AlphaArg2] != D3DTA_TFACTOR || stage[AddressU] != D3DTADDRESS_CLAMP ||
-        stage[AddressV] != D3DTADDRESS_CLAMP || stage[MinFilter] != D3DTEXF_LINEAR ||
-        stage[MagFilter] != D3DTEXF_LINEAR)
-        return false;
-    uint8_t groups[16];
-    std::memcpy(groups, reinterpret_cast<const void *>(actor + 0x71c), sizeof groups);
-    s.select(groups);
-    // Probe readbacks can retire the command ring before the ordinary actor
-    // draw. Hold the dynamic slice across both consumers.
-    const auto bytes = skin == SunSkin::Positions ? s.cpu_bytes / 2 : s.cpu_bytes;
-    const auto streams = skin == SunSkin::Shared ? s.renderer.dyn_alloc(bytes, s.sun_size_class) :
-        s.renderer.upload(bytes, 16);
-    if (!streams.cpu)
-        return false;
-    if (skin == SunSkin::Shared) {
-        s.sun_streams = streams;
-        s.sun_stream_frame = s.renderer.frame;
-    }
-    if (skin == SunSkin::Positions)
-        s.deform_sun_positions(streams, matrices.first);
-    else
-        s.deform_direct(streams, matrices.first);
-
-#ifdef XI12_SCENE_DEBUG
-    s.inspect_streams(streams, skin == SunSkin::Positions);
-#endif
-    const auto first_draw = out.size();
-    for (const auto &part : s.draws) {
-        if (part.passes.empty())
-            continue;
-        const auto uv = part.uv->buf.gpu_address(s.device);
-        const auto ib = part.indices->buf.gpu_address(s.device);
-        const auto format = part.indices->format == D3DFMT_INDEX16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
-        for (const auto &pass : part.passes) {
-            auto *image = pass.texture && pass.texture->GetType() == D3DRTYPE_TEXTURE ?
-                &static_cast<Texture8 *>(pass.texture)->img : nullptr;
-            if (!image || !image->res || image->srv == UINT(-1) || image->faces != 1 || (pass.factor >> 24) != 128 ||
-                (pass.type != D3DPT_TRIANGLELIST && pass.type != D3DPT_TRIANGLESTRIP)) {
-                out.resize(first_draw);
-                return false;
-            }
-            image->upload_dirty(s.device);
-            s.renderer.transition(image->res, image->state,
-                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            const auto topology = pass.type == D3DPT_TRIANGLESTRIP ?
-                D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-            out.push_back({{part.streams[pass.mirror][0], {uv, part.uv->buf.size, 8}},
-                {ib, part.indices->buf.size, format}, s.renderer.srv_cpu.at(image->srv), topology, pass.first, pass.count,
-                stage[MipFilter] == D3DTEXF_LINEAR});
-        }
-    }
-    const bool recorded = out.size() != first_draw;
-    if (recorded && world_origin)
-        std::memcpy(world_origin, matrices.first + 12, 3 * sizeof(float));
-    return recorded;
-}
-
-
-int ActorHandoff::compare_pose(uint32_t actor) const {
-    const auto &s = *state_;
-    const auto matrices = s.packet_matrices();
-    if (actor != s.actor || s.model != appearance_word(actor + 0x6b8) || !matrices.first)
-        return -1;
-    const auto *current = appearance_read<const float *>(s.model + 0x14);
-    const auto *candidate = matrices.first;
-    int different = 0;
-    for (size_t i = 0, count = s.cpu_skin ? matrices.second : s.palette_bones * 16; i < count; ++i)
-        different += std::memcmp(current + i, candidate + i, sizeof(float)) != 0;
-    return different;
 }
 
 } // namespace xi12::native

@@ -16,81 +16,6 @@ namespace xi12::native
 		return h;
 	}
 
-	namespace
-	{
-		// The scenery vertex program's sun-receiver contract, read from its vs_1_x tokens: clip position is
-		// m4x4 v0 by c0..c3 into oPos (directly or through one temporary), and oT2 is written once, by
-		// `mul oT2, c6, v5` (the directional colour times the vertex colour, nothing else), so the pixel side may
-		// darken t2 alone. The game builds this program with 0 to 4 lamps (c11..c14 into oT3); all five keep the
-		// contract (read in game-programs/), where a list of byte hashes had only the 0-, 1- and
-		// 2-lamp ones and left pieces with 3 or 4 lamps unshadowed.
-		bool scenery_receiver_program(const std::vector<DWORD> &code)
-		{
-			if (code.empty() || (code[0] & 0xffff0000u) != 0xfffe0000u || (code[0] & 0xffffu) > 0x0101)
-				return false;
-			const auto type = [](DWORD t) { return ((t >> 28) & 7) | ((t >> 8) & 0x18); };
-			const auto number = [](DWORD t) { return t & 0x7ff; };
-			const auto plain_source = [](DWORD t) { return ((t >> 16) & 0xff) == 0xe4 && ((t >> 24) & 0xf) == 0 && !(t & 0x2000); };
-			enum { Temp = 0, Input = 1, Const = 2, RastOut = 4, TexCoordOut = 6 };
-			int position_temp = -1;               // the temporary last written by m4x4 rN, v0, c0
-			unsigned position_writes = 0, t2_writes = 0;
-			bool position = false, directional = false;
-			for (size_t i = 1; i < code.size();) {
-				const DWORD op = code[i] & 0xffff;
-				if (op == 0xffff)
-					break;
-				if (op == 0xfffe) { i += 1 + ((code[i] >> 16) & 0x7fff); continue; }
-				unsigned operands;
-				switch (op) {
-				case 0: operands = 0; break;                                            // nop
-				case 1: case 6: case 7: case 14: case 15: case 16: case 19: case 78: case 79: operands = 2; break;
-				case 4: case 18: operands = 4; break;                                   // mad, lrp
-				case 2: case 3: case 5: case 8: case 9: case 10: case 11: case 12: case 13: case 17:
-				case 20: case 21: case 22: case 23: case 24: operands = 3; break;
-				default: return false;                                                  // not a vs_1_x program we read
-				}
-				if (i + operands >= code.size())
-					return false;
-				if (operands) {
-					const DWORD d = code[i + 1];
-					const bool full = ((d >> 16) & 0xf) == 0xf;
-					if (type(d) == TexCoordOut && number(d) == 2) {
-						++t2_writes;
-						const DWORD a = code[i + 2], b = code[i + 3];
-						const auto is = [&](DWORD s, unsigned t, unsigned n) { return type(s) == t && number(s) == n && plain_source(s); };
-						directional = op == 5 && full && ((is(a, Const, 6) && is(b, Input, 5)) || (is(a, Input, 5) && is(b, Const, 6)));
-					}
-					const bool m4x4_v0_c0 = op == 20 && full && type(code[i + 2]) == Input && number(code[i + 2]) == 0 && plain_source(code[i + 2]) &&
-						type(code[i + 3]) == Const && number(code[i + 3]) == 0 && plain_source(code[i + 3]);
-					if (type(d) == RastOut && number(d) == 0) {
-						++position_writes;
-						position = m4x4_v0_c0 || (op == 1 && type(code[i + 2]) == Temp && int(number(code[i + 2])) == position_temp &&
-							plain_source(code[i + 2]));
-					}
-					if (type(d) == Temp)
-						position_temp = m4x4_v0_c0 ? int(number(d)) : (int(number(d)) == position_temp ? -1 : position_temp);
-				}
-				i += 1 + operands;
-			}
-			return position && position_writes == 1 && directional && t2_writes == 1;
-		}
-	}
-
-	bool sun_moon_terrain_shader(const ShaderObj &shader)
-	{
-		const auto &code = shader.code;
-		if (!shader.pixel)
-			return scenery_receiver_program(code);
-		size_t first = 1;
-		while (first < code.size() && (code[first] & 0xffff) == 0xfffe)
-			first += 1 + ((code[first] >> 16) & 0x7fff);
-		if (first >= code.size())
-			return false;
-		// The paired pixel program uses t2 only for the directional term.
-		const auto hash = fnv1a(code.data() + first, (code.size() - first) * sizeof(DWORD), fnv1a(code.data(), sizeof(DWORD)));
-		return hash == 0x2a63c9aa78bbfc8aull;
-	}
-
 	const char *kHlslContract = R"(
 struct VSOut { float4 pos : SV_Position; float4 d0 : COLOR0; float4 d1 : COLOR1; float4 t[8] : TEXCOORD0; float fog : TEXCOORD8; };
 Texture2D tex2d0 : register(t0); Texture2D tex2d1 : register(t1); Texture2D tex2d2 : register(t2); Texture2D tex2d3 : register(t3);
@@ -113,16 +38,17 @@ cbuffer VSCommon : register(b3) {
 };
 )";
 	static const char *kPSCommon = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; };\n";
-	static const char *kPSDetailCommon = "cbuffer PSCommon : register(b2) { float4 tfactor; float4 fogcolor; float4 aref; float4 sun_detail; };\n";
 
 	// `lamps` (with the sun's term; stage_misc[0] bit 7): lamps and torches as our own lights on a character: what a
 	// quarter unit of light adds to its vertex colour, and its normal in the view's space.
 	// `pixel` (FFVS_SUN_PIXEL): the per-pixel light's inputs: the view-space normal and its length (D3D8 lights with the
 	// normal's own length unless NORMALIZENORMALS), the view-space position, the diffuse and specular material (a vertex
 	// colour or the material) and the bounce light's closed-in share (w).
-	static void emit_shadow_contract(std::ostringstream &s, bool shadow, bool lamps = false, bool pixel = false)
+	// `term` (FFVS_SUN_TERM): the colours without the sun copies' light (shade_diffuse, shade_specular). shadow_pos is
+	// read by nothing; it stays so these shaders' text, and with it their place in the shader cache, does not change.
+	static void emit_shadow_contract(std::ostringstream &s, bool term, bool lamps = false, bool pixel = false)
 	{
-		if (!shadow)
+		if (!term)
 		{
 			s << kHlslContract;
 			return;
@@ -134,120 +60,6 @@ cbuffer VSCommon : register(b3) {
 		  << (lamps ? "float4 lamp_unit : TEXCOORD12; float3 lamp_n : TEXCOORD13; " : "")
 		  << (pixel ? "float4 pp_n : TEXCOORD14; float3 pp_p : TEXCOORD15; float4 pp_md : TEXCOORD16; float3 pp_ms : TEXCOORD17; " : "")
 		  << contract.substr(end);
-	}
-
-	static void emit_shadow_sample(std::ostringstream &s, bool detail, const char *world_bias = ".00002",
-		bool receiver_plane = false, bool near_world = false, bool near_filter = true, bool near_box = true)
-	{
-		near_filter &= near_world;
-		s << R"(
-Texture2D<float> shadow_depth : register(t8);
-SamplerComparisonState shadow_cmp : register(s4);
-)";
-		if (detail)
-			s << "Texture2D<float> player_shadow_depth : register(t9);\n";
-		if (near_filter && near_box)
-			s << R"(
-float near_visibility(float2 uv, float z) {
-    // Exact separable five-texel box, including subtexel phase, in nine
-    // bilinear comparison taps. No alternating heavy/light texel weights.
-    float2 p = uv * 4096 + .5;
-    float2 base = floor(p);
-    float2 phase = p - base;
-    base = (base - .5) / 4096;
-    float3 wx = float3(2 - phase.x, 2, 1 + phase.x);
-    float3 wy = float3(2 - phase.y, 2, 1 + phase.y);
-    float3 ox = float3(-2 + 1 / wx.x, .5, 2 + phase.x / wx.z);
-    float3 oy = float3(-2 + 1 / wy.x, .5, 2 + phase.y / wy.z);
-    float visibility = 0;
-    [unroll] for (int y = 0; y < 3; ++y)
-        [unroll] for (int x = 0; x < 3; ++x)
-            visibility += wx[x] * wy[y] * player_shadow_depth.SampleCmpLevelZero(
-                shadow_cmp, base + float2(ox[x], oy[y]) / 4096, z);
-    return visibility / 25;
-}
-)";
-		else if (near_filter)
-			s << R"(
-float near_visibility(float2 uv, float z) {
-    // Fixed six-texel PCF footprint: 0.09375 world units at 64 / 4096.
-    // The matching near-map raster slope bias covers all offset comparisons.
-    float visibility = 0;
-    [unroll] for (int y = -1; y <= 1; ++y)
-        [unroll] for (int x = -1; x <= 1; ++x)
-            visibility += player_shadow_depth.SampleCmpLevelZero(shadow_cmp, uv + float2(x, y) * (2.0 / 4096), z);
-    return visibility / 9;
-}
-)";
-		s << "static const float world_shadow_bias = " << world_bias << ";\n";
-		if (receiver_plane)
-			s << R"(
-float plane_visibility(Texture2D<float> map, float2 uv, float z, float3 dx, float3 dy) {
-    float det = dx.x * dy.y - dx.y * dy.x;
-    if (abs(det) < 1e-14)
-        return map.SampleCmpLevelZero(shadow_cmp, uv, z);
-    float2 gradient = (dx.z * float2(dy.y, -dy.x) + dy.z * float2(-dx.y, dx.x)) / det;
-    uint width, height;
-    map.GetDimensions(width, height);
-    float2 size = float2(width, height);
-    float2 texel = rcp(size);
-    float2 sample_pos = uv * size - .5;
-    float2 weight = frac(sample_pos);
-    float2 center = (floor(sample_pos) + .5) * texel;
-    float2 dz = gradient * texel;
-    float depth00 = z - dot(weight, dz);
-    float a = map.SampleCmpLevelZero(shadow_cmp, center, depth00);
-    float b = map.SampleCmpLevelZero(shadow_cmp, center + float2(texel.x, 0), depth00 + dz.x);
-    float c = map.SampleCmpLevelZero(shadow_cmp, center + float2(0, texel.y), depth00 + dz.y);
-    float d = map.SampleCmpLevelZero(shadow_cmp, center + texel, depth00 + dz.x + dz.y);
-    return lerp(lerp(a, b, weight.x), lerp(c, d, weight.x), weight.y);
-}
-)";
-		s << R"(
-float sun_visibility(float3 p) {
-    float2 uv = p.xy * float2(.5, -.5) + .5;
-)";
-		if (receiver_plane)
-			s << "    float3 dx = ddx(float3(uv, p.z)), dy = ddy(float3(uv, p.z));\n";
-		s << R"(
-    if (p.z <= 0 || p.z >= 1) return 1;
-)";
-		if (near_world)
-			s << R"(
-    float2 near_uv = (p.xy * sun_detail.xy + sun_detail.zw) * float2(.5, -.5) + .5;
-    float2 edge = min(near_uv, 1 - near_uv);
-)";
-		if (near_world)
-			s << (near_filter ?
-				"    float blend = smoothstep(0, 1, min(edge.x, edge.y) * 32); // Two world units of transition.\n" :
-				"    float blend = saturate(min(edge.x, edge.y) * 256);\n");
-		if (near_world) {
-			s << "    if (blend >= 1)\n";
-			s << (near_filter ? "        return near_visibility(near_uv, p.z - world_shadow_bias);\n" :
-				"        return player_shadow_depth.SampleCmpLevelZero(shadow_cmp, near_uv, p.z - world_shadow_bias);\n");
-		}
-		s << R"(
-    float visibility = 1;
-    if (all(uv > 0) && all(uv < 1))
-)";
-		s << (receiver_plane ? "        visibility = plane_visibility(shadow_depth, uv, p.z - world_shadow_bias, dx, dy);\n" :
-			"        visibility = shadow_depth.SampleCmpLevelZero(shadow_cmp, uv, p.z - world_shadow_bias);\n");
-		if (near_world) {
-			s << "    if (blend > 0)\n";
-			s << (near_filter ? "        visibility = lerp(visibility, near_visibility(near_uv, p.z - world_shadow_bias), blend);\n" :
-				"        visibility = lerp(visibility, player_shadow_depth.SampleCmpLevelZero(shadow_cmp, near_uv, p.z - world_shadow_bias), blend);\n");
-		}
-		else if (detail)
-			s << R"(
-    float2 player_uv = (p.xy * sun_detail.xy + sun_detail.zw) * float2(.5, -.5) + .5;
-    if (all(player_uv > 0) && all(player_uv < 1))
-        visibility = min(visibility, player_shadow_depth.SampleCmpLevelZero(shadow_cmp, player_uv, p.z - .00002));
-)";
-		s << "    return visibility;\n}\n";
-	}
-
-	std::string scenery_shadow_hlsl(bool detail, bool near_world) {
-		std::ostringstream s; emit_shadow_sample(s, detail, ".00002", false, near_world); return s.str();
 	}
 
 	// ---- vertex declarations ------------------------------------------------------------------------------------
@@ -377,8 +189,6 @@ float sun_visibility(float3 p) {
 	{
 		r_ = r;
 		r->shaders = this;
-		// Eye draws fog on the eye's own depth (the fix behind the former switch native.vr_eye_fog; eyes only, k.stereo).
-		eye_fog_ = true;
 		HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
 		d3dcompile_ = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
 		create_blob_ = m ? reinterpret_cast<HRESULT(WINAPI *)(SIZE_T, ID3DBlob **)>(GetProcAddress(m, "D3DCreateBlob")) : nullptr;
@@ -563,22 +373,18 @@ float sun_visibility(float3 p) {
 	std::string Pipeline::ff_vs_source(const DrawKey &k, const VertexDecl &decl)
 	{
 		std::ostringstream s;
-		const bool shadow = (k.ff_vs & FFVS_SUN_SHADOW) != 0;
-		// the same split of the weighted (sun) lights as the shadow map's receivers, without the map.
-		const bool term = (k.ff_vs & FFVS_SUN_TERM) != 0 && !shadow, split = shadow || term;
+		// The sun's term: the weighted (sun) lights split from the rest.
+		const bool term = (k.ff_vs & FFVS_SUN_TERM) != 0;
 		// Lamps and torches as our own lights on a character (stage_misc[0] bit 7, with the sun's term): the lights marked
 		// as ours (position.w 2: the helper lights by them) are left out, and the lamp surface gets the draw's own colour.
 		const bool lamp_surface = term && (k.stage_misc[0] & 128);
 		// A character's directional lights per pixel (FFVS_SUN_PIXEL): left out here, added in emit_sun_term_ps.
 		const bool pixel = term && (k.ff_vs & FFVS_SUN_PIXEL) && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW);
-		emit_shadow_contract(s, split, lamp_surface, pixel);
+		emit_shadow_contract(s, term, lamp_surface, pixel);
 		s << (k.stereo || k.name_card ? kStereoVSCommon : kVSCommon);
 		s << "struct Light { float4 diffuse, specular, ambient, position, direction, rfa, acc; };\n"
 			 "cbuffer FFVS : register(b0) { row_major float4x4 world_view; row_major float4x4 proj; row_major float4x4 normal_m; "
-			 "row_major float4x4 texm[4]; float4 mat_diffuse, mat_ambient, mat_specular, mat_emissive, global_ambient, misc, body; Light lights[8];";
-		if (shadow)
-			s << " row_major float4x4 view_to_shadow;";
-		s << " };\n";
+			 "row_major float4x4 texm[4]; float4 mat_diffuse, mat_ambient, mat_specular, mat_emissive, global_ambient, misc, body; Light lights[8]; };\n";
 		if (k.stage_misc[0] & 16) s << "ByteAddressBuffer eye_flare : register(t10);\n";
 		// Bounce light (stage_misc[0] bit 6): a lit draw of the game's own
 		// (a character, one of its see-through scenery layers) reads the helper's light meters at each vertex, and their
@@ -658,9 +464,9 @@ float sun_visibility(float3 p) {
 			s << " float4 md = " << src(FFVS_SRC_DIFFUSE_SHIFT, "mat_diffuse") << ", ma = " << src(FFVS_SRC_AMBIENT_SHIFT, "mat_ambient")
 			  << ", ms = " << src(FFVS_SRC_SPECULAR_SHIFT, "mat_specular") << ", me = " << src(FFVS_SRC_EMISSIVE_SHIFT, "mat_emissive") << ";\n";
 			s << " float3 amb = global_ambient.rgb, dif = 0, spe = 0;\n";
-			if (split)
+			if (term)
 				s << " float3 sun_dif = 0, sun_spe = 0;\n";
-			if (split && bounce)
+			if (term && bounce)
 				s << " float3 ours = 0;\n";
 			if (pixel)
 				s << " float pp_inside = 0;\n";
@@ -681,15 +487,15 @@ float sun_visibility(float3 p) {
 			  << "  float ndl = dot(N, ld);\n"
 				 "  if (ndl > 0) {\n"
 				 "   dif += L.diffuse.rgb * ndl * att;\n";
-			if (split)
+			if (term)
 				s << "   sun_dif += L.diffuse.rgb * ndl * att * L.acc.w;\n";
-			if (split && bounce)
+			if (term && bounce)
 				s << "   if (misc.w > 0.5 && li == nl - 1) ours += L.diffuse.rgb * ndl * att;\n";
 			if (f & FFVS_SPECULAR_ON)
 			{
 				s << "   float3 hv = normalize(ld + " << ((f & FFVS_LOCALVIEWER) ? "-normalize(P)" : "float3(0,0,1)") << ");\n"
 					 "   spe += L.specular.rgb * pow(max(dot(N, hv), 0), misc.x) * att;\n";
-				if (split)
+				if (term)
 					s << "   sun_spe += L.specular.rgb * pow(max(dot(N, hv), 0), misc.x) * att * L.acc.w;\n";
 			}
 			s << "  }\n }\n";
@@ -697,8 +503,9 @@ float sun_visibility(float3 p) {
 				s << " { float3 wn = normalize(mul(float4(dot(N, N) > 0 ? normalize(N) : float3(0, 0, -1), 0), view_to_world).xyz);\n"
 				     "   float sky; float4 met = bounce_read(mul(float4(P, 1), view_to_world).xyz, wn, wn, sky);\n"
 				     "   float inside = closed.x > 0 ? bounce_closed(met, sky, closed.x) : 0;\n"
-				     "   float3 flat = met.a * global_ambient.rgb; amb += (lerp(max(max(met.rgb * bounce.y, least.rgb) * body.x * body.z, bounce.z * flat), flat, body.y) - flat) * (1 - inside);\n"
-				  << (split ? "   dif -= inside * ours; sun_dif *= 1 - inside; sun_spe *= 1 - inside;\n" : "")
+				     "   float3 flat = met.a * global_ambient.rgb, game_amb = amb; amb += (lerp(max(max(met.rgb * bounce.y, least.rgb) * body.x * body.z, bounce.z * flat), flat, body.y) - flat) * (1 - inside);\n"
+				     "   amb = lerp(amb, game_amb, body.w);\n"   // (the target flash: the game's flashing flat light, by its strength)
+				  << (term ? "   dif -= inside * ours; sun_dif *= 1 - inside; sun_spe *= 1 - inside;\n" : "")
 				  << (pixel ? "   pp_inside = inside;\n" : "") << " }\n";
 			if (pixel)   // the sums without the directional lights, unsaturated: the pixel shader adds them and saturates
 				s << " o.d0 = float4(me.rgb + ma.rgb * amb + md.rgb * dif, saturate(md.a));\n"
@@ -710,17 +517,16 @@ float sun_visibility(float3 p) {
 			{
 			s << " o.d0 = saturate(float4(me.rgb + ma.rgb * amb + md.rgb * dif, md.a));\n";
 			s << " o.d1 = saturate(float4(ms.rgb * spe, vsp.a));\n";
-			if (split)
+			if (term)
 				s << " o.shade_diffuse = saturate(me.rgb + ma.rgb * amb + md.rgb * (dif - sun_dif));\n"
 				     " o.shade_specular = saturate(ms.rgb * (spe - sun_spe));\n";
 			}
-			if (shadow)
-				s << " o.shadow_pos = mul(P4, view_to_shadow).xyz;\n";
-			else if (term)
+			if (term)
 				s << " o.shadow_pos = 0;\n";
-			// (a body's own brightness factor, body.x, as the game gives its lights; w: a glowing body's own light, body.y)
+			// (a body's own brightness factor, body.x, as the game gives its lights; w: the share of its light path tracing
+			// keeps as drawn: a glowing body's own light, body.y, or a target's flash, body.w)
 			if (lamp_surface)
-				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * body.x, body.y); o.lamp_n = N;\n";
+				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * body.x, max(body.y, body.w)); o.lamp_n = N;\n";
 		}
 		else
 		{
@@ -736,7 +542,7 @@ float sun_visibility(float3 p) {
 		{
 			// D3D8 vertex fog runs on view depth. An eye's depth is its clip w; the game camera's (P.z) would fog the
 			// sky layers, backdrop and horizon by where the game camera looks, not where the eye looks.
-			const bool eye_depth = k.stereo && eye_fog_ && !(f & FFVS_RHW);
+			const bool eye_depth = k.stereo && !(f & FFVS_RHW);
 			s << (eye_depth ? " float fd = abs(o.pos.w);\n" : " float fd = abs(P.z);\n");
 			if (k.fog_mode == 1)
 				s << " o.fog = fogp.y != fogp.x ? saturate((fogp.y - fd) / (fogp.y - fogp.x)) : (fd < fogp.x ? 1 : 0);\n";
@@ -1013,11 +819,9 @@ float sun_visibility(float3 p) {
 	std::string Pipeline::ff_ps_source(const DrawKey &k)
 	{
 		std::ostringstream s;
-		const bool shadow = (k.ff_vs & FFVS_SUN_SHADOW) != 0;
-		const bool term = (k.ff_vs & FFVS_SUN_TERM) != 0 && !shadow;
-		const bool detail = (k.ff_vs & PS_SUN_DETAIL) != 0;
-		emit_shadow_contract(s, shadow || term, term && (k.stage_misc[0] & 128), term && (k.ff_vs & FFVS_SUN_PIXEL) && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW));
-		s << (detail ? kPSDetailCommon : kPSCommon);
+		const bool term = (k.ff_vs & FFVS_SUN_TERM) != 0;
+		emit_shadow_contract(s, term, term && (k.stage_misc[0] & 128), term && (k.ff_vs & FFVS_SUN_PIXEL) && (k.ff_vs & FFVS_LIGHTING) && !(k.ff_vs & FFVS_RHW));
+		s << kPSCommon;
 		if (term)
 		{
 			emit_sun_term_ps(s, k);
@@ -1028,10 +832,6 @@ float sun_visibility(float3 p) {
         const bool glow = (k.stage_misc[0] & 4) != 0;
         if (k.stage_misc[0] & 32) s << "ByteAddressBuffer eye_tint : register(t10);\n";
         if (glow) s << "ByteAddressBuffer eye_glow : register(t10);\nfloat3 halo_rgb() { return tfactor.rgb; }\n";
-		if (shadow) {
-			bool near_filter = true, near_box = true;
-			emit_shadow_sample(s, detail, ".00002", false, (k.ff_vs & PS_SUN_NEAR_WORLD) != 0, near_filter, near_box);
-		}
 		s << "float4 ps_main(VSOut i) : SV_Target {\n";
         if (k.stage_misc[0] & 32) s << " uint tint = eye_tint.Load(0); i.d0.rgb = float3((tint >> 16) & 255, (tint >> 8) & 255, tint & 255) / 255.0;\n";
         if (glow) {
@@ -1042,11 +842,6 @@ float sun_visibility(float3 p) {
             // Shadow the global name so every fixed-function TFACTOR use follows the native rule.
             s << " float4 tfactor = float4(halo_rgb(), alpha / 255.0);\n";
         }
-		if (shadow)
-			s << " if (any(i.d0.rgb != i.shade_diffuse) || any(i.d1.rgb != i.shade_specular)) {\n"
-			     "  float visibility = sun_visibility(i.shadow_pos);\n"
-			     "  i.d0.rgb = lerp(i.shade_diffuse, i.d0.rgb, visibility);\n"
-			     "  i.d1.rgb = lerp(i.shade_specular, i.d1.rgb, visibility);\n }\n";
 		s << " float4 cur = i.d0; float4 temp = 0; float4 tex;\n";
 		emit_stages(s, k);
 		emit_fog_alpha(s, k);
@@ -1060,21 +855,9 @@ float sun_visibility(float3 p) {
 	std::string Pipeline::vs_wrapper(const DrawKey &k, ShaderObj *vs)
 	{
 		std::ostringstream s;
-		const bool shadow = (k.ff_vs & VS_SUN_TERRAIN) != 0;
-		emit_shadow_contract(s, shadow);
-		if (shadow)
-			s << "cbuffer VSC : register(b0) { float4 c[96]; row_major float4x4 clip_to_shadow; };\n";
-		else
-			s << kVSC;
+		s << kHlslContract << kVSC;
 		s << (k.stereo ? kStereoVSCommon : kVSCommon) << vs->hlsl << "\n";
 		s << "VSOut vs_main(VSIn v" << (k.stereo ? ", uint view : SV_ViewID" : "") << ") {\n VSOut o = vs_body(v);\n";
-		if (shadow) {
-			if (k.ff_vs & VS_SUN_CLIP_XYW)
-				s << " o.shadow_pos = mul(float4(o.pos.xy, 1, o.pos.w), clip_to_shadow).xyz;\n";
-			else
-				s << " float4 p = mul(o.pos, clip_to_shadow);\n o.shadow_pos = p.xyz / p.w;\n";
-			s << " o.shade_diffuse = o.shade_specular = 0;\n";
-		}
 		if (k.stereo)
 			s << " o.pos = mul(o.pos, eye_clip[view]);\n";
 		if (k.fog_table)
@@ -1094,19 +877,9 @@ float sun_visibility(float3 p) {
 	std::string Pipeline::ps_wrapper(const DrawKey &k, ShaderObj *ps)
 	{
 		std::ostringstream s;
-		const bool shadow = (k.ff_vs & VS_SUN_TERRAIN) != 0;
-		const bool detail = (k.ff_vs & PS_SUN_DETAIL) != 0;
-		emit_shadow_contract(s, shadow);
-		s << kPSC << (detail ? kPSDetailCommon : kPSCommon) << ps->hlsl << "\n";
-		if (shadow) {
-			const char *world_bias = ".00002";
-			bool receiver_plane = false, near_filter = true, near_box = true;
-			emit_shadow_sample(s, detail, world_bias, receiver_plane, (k.ff_vs & PS_SUN_NEAR_WORLD) != 0, near_filter, near_box);
-		}
+		s << kHlslContract << kPSC << kPSCommon << ps->hlsl << "\n";
 		// D3D8 hardware delivered r0 in [0,1]: clamp before fog and alpha test.
 		s << "float4 ps_main(VSOut i) : SV_Target {\n";
-		if (shadow)
-			s << " i.t[2].rgb *= sun_visibility(i.shadow_pos);\n";
 		s << " float4 cur = saturate(ps_body(i));\n";
 		emit_fog_alpha(s, k);
 		emit_panel_alpha(s, k);
@@ -1298,7 +1071,6 @@ float sun_visibility(float3 p) {
 		QueryPerformanceCounter(&t1);
 		QueryPerformanceFrequency(&qf);
 		pso_ms += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(qf.QuadPart);
-		++psos_created;
 		if (FAILED(hr))
 		{
 			static int logged = 0;

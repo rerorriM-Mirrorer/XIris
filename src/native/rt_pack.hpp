@@ -18,6 +18,7 @@ struct RtShape {
     std::vector<uint8_t> bytes;              // the shape's shared buffer
     std::vector<rt::Geometry> geometry;
     std::vector<uint32_t> texture_surface;   // per shape texture (t<k>): the surface whose image it copies
+    float bounds[4]{};                       // rt::AssetSlot::bounds: a sphere round every part in every pose sent
 };
 // Every surface but blended and empty ones: its vertices and indices once, then the positions of poses [first_pose,
 // first_pose + pose_count) (none for a still surface). An alpha-tested shape starts with one rt::Record per geometry,

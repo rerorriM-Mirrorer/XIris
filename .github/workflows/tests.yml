@@ -1,0 +1,35 @@
+name: Tests
+
+# Builds XIris and runs the offline tests on every pull request and on main.
+# GitHub's machine has no graphics card and no game: the helper's test and the tests that read the game's own code
+# are left out here and run on a developer's PC (docs/BUILDING.md). Every other test runs: the two that need a tool
+# this machine lacks get it installed first, and scripts\Test.ps1 fails here if either is still missing.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-tests:
+    name: Offline tests
+    runs-on: windows-2022   # Visual Studio 2022, which scripts\Build.ps1 builds with
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the old DirectX runtime (shader translator test) and LuaJIT (Windower add-on test)
+        shell: pwsh
+        run: |
+          choco install directx --no-progress -y
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install luajit:x64-windows
+          Add-Content $env:GITHUB_PATH "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\tools\luajit"
+      - name: Build and run the offline tests
+        shell: pwsh
+        run: scripts\Test.ps1 -NoHelper

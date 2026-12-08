@@ -10,17 +10,22 @@
 // classes are found by their names in the client, each step unique; without them no effect gives light.)
 // Kinds that give light: weapon skills, magic, job abilities, monsters' moves and pets' abilities; melee swings, ranged
 // shots and items do not (an earlier RTX Remix setup's defaults).
+// An element the game paints onto the zone's ground gives none (Stone's glow, Raise's circle, 61 animations of the census
+// of December 5, 2026): one class of element also draws the floor's collision triangles round it again, with
+// its picture, each floor piece from that piece's own place. Counted as pieces of the spell they lit rubble, steps and
+// walls well outside it, in pale light at the top strength (Stone in Fei'Yin). The glow stays as the game paints it.
 //
 // Where and how bright: each glowing draw of such an element (added to the picture: destination blend ONE, with a
-// texture) counts at the place its draw puts it in the world, in its texture's mean colour times the game's colour
-// factor and its corners' own colours (where the game's effects carry their hue). Draws within 1.5 units become one light
-// and the light stands 1.5 units above where they were drawn (an earlier RTX Remix setup's merge distance and height, kept); a
-// light's strength grows with what was drawn there and stops at 1. It is handed over with the frame's lamps and torches,
-// so it shadows as they do. What a draw adds to that strength: its opacity times its triangles (a burst of many sprites
+// texture) counts at the middle of what it draws in the world (its origin where its corners are not in memory), in its texture's mean colour times the game's colour factor
+// and its corners' own colours (where the game's effects carry their hue). Draws within 1.5 units become one light, where
+// they were drawn: the effect lights from its source, on every body's size. A light's strength follows the square root
+// of what was drawn there, a median spell as strong as before (the spell census of December 5, 2026: the drawn weight
+// follows how bright an effect looks). It is handed over with the frame's lamps and torches, so it shadows as they
+// do. What a draw adds to that strength: its opacity times its triangles (a burst of many sprites
 // more than one card) or how much it covers (effect_light_cover), whichever is more, so an effect of a few large pieces
 // (Aero, Water: a twentieth of Fire's light by triangles alone) lights too, and one of many small sparks (Fire, Bio)
 // keeps its light.
-struct EffectLightTables { uintptr_t clone=0, task=0; };
+struct EffectLightTables { uintptr_t clone=0, task=0, ground=0; };
 static inline EffectLightTables effect_light_tables{};
 // A class's table in the client, by its name: the name, the one descriptor that points to it, that descriptor's accessor
 // (mov eax, descriptor; ret), and the one table whose first entry is that accessor. 0: a step is missing or not unique.
@@ -57,11 +62,19 @@ static uintptr_t effect_class_table(const ClientText &t,const char *name) {
     return tables.size()==1 ? tables[0] : 0;
 }
 static void discover_effect_lights(const ClientText &t) {
-    effect_light_tables={effect_class_table(t,"CMoGeneratorClone"),effect_class_table(t,"CMoSchedularTask")};
-    if(effect_light_tables.clone && effect_light_tables.task)
-        log("native: effect light: the game's generator copies and action scripts found (tables +0x%x, +0x%x)",
-            unsigned(effect_light_tables.clone-t.start),unsigned(effect_light_tables.task-t.start));
-    else { effect_light_tables={}; log("native: effect light unavailable: the game's effect classes were not found by name"); }
+    // The ground painter: the element class's own draw (its table's +0x48), by its call into the walk over the floor's
+    // pieces (two vectors and the element, to a helper that passes them on with a reach of 10 units), 0xf9 bytes in.
+    const auto walk=t.find("8D 44 24 14 8D 4C 24 20 50 51 8D 4C 24 18 E8 ?? ?? ?? ?? 8B 13 8B CB FF 52 3C 50 8B CB E8");
+    const auto walker=walk ? t.branch(walk+14) : 0;
+    const bool painter=walker && t.matches(walk-0xf9,"83 EC 28 53 8B D9 8B 83 04 01 00 00 85 C0 0F 84") && t.matches(walker+0x1c,"68 00 00 20 41");
+    effect_light_tables={effect_class_table(t,"CMoGeneratorClone"),effect_class_table(t,"CMoSchedularTask"),painter ? walk-0xf9 : 0};
+    if(effect_light_tables.clone && effect_light_tables.task && effect_light_tables.ground)
+        log("native: effect light: the game's generator copies, action scripts and ground painter found (tables +0x%x, +0x%x, draw +0x%x)",
+            unsigned(effect_light_tables.clone-t.start),unsigned(effect_light_tables.task-t.start),unsigned(effect_light_tables.ground-t.start));
+    else {
+        log("native: effect light unavailable: %s",effect_light_tables.clone && effect_light_tables.task ? "the game's ground painter was not found" : "the game's effect classes were not found by name");
+        effect_light_tables={};
+    }
 }
 // The action kind behind an element (above), 0: none, or anything unreadable (effect objects can end while their pieces
 // fade: every read is guarded).
@@ -78,16 +91,27 @@ static uint32_t effect_action_kind(uintptr_t element) {
         return record ? *reinterpret_cast<const uint32_t *>(record+0x0c) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-// The generator behind an element drawn as a card kept turned to the screen (its flags: bit 0, none of 0x1c0, as
-// effect_element_matrix notes a glow card), 0: none or unreadable (guarded as above).
+// The generator behind an element, 0: none or unreadable (guarded as above).
+static uintptr_t effect_generator(uintptr_t element) {
+    __try {
+        const auto handle=*reinterpret_cast<const uintptr_t *>(element+0xfc);
+        return handle ? *reinterpret_cast<const uintptr_t *>(handle) : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+// ... of an element drawn as a card kept turned to the screen (its flags: bit 0, none of 0x1c0, as
+// effect_element_matrix notes a glow card).
 static uintptr_t effect_card_generator(uintptr_t element) {
     if(!effect_element.flags) return 0;
     __try {
         const uint32_t flags=*reinterpret_cast<const uint32_t *>(element+effect_element.flags);
         if(!(flags&1) || (flags&0x1c0)) return 0;
-        const auto handle=*reinterpret_cast<const uintptr_t *>(element+0xfc);
-        return handle ? *reinterpret_cast<const uintptr_t *>(handle) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return effect_generator(element);
+}
+// Whether an element is one the game paints onto the zone's ground (above): its class's own draw is the ground painter.
+static bool effect_ground_painted(uintptr_t element) {
+    __try { return *reinterpret_cast<const uintptr_t *>(*reinterpret_cast<const uintptr_t *>(element)+0x48)==effect_light_tables.ground; }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 static bool effect_kind_lights(uint32_t kind) { return kind==3 || kind==4 || kind==6 || kind==11 || kind==13; }
 
@@ -95,18 +119,22 @@ struct EffectLight { float at[3]{},colour[3]{},weight=0; uint32_t kind=0; };
 std::vector<EffectLight> effect_lights_;          // this frame's, merged
 uint64_t effect_lights_frame_=UINT64_MAX;
 uint32_t effect_light_kind_=0;                    // the action kind of the element being drawn, where it gives light
+int32_t effect_crystal_=-1;                       // the zone's glowing crystal whose picture is being drawn (its flame), -1: none
+// What each kind of glowing crystal (what its pictures show, sheet or flat: as look_lamps_frame's kind_of) looks like as
+// the game draws it: its draws' colours, weighed (effect_crystal_note), and their weight. For this zone (sun_epoch_).
+std::unordered_map<uint64_t,std::array<float,4>> crystal_kind_colours_;
 std::unordered_map<const void *,uint32_t> effect_light_colours_;   // each effect texture's mean colour (0xRRGGBB), by its picture
 uint32_t effect_light_said_=0,effect_light_draws_=0,effect_light_most_=0;
 // The draw's own corners, where the caller has them in memory (a draw from memory, or from a buffer we keep a copy of):
 // set around prepare() by the draw calls while such an element draws.
 const uint8_t *effect_light_vertices_=nullptr; UINT effect_light_stride_=0,effect_light_vertex_count_=0;
 void effect_light_corners(const void *data,UINT stride,UINT count) {
-    effect_light_vertices_=effect_light_kind_ ? static_cast<const uint8_t *>(data) : nullptr; effect_light_stride_=stride; effect_light_vertex_count_=count;
+    effect_light_vertices_=effect_light_kind_ || effect_crystal_>=0 || effect_flame_>=0 ? static_cast<const uint8_t *>(data) : nullptr; effect_light_stride_=stride; effect_light_vertex_count_=count;
 }
 // ... from stream 0's buffer, `first` corners in.
 void effect_light_corners_stream(UINT first,UINT count) {
     effect_light_vertices_=nullptr;
-    if(!effect_light_kind_ || !streams_[0].vb || !streams_[0].stride) return;
+    if((!effect_light_kind_ && effect_crystal_<0 && effect_flame_<0) || !streams_[0].vb || !streams_[0].stride) return;
     const auto &b=streams_[0].vb->buf;
     const uint8_t *bytes=b.dynamic ? b.slice.cpu : (b.shadow.empty() ? nullptr : b.shadow.data());
     const UINT64 from=UINT64(first)*streams_[0].stride;
@@ -118,15 +146,96 @@ bool effect_lights_wanted() const { return look_used_.spell_light>0.f && look_us
 uint32_t effect_light_enter(uintptr_t element) {
     const uint32_t prior=effect_light_kind_;
     const uint32_t kind=effect_lights_wanted() ? effect_action_kind(element) : 0;
-    effect_light_kind_=effect_kind_lights(kind) ? kind : 0;
+    effect_light_kind_=effect_kind_lights(kind) && !effect_ground_painted(element) ? kind : 0;
     return prior;
+}
+// ... and whether it is a glowing crystal's picture (its generator a placed picture of the zone painted as a crystal),
+// while crystals give light: its flame, -1 none.
+int32_t effect_crystal_enter(uintptr_t element) {
+    const int32_t prior=effect_crystal_;
+    effect_crystal_=-1;
+    if(look_used_.lamps_crystals && look_used_.lamps_own && scenery_ && scenery_->registry.lamps) {
+        const int32_t f=LampRegistry::flame_of(effect_generator(element));
+        const auto &flames=scenery_->registry.lamps->flames();
+        if(f>=0 && size_t(f)<flames.size() && flames[size_t(f)].glow==GlowCrystal) effect_crystal_=f;
+    }
+    return prior;
+}
+// Flame-first lamps (lamps_flames, a trial): a flame or lamp of the whole game's list (LampFlame::lamp) whose picture is
+// being drawn (its flame; -1: none), and each such flame as the game last drew it, by its number, for this zone
+// (sun_epoch_): the frame, the colour its draws added (its texture's mean times the game's colour factors and its
+// opacity; summed over the frame's draws), the brightest of them (`now`: its strongest channel), where its draws'
+// corners are in the world, from its own place (`off`: their middle, eased over its draws; `placed` once there is one.
+// The game sets a picture's place and draws its shape from there, and the shape need not be round it: Aht Urhgan
+// Whitegate's hanging lamps are drawn a unit below their place, its pillars' fires 10.9 units above theirs, on the
+// ground), and how far the corners have reached from that middle (`size`: the farthest times the square root of two,
+// which is the side of a square card whichever way the card or the camera is turned; 0 while no draw had its corners
+// in memory). `elsewhere`: its draws that were not at that place (the game draws some pictures at several places:
+// two of Aht Urhgan Whitegate's wall lamps, whose draws' middle lay 8 units from their place and spread 20 units; the
+// lamp is lit at the first place drawn, and a draw more than its size from there, or 2 units, counts neither for its
+// place nor for its size).
+// `missed`: how long
+// the game has run it in view without drawing it, in seconds (a fire's pictures come in bursts); `seen_from`: the farthest from the camera it has been drawn
+// (look_lamps_frame).
+int32_t effect_flame_=-1;
+struct FlameDrawn { uint64_t frame=0; float colour[3]{},now=0,size=0,seen_from=0,missed=0,off[3]{}; bool placed=false; uint32_t elsewhere=0; };
+std::unordered_map<uint32_t,FlameDrawn> flame_drawn_;
+int32_t effect_flame_enter(uintptr_t element) {
+    const int32_t prior=effect_flame_;
+    effect_flame_=-1;
+    if(look_used_.lamps_flames && look_used_.lamps_own && scenery_ && scenery_->registry.lamps) {
+        const int32_t f=LampRegistry::flame_of(effect_generator(element));
+        const auto &flames=scenery_->registry.lamps->flames();
+        if(f>=0 && size_t(f)<flames.size() && flames[size_t(f)].lamp) effect_flame_=f;
+    }
+    return prior;
+}
+// One draw of such a flame's picture into the world picture (Device::prepare).
+void effect_flame_note() {
+    const auto &flames=scenery_->registry.lamps->flames();
+    if(size_t(effect_flame_)>=flames.size() || glow_view_frame_!=r_.frame) return;
+    const LampFlame &f=flames[size_t(effect_flame_)];
+    float colour[3],amount,corner_alpha;
+    if(!effect_draw_colour(colour,amount,corner_alpha)) return;
+    FlameDrawn &d=flame_drawn_[f.id];
+    if(d.frame!=r_.frame) { d.frame=r_.frame; d.now=0; d.colour[0]=d.colour[1]=d.colour[2]=0; }
+    for(int i=0;i<3;++i) { d.colour[i]+=colour[i]*amount; d.now=(std::max)(d.now,colour[i]*amount); }
+    // Its corners in the world (as effect_light_note takes a spell's), those within 16 units of the flame's own place
+    // (the widest lamp there is; up to 64 of them, evenly spread).
+    if(!effect_light_vertices_ || effect_light_vertex_count_<3 || (vs_&0x80000000) || (vs_&D3DFVF_POSITION_MASK)==D3DFVF_XYZRHW || effect_light_stride_<12) return;
+    using namespace DirectX;
+    XMVECTOR det;
+    const XMMATRIX to=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[10]))*XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[0]))*
+        XMMatrixInverse(&det,XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&glow_view_)));
+    XMFLOAT3 from[64]; UINT n=0; float sum[3]{};
+    for(UINT v=0,step=(effect_light_vertex_count_+63)/64;v<effect_light_vertex_count_ && n<64;v+=step) {
+        XMFLOAT3 p; memcpy(&p,effect_light_vertices_+size_t(v)*effect_light_stride_,12);
+        XMFLOAT3 w; XMStoreFloat3(&w,XMVector3TransformCoord(XMLoadFloat3(&p),to));
+        const XMFLOAT3 o{w.x-f.at.x,w.y-f.at.y,w.z-f.at.z};
+        if(!(o.x*o.x+o.y*o.y+o.z*o.z<=16.f*16.f)) continue;   // (also one that is no number)
+        from[n++]=o; sum[0]+=o.x; sum[1]+=o.y; sum[2]+=o.z;
+    }
+    if(!n) return;
+    const float middle[3]{sum[0]/float(n),sum[1]/float(n),sum[2]/float(n)};
+    if(d.placed) {
+        const float x=middle[0]-d.off[0],y=middle[1]-d.off[1],z=middle[2]-d.off[2],within=(std::max)(2.f,d.size);   // (`near` is a macro of windows.h)
+        if(x*x+y*y+z*z>within*within) { ++d.elsewhere; return; }
+    }
+    for(int i=0;i<3;++i) d.off[i]=d.placed ? d.off[i]+(middle[i]-d.off[i])*0.05f : middle[i];
+    d.placed=true;
+    float farthest=0;
+    for(UINT i=0;i<n;++i) {
+        const float x=from[i].x-d.off[0],y=from[i].y-d.off[1],z=from[i].z-d.off[2];
+        farthest=(std::max)(farthest,x*x+y*y+z*z);
+    }
+    d.size=(std::max)(d.size,sqrtf(2*farthest));
 }
 // How much one draw covers, the opacity its alpha stages give it (the colour factor's alpha and its corners'
 // alpha, where a stage reads them) times its size in the world (the two longest sides of the box round its corners, at
-// most 100 square units); -1 without its corners in memory. `to` takes its corners into the world. Times 1.1, so Fire's
-// pieces add up to what they did (measured in game over 36 spells, 11 job abilities and 7 weapon skills: the mean over
-// Fire's own part).
-float effect_light_cover(const DirectX::XMMATRIX &to,float corner_alpha) const {
+// most 100 square units); -1 without its corners in memory. `to` takes its corners into the world; `mid` gets the middle
+// of the box round them (left as it was without them). Times 1.1, so Fire's pieces add up to what they did (measured in
+// game over 36 spells, 11 job abilities and 7 weapon skills: the mean over Fire's own part).
+float effect_light_cover(const DirectX::XMMATRIX &to,float corner_alpha,float mid[3]) const {
     if(!effect_light_vertices_ || effect_light_vertex_count_<3 || (vs_&0x80000000) || (vs_&D3DFVF_POSITION_MASK)==D3DFVF_XYZRHW || effect_light_stride_<12)
         return -1;
     bool factor=false,corners=false;
@@ -147,6 +256,7 @@ float effect_light_cover(const DirectX::XMMATRIX &to,float corner_alpha) const {
         const float c[3]{w.x,w.y,w.z};
         for(int i=0;i<3;++i) { lo[i]=(std::min)(lo[i],c[i]); hi[i]=(std::max)(hi[i],c[i]); }
     }
+    if(std::isfinite(lo[0]+lo[1]+lo[2]+hi[0]+hi[1]+hi[2])) for(int i=0;i<3;++i) mid[i]=(lo[i]+hi[i])/2;
     float side[3]{hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]};
     std::sort(side,side+3,std::greater<float>());
     const float area=side[0]*side[1];
@@ -167,8 +277,53 @@ void effect_light_note(UINT primitives) {
     const XMMATRIX back=XMMatrixInverse(&det,XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&glow_view_)));
     XMFLOAT3 at; XMStoreFloat3(&at,XMVector3TransformCoord(seen,back));
     if(!std::isfinite(at.x+at.y+at.z)) return;
-    // Its colour: the texture's mean (weighed by its alpha) times the game's colour factor where a stage reads it.
-    if(tex_[0]->GetType()!=D3DRTYPE_TEXTURE) return;
+    float colour[3],amount,corner_alpha;
+    if(!effect_draw_colour(colour,amount,corner_alpha)) return;
+    amount*=(std::min)(float(primitives),64.f)/8;   // (a burst of many sprites counts for more than one card)
+    float mid[3]{at.x,at.y,at.z};
+    amount=(std::max)(amount,effect_light_cover(world*view*back,corner_alpha,mid));   // (whichever is more)
+    at={mid[0],mid[1],mid[2]};   // (the draw counts where it draws, not at its origin)
+    if(!(colour[0]+colour[1]+colour[2]>0.02f) || !(amount>0)) return;
+    ++effect_light_draws_;
+    for(auto &l:effect_lights_) {   // within 1.5 units of one already there: the same light
+        const float dx=l.at[0]-at.x,dy=l.at[1]-at.y,dz=l.at[2]-at.z;
+        if(dx*dx+dy*dy+dz*dz>1.5f*1.5f) continue;
+        const float w=l.weight+amount;
+        l.at[0]=(l.at[0]*l.weight+at.x*amount)/w; l.at[1]=(l.at[1]*l.weight+at.y*amount)/w; l.at[2]=(l.at[2]*l.weight+at.z*amount)/w;
+        for(int i=0;i<3;++i) l.colour[i]+=colour[i]*amount;
+        l.weight=w;
+        return;
+    }
+    if(effect_lights_.size()>=64) return;
+    EffectLight l; l.at[0]=at.x; l.at[1]=at.y; l.at[2]=at.z; l.weight=amount; l.kind=effect_light_kind_;
+    for(int i=0;i<3;++i) l.colour[i]=colour[i]*amount;
+    effect_lights_.push_back(l);
+}
+// One draw of a glowing crystal's picture into the world picture (Device::prepare): its colour into its kind's
+// (crystal_kind_colours_), until the kind is well known.
+void effect_crystal_note(UINT primitives) {
+    const auto &flames=scenery_->registry.lamps->flames();
+    if(size_t(effect_crystal_)>=flames.size()) return;
+    const LampFlame &f=flames[size_t(effect_crystal_)];
+    auto &kind=crystal_kind_colours_[uint64_t(f.shown)|(uint64_t(f.sheet)<<32)];
+    if(kind[3]>=200.f) return;   // (well known: no more to learn)
+    float colour[3],amount,corner_alpha;
+    if(!effect_draw_colour(colour,amount,corner_alpha)) return;
+    amount*=(std::min)(float(primitives),64.f)/8;
+    if(!(colour[0]+colour[1]+colour[2]>0.02f) || !(amount>0)) return;
+    for(int i=0;i<3;++i) kind[i]+=colour[i]*amount;
+    if((kind[3]+=amount)>=200.f) {
+        const float most=(std::max)(kind[0],(std::max)(kind[1],kind[2]));
+        char shown[5]; for(unsigned i=0;i<4;++i) { const char c=char((f.shown>>(8*i))&255); shown[i]=c>=32 && c<=126 ? c : '?'; } shown[4]=0;
+        log("native: lamps you see: crystals showing %s (%s) are drawn in colour (%.2f %.2f %.2f): their light's",shown,f.sheet ? "sheet" : "picture",
+            kind[0]/most,kind[1]/most,kind[2]/most);
+    }
+}
+// The colour one effect draw adds: its texture's mean (weighed by its alpha) times the game's colour factor where a stage
+// reads it, and its corners' own colours; `amount` its opacity from those, `corner_alpha` its corners' alone. False: no
+// texture.
+bool effect_draw_colour(float colour[3],float &amount,float &corner_alpha) {
+    if(!tex_[0] || tex_[0]->GetType()!=D3DRTYPE_TEXTURE) return false;
     auto &image=static_cast<Texture8 *>(tex_[0])->img;
     uint32_t mean=0x808080;
     if(const auto known=effect_light_colours_.find(image.res); known!=effect_light_colours_.end()) mean=known->second;
@@ -181,8 +336,8 @@ void effect_light_note(UINT primitives) {
         if(effect_light_colours_.size()>4096) effect_light_colours_.clear();
         effect_light_colours_.emplace(image.res,mean);
     }
-    float colour[3]{float((mean>>16)&255)/255,float((mean>>8)&255)/255,float(mean&255)/255};
-    float amount=1,corner_alpha=1;
+    colour[0]=float((mean>>16)&255)/255; colour[1]=float((mean>>8)&255)/255; colour[2]=float(mean&255)/255;
+    amount=1; corner_alpha=1;
     bool factor=false;
     for(unsigned s=0;s<2;++s) for(const auto arg:{D3DTSS_COLORARG1,D3DTSS_COLORARG2}) factor=factor || (tss_[s][arg]&D3DTA_SELECTMASK)==D3DTA_TFACTOR;
     if(factor) {
@@ -213,23 +368,7 @@ void effect_light_note(UINT primitives) {
             if(n) { for(int i=0;i<3;++i) colour[i]*=sum[i]/(255*n); corner_alpha=sum[3]/(255*n); amount*=corner_alpha; }
         }
     }
-    amount*=(std::min)(float(primitives),64.f)/8;   // (a burst of many sprites counts for more than one card)
-    amount=(std::max)(amount,effect_light_cover(world*view*back,corner_alpha));   // (whichever is more)
-    if(!(colour[0]+colour[1]+colour[2]>0.02f) || !(amount>0)) return;
-    ++effect_light_draws_;
-    for(auto &l:effect_lights_) {   // within 1.5 units of one already there: the same light
-        const float dx=l.at[0]-at.x,dy=l.at[1]-at.y,dz=l.at[2]-at.z;
-        if(dx*dx+dy*dy+dz*dz>1.5f*1.5f) continue;
-        const float w=l.weight+amount;
-        l.at[0]=(l.at[0]*l.weight+at.x*amount)/w; l.at[1]=(l.at[1]*l.weight+at.y*amount)/w; l.at[2]=(l.at[2]*l.weight+at.z*amount)/w;
-        for(int i=0;i<3;++i) l.colour[i]+=colour[i]*amount;
-        l.weight=w;
-        return;
-    }
-    if(effect_lights_.size()>=64) return;
-    EffectLight l; l.at[0]=at.x; l.at[1]=at.y; l.at[2]=at.z; l.weight=amount; l.kind=effect_light_kind_;
-    for(int i=0;i<3;++i) l.colour[i]=colour[i]*amount;
-    effect_lights_.push_back(l);
+    return true;
 }
 // Into the hand-off's lamps, after the lamps and torches: each as a spell's light (kind 3: a ball of light on the
 // characters within it, look_lamps.hlsli's spell_ball), its colour kept and its strength by what was drawn there (1 at
@@ -262,9 +401,10 @@ void effect_lights_slot(look::Slot &slot) {
     if (fresh) for (const auto &l:effect_lights_) {
         const float most=(std::max)(l.colour[0],(std::max)(l.colour[1],l.colour[2]));
         if (!(most>0)) continue;
-        // (3: at its full strength the light is whole within about 1.7 units and fades to its reach; 1.5 units up: +y is down)
-        const float power=3.f*look_used_.spell_light*(std::min)(1.f,l.weight*0.5f)/most;
-        const SpellGlow now{{l.at[0],l.at[1]-1.5f,l.at[2]},{l.colour[0]*power,l.colour[1]*power,l.colour[2]*power},true};
+        // (upstream 1.0.13: 3 at the census's median weight, 11; the square root, from a quarter to two and a half times
+        // that; the light where the spell draws, not 1.5 units over it)
+        const float power=3.f*look_used_.spell_light*std::clamp(std::sqrt(l.weight/11.f),.25f,2.5f)/most;
+        const SpellGlow now{{l.at[0],l.at[1],l.at[2]},{l.colour[0]*power,l.colour[1]*power,l.colour[2]*power},true};
         if (fade>0) {   // the kept light it continues, else a new one
             SpellGlow *same=nullptr; float nearest=kSpellGlowMatch*kSpellGlowMatch;
             for (auto &g:spell_glow_) {
@@ -365,7 +505,7 @@ void personal_light_slot(look::Slot &slot) {
     float want=0.f;
     if (look_used_.personal && lamps && placed) {
         const float night=night_clock_>=0 ? look_night_share(float(night_clock_%5184000)/3600.f) : 0.f;
-        const bool dark=!sun_celestial_ || sky_unseen();
+        const bool dark=!sun_celestial_ || sky_unseen() || cave_share_>0.5f;   // (upstream's cave marker: Palborough Mines, Fei'Yin)
         want=look_used_.personal_when==0 ? 1.f : look_used_.personal_when==1 && dark ? 1.f : night;
     }
     personal_gain_+=(want-personal_gain_)*kPersonalEase;

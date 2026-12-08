@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace xi12::native {
 struct BodyNearInput {
@@ -43,5 +44,14 @@ inline uint8_t body_draw_alpha(float arrival,float near_camera) {
     if(p>1)p=1;
     if(!(p>double(1e-4f)))return 0;
     return uint8_t(int(128.*p));
+}
+// The target flash's strength (0 to 1), as the game's light routine draws it (0x100CB4F0 in the local client): while
+// it runs it counts its timer (actor +0x844, a float) down from 40 and pulls the flat light toward 220 by t / 20 rising,
+// then (40 - t) / 20 falling, t the timer as it found it. A timer that moved ran it; one just started (selection bit 4
+// newly set) was at 40: no flash yet.
+inline float target_flash(uint32_t pulse_before,uint32_t pulse_after,uint32_t selection_before) {
+    if(pulse_after==pulse_before || !(selection_before&4))return 0;
+    float t;std::memcpy(&t,&pulse_before,sizeof t);
+    return std::clamp((t<=20.f ? t : 40.f-t)*.05f,0.f,1.f);
 }
 } // namespace xi12::native

@@ -5,8 +5,6 @@
 #include "native.hpp"
 #include "screen_visibility.hpp"
 #include "client_discovery.hpp"
-#ifdef XI12_ACTOR_HANDOFF
-#endif
 #include "xi.hpp"
 #include <cstring>
 #include <new>
@@ -74,7 +72,7 @@ namespace xi12::native
 		if (pool == D3DPOOL_SYSTEMMEM || pool == D3DPOOL_SCRATCH)
 			return true;   // CPU only
 		Renderer &r = renderer_of(d);
-		const bool expand = fi.convert_4444 || ((fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4) && !supports_4444(d));
+		const bool expand = (fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4) && !supports_4444(d);
 		D3D12_HEAP_PROPERTIES hp = {};
 		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
 		D3D12_RESOURCE_DESC rd = {};
@@ -259,8 +257,10 @@ namespace xi12::native
 			sl.PlacedFootprint.Offset = up.offset;
 			r.list->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
 			dirty[s] = 0;
-			if (s == 0)
+			if (s == 0) {
 				material_state = 0;   // its top level written anew: its material maps looked up again
+				material_grid = -1;
+			}
 
 		}
 		any_dirty = false;
@@ -398,6 +398,7 @@ namespace xi12::native
 				return;
 			rb_size = total;
 		}
+		r.ensure_open();   // (a second read in a row finds the picture in COPY_SOURCE already: no transition to open the list)
 		r.transition(res, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		D3D12_TEXTURE_COPY_LOCATION sl = {}, dl = {};
 		sl.pResource = res;

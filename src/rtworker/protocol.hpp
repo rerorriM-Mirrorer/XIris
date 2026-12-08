@@ -7,7 +7,7 @@
 
 // Fixed-width shared ABI. One writer per interlocked field.
 namespace xi12::rt {
-constexpr uint32_t magic = 0x34545258, version = 24;
+constexpr uint32_t magic = 0x34545258, version = 25;   // 25: each shape's bounds (the shadow maps' culling)
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 enum : LONG { SlotFree = 0, SlotWriting = 1, SlotReady = 2, SlotReading = 3, SlotResult = 4, SlotHeld = 5 };
 constexpr uint32_t asset_slots = 16, max_geometry = 64, no_texture = UINT32_MAX;
@@ -34,12 +34,14 @@ struct Record {
     uint32_t reserved[3];
 };
 // pose: the model's pose in pose block 0; pose_count: its pose blocks (1 for a still model); the textures are named
-// t0 .. t<texture_count - 1>.
+// t0 .. t<texture_count - 1>. bounds: a sphere round every part in every pose sent (its model space: centre x, y, z,
+// radius), which the helper's shadow maps use to skip a placement outside a map.
 struct alignas(8) AssetSlot {
     volatile LONG state;
     uint32_t serial, geometry_count, pose, alpha_test;
     uint16_t pose_count, texture_count;
     uint64_t epoch, source, revision;
+    float bounds[4];
     Geometry geometry[max_geometry];
 };
 // pose: which of its shape's pose blocks. fade: an alpha-tested placement's shadow strength, 0 to 255 (full); an opaque
@@ -113,7 +115,8 @@ struct alignas(8) Control {
 static_assert(sizeof(Geometry) == 40 && offsetof(Geometry, pose_offset) == 32 && sizeof(Record) == 32 &&
               offsetof(Record, texel_density) == 16);
 static_assert(offsetof(AssetSlot, pose_count) == 20 && offsetof(AssetSlot, texture_count) == 22 &&
-              offsetof(AssetSlot, epoch) == 24 && offsetof(AssetSlot, geometry) == 48 && sizeof(AssetSlot) == 2608);
+              offsetof(AssetSlot, epoch) == 24 && offsetof(AssetSlot, bounds) == 48 && offsetof(AssetSlot, geometry) == 64 &&
+              sizeof(AssetSlot) == 2624);
 static_assert(sizeof(Placement) == 128 && offsetof(Placement, pose) == 112 && offsetof(Placement, fade) == 116 && offsetof(Placement, fill) == 120 &&
               offsetof(Placement, fill_light) == 124 &&
               sizeof(View) == 80 && offsetof(FrameSlot, placements) == 352);

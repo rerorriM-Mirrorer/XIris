@@ -324,9 +324,11 @@ int main() {
         set[1] = zone; set[1].direction[0] = 0; set[1].direction[1] = 1;                    // the covered light, straight down
         set[2] = zone; set[2].direction[0] = 0.985f; set[2].direction[1] = 0.174f;          // 10 degrees off
         set[3] = zone; set[3].lamp_key = 7;                                                  // a keyed lamp
-        CHECK(sun_body_copies(set, 4, zone) == 0 && sun_body_copies(set, 4, zone, true) == 0b0101u);
+        CHECK(sun_body_copies(set, 4, zone) == 0 && sun_body_copies(set, 4, zone, SunCopyTest::Loose) == 0b0101u);
+        CHECK(sun_body_copies(set, 4, zone, SunCopyTest::Body) == 0b0001u);   // (a character's own: in its direction only)
         set[1].direction[0] = 0.94f; set[1].direction[1] = 0.342f; set[1].diffuse[0] = set[1].diffuse[1] = set[1].diffuse[2] = 0;
-        CHECK(sun_body_copies(set, 4, zone, true) == 0b0101u);   // a black light is no copy
+        CHECK(sun_body_copies(set, 4, zone, SunCopyTest::Loose) == 0b0101u);   // a black light is no copy
+        CHECK(sun_body_copies(set, 4, zone, SunCopyTest::Body) == 0b0001u);
     }
     // An afternoon sun, as the zone light hands it (world, the way it travels), and the noon sun straight down (FFXI's y
     // points down).
@@ -386,6 +388,31 @@ int main() {
         // KNOWN LIMIT: under a moon dimmer than about 0.68 overhead, the covered light falls inside the share.
         CHECK(copies({covered}, light(0.62f, 0.62f, 0.62f, 0, 1, 0)) == 1u);
     }
+    {   // A character's own test (SunCopyTest::Body): in the zone light's direction at any brightness that is not black, but
+        // straight down a covered area's light is told from the sun or moon overhead by brightness, as above.
+        // KraturLabs/XIris#54: at dusk the characters' moon copies sat at 0.89 to 0.91 of the zone light, on the band's
+        // edge, and every character switched between our moon and the game's light.
+        const auto body = [](const std::vector<SunBodyLight> &set, const SunBodyLight &zone) {
+            return sun_body_copies(set.data(), unsigned(set.size()), zone, SunCopyTest::Body);
+        };
+        const SunBodyLight dusk_moon = light(0.58f, 0.57f, 0.81f, -0.79, 0.61, 0);   // the Home Point's moon at dusk
+        CHECK(body({scaled(dusk_moon, 0.90f)}, dusk_moon) == 1u && body({scaled(dusk_moon, 0.899f)}, dusk_moon) == 1u);
+        CHECK(copies({scaled(dusk_moon, 0.899f)}, dusk_moon) == 0u);   // (the strict test leaves it out)
+        CHECK(body({scaled(sun, 0.3f)}, sun) == 1u && body({scaled(sun, 1.8f)}, sun) == 1u);
+        CHECK(body({scaled(sun, 0.0f)}, sun) == 0u);
+        CHECK(body({turned(sun, 0.95)}, sun) == 1u && body({turned(sun, 1.05)}, sun) == 0u);
+        CHECK(body({turned(scaled(sun, 1.1f), 28)}, sun) == 0u && body({turned(scaled(sun, 1.4f), 12)}, sun) == 0u);
+        SunBodyLight lamp = sun; lamp.lamp_key = 5;
+        CHECK(body({lamp}, sun) == 0u && body({light(1.5f, 1.4f, 1.2f, 0.42, 0.89, 0.18, false)}, sun) == 0u);
+        CHECK(body({scaled(sun, 0.005f)}, scaled(sun, 0.005f)) == 0u);   // a zone light below 0.01: none
+        CHECK(body({light(1.5f, 1.4f, 1.2f, NAN, 0.89, 0.18)}, sun) == 0u && body({light(NAN, NAN, NAN, 0.42, 0.89, 0.18)}, sun) == 0u);
+        // Straight down: the covered light under the noon sun and the midnight moon stays out; the copy is in.
+        const SunBodyLight covered = light(0.61f, 0.61f, 0.61f, 0, 1, 0);
+        CHECK(body({covered}, light(1.30f, 1.25f, 1.10f, 0, 1, 0)) == 0u && body({covered}, light(0.80f, 0.81f, 0.822f, 0, 1, 0)) == 0u);
+        CHECK(body({light(0.45f, 0.45f, 0.45f, 0, 1, 0)}, noon) == 0u && body({turned(scaled(noon, 1.3f), 0.002)}, noon) == 1u);
+        // KNOWN LIMIT: within a degree of straight down the band's edge stays (a copy at 0.89 of the noon sun: out).
+        CHECK(body({scaled(noon, 0.89f)}, noon) == 0u);
+    }
     {   // Only directional lights: a point or a spot in the very direction is not a copy.
         CHECK(copies({light(1.5f, 1.4f, 1.2f, 0.42, 0.89, 0.18, false)}, sun) == 0u);
         // A direction of any length, but not none; a zone light without a direction has no copies.
@@ -401,6 +428,16 @@ int main() {
         CHECK(copies({light(1.2f, 1.2f, 1.2f, NAN, 0.89, 0.18)}, sun) == 0u);
         CHECK(copies({scaled(sun, 1.2f)}, light(NAN, NAN, NAN, 0.42, 0.89, 0.18)) == 0u);
         CHECK(sun_body_copies(nullptr, 0, sun) == 0u);
+    }
+    {   // The log's nearest light of a draw with no copy: lamps with a key, points and lights without a direction left out.
+        double off = -1, share = -1;
+        SunBodyLight lamp = sun; lamp.lamp_key = 3;
+        const std::vector<SunBodyLight> set{lamp, light(1.5f, 1.4f, 1.2f, 0.42, 0.89, 0.18, false), light(1, 1, 1, 0, 0, 0),
+                                            turned(scaled(sun, 0.5f), 0.5), turned(scaled(sun, 2.0f), 30)};
+        CHECK(sun_body_nearest(set.data(), unsigned(set.size()), sun, off, share));
+        CHECK(std::fabs(off - 0.5) < 0.01 && std::fabs(share - 0.5) < 0.01);
+        CHECK(!sun_body_nearest(set.data(), 3, sun, off, share));
+        CHECK(!sun_body_nearest(set.data(), unsigned(set.size()), light(1, 1, 1, 0, 0, 0), off, share));
     }
     {   // At most 32 lights are told apart (a draw has 8): the 33rd is not looked at.
         std::vector<SunBodyLight> many(40, light(0.6f, 0.5f, 0.4f, 0.7, 0.1, -0.7));

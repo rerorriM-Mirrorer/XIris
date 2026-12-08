@@ -30,7 +30,8 @@ namespace xi12::native
 		                      // w = 1: the last light is our sun or moon added (kSunBodyAdd)
 		float body[4];        // a body's own brightness (what the game multiplies its flat light by; 1), and the share of its
 		                      // flat light it keeps in the meters' light's place (a glowing body; 0); z: the share of the meters' light it keeps (Character
-		                      // Shadow Darkness under GI; 1)
+		                      // Shadow Darkness under GI; 1); w: the target flash's strength: the game's flat light taken back, and under path
+		                      // tracing that share of the drawn picture kept (0)
 		FFLight lights[8];
 	};
 	struct VSCommon        // b3
@@ -45,7 +46,6 @@ namespace xi12::native
 		float tfactor[4];
 		float fog_color[4];
 		float alpha_ref[4];   // x = ref / 255
-		float sun_detail[4];  // global shadow XY to player detail XY
 	};
 
 	struct DrawKey
@@ -82,7 +82,6 @@ namespace xi12::native
 	{
 		FFVS_RHW = 1u << 0, FFVS_NORMAL = 1u << 1, FFVS_DIFFUSE = 1u << 2, FFVS_SPECULAR = 1u << 3,
 		FFVS_LIGHTING = 1u << 4, FFVS_SPECULAR_ON = 1u << 5, FFVS_LOCALVIEWER = 1u << 6, FFVS_NORMALIZE = 1u << 7,
-		FFVS_PSIZE = 1u << 8,
 		FFVS_EYE_LABEL = 1u << 9,
         FFVS_EYE_BATCH = 1u << 28, // input normal carries the native camera-space particle centre
 		// with FFVS_SUN_TERM on a character: its directional lights (the sun, the moon, the game's lamps made directional for
@@ -91,10 +90,6 @@ namespace xi12::native
 		// material sources, 2 bits each: 0 material, 1 vertex diffuse, 2 vertex specular
 		FFVS_SRC_DIFFUSE_SHIFT = 10, FFVS_SRC_AMBIENT_SHIFT = 12, FFVS_SRC_SPECULAR_SHIFT = 14, FFVS_SRC_EMISSIVE_SHIFT = 16,
 		FFVS_STAGES_SHIFT = 18,   // number of texture coordinate outputs (0-4), 3 bits
-		FFVS_SUN_SHADOW = 1u << 21,
-		VS_SUN_TERRAIN = 1u << 22,
-		PS_SUN_DETAIL = 1u << 23,
-		VS_SUN_CLIP_XYW = 1u << 24,
 		// a lit character draw into the world
 		// picture writes, beside its colour, its sun share (the colour minus the same colour without the lights weighted
 		// as sun copies, through the same stages and fog) and its depth as the depth buffer gets it, negated: three
@@ -103,7 +98,6 @@ namespace xi12::native
 		// the picture by (its alpha times aref.y, the fade); its depth as an opaque pass's.
 		FFVS_SUN_TERM = 1u << 25,
 		FFVS_SUN_TERM_FADED = 1u << 26,
-		PS_SUN_NEAR_WORLD = 1u << 27,
 	};
 
 	class Pipeline
@@ -114,14 +108,13 @@ namespace xi12::native
 		ID3D12PipelineState *get(const DrawKey &k, const VertexDecl &decl, ShaderObj *vs, ShaderObj *ps);
 		size_t pso_count() const { return psos_.size(); }
 		double compile_ms = 0, pso_ms = 0;          // D3DCompile time, CreateGraphicsPipelineState time
-		uint64_t compiled = 0, from_disk = 0, psos_created = 0;
+		uint64_t compiled = 0, from_disk = 0;
 		// A shader through the cache pack beside the DLL (shader-cache.bin): compiled once per install, not once per
 		// session. Null when it fails (logged). The blob stays the cache's. Our own passes' too, by Renderer::shaders.
 		ID3DBlob *compile(const std::string &src, const char *entry, const char *target, const wchar_t *dxil_target = nullptr,
 			UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL2);
 	private:
 		Renderer *r_ = nullptr;
-		bool eye_fog_ = true;   // fixed-function eye draws fog on the eye's depth (former switch native.vr_eye_fog)
 		std::unordered_map<uint64_t, ID3D12PipelineState *> psos_;
 		std::unordered_map<uint64_t, ID3DBlob *> blobs_;
 		HRESULT compile_dxil(const std::string &src, const wchar_t *entry, const wchar_t *target, ID3DBlob **code, ID3DBlob **errors);
@@ -138,7 +131,5 @@ namespace xi12::native
 	};
 
 	uint64_t fnv1a(const void *data, size_t n, uint64_t h = 1469598103934665603ull);
-	bool sun_moon_terrain_shader(const ShaderObj &shader);
 	extern const char *kHlslContract;
-	std::string scenery_shadow_hlsl(bool detail, bool near_world);
 }

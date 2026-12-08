@@ -23,10 +23,16 @@ may run at the same time; two builds of one folder share its `build` folder and 
 ## Packaging
 
 ```powershell
-scripts\Package.ps1 -Version 1.0.10
+scripts\Package.ps1 -Version 1.0.13 -ShaderCache <folder>\shader-cache.bin
 ```
 
 This makes the download in `build\package` from the last build and a clean checkout. It needs the DLSS SDK and AMD's SDK.
+
+`-ShaderCache` is the `shader-cache.bin` the download carries beside `d3d8.dll`. The renderer writes that file beside
+`d3d8.dll` as it compiles each shader for the first time, which holds the game for a moment, and reads it at every later
+start. Fill it with this build: copy the build into a game folder with no `shader-cache.bin`, play a few zones with the
+Lighting at Off and then at Ray Tracing with the Quality Preset at High, and close the game. Shaders it did not meet still compile once on a player's PC,
+as before.
 
 ## Tests
 
@@ -34,9 +40,16 @@ This makes the download in `build\package` from the last build and a clean check
 scripts\Test.ps1
 ```
 
-This builds and runs the offline tests. The add-ons' tests need LuaJIT. `-NoHelper` leaves out the only one that uses
-the graphics card. The tests that search the game's code need unpacked images of `FFXiMain.dll`, which are not distributed:
-pass yours with `-ClientImages`. The shader translator has its own test project in `tests\sm1test`.
+This builds and runs the offline tests. `-NoHelper` leaves out the only one that uses the graphics card. The tests that
+search the game's code need unpacked images of `FFXiMain.dll`, which are not distributed: pass yours with `-ClientImages`,
+or name them in the environment variable `XIRIS_CLIENT_IMAGES` (separated by `;`) to have every run use them. The shader
+translator's test (`tests\sm1test`) runs where the old DirectX runtime's `d3dx9_43.dll` is installed, and the Windower
+add-on's test (`tests\xiris-windower-addon-test.lua`) where `luajit` is on the path.
+
+GitHub runs `scripts\Test.ps1 -NoHelper` on every pull request (`.github\workflows\tests.yml`). Its machine has no
+graphics card and no game, so the helper's test and the tests that search the game's code run on a developer's PC only.
+The workflow installs the old DirectX runtime and LuaJIT first, and there a test left out for want of either counts as
+failed, so the shader translator's and the Windower add-on's tests run on every pull request.
 
 ## Layout
 
@@ -49,7 +62,8 @@ pass yours with `-ClientImages`. The shader translator has its own test project 
 | `src/rtworker` | The 64-bit helper: ray-traced lighting, DLSS and FSR |
 | `src/scene` | Model and animation formats |
 | `src/vr` | What the renderer and a headset program share |
-| `src/native/panel` | The settings panel, drawn by the renderer with Dear ImGui: its tabs and rows (`panel_rows.cpp`), saving and input (`panel.cpp`) |
+| `src/native/panel` | The settings panel, drawn by the renderer with Dear ImGui: its tabs and rows (`panel_rows.cpp`), saving and input (`panel.cpp`), and localization (`panel_i18n.cpp`) |
+| `lang` | Panel translation files (`zh-CN.txt`, `ja.txt`), packaged into `xiris\lang` |
 | `addons/xiris` | The Ashita add-on: passes `/xiris` to the panel and says which character is logged in |
 | `addons/windower/xiris` | The same under Windower 4, through the command file |
 | `tests` | Offline tests |

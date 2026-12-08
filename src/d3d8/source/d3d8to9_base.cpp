@@ -164,8 +164,7 @@ HRESULT STDMETHODCALLTYPE Direct3D8::GetDeviceCaps(UINT Adapter, D3DDEVTYPE Devi
 
 	// xi12: our D3D12 back end answers with Windows' own D3D8, i.e. exactly what FFXI sees on its default renderer
 	// ("caps = native", the default there; "caps = d3d9" keeps d3d8to9's conversion). FFXI scales its scene lighting
-	// by ~0.78 depending on these caps. "caps_d3d9_fields = A,B" takes the listed fields
-	// from the d3d8to9 conversion instead (to find which field FFXI reads).
+	// by ~0.78 depending on these caps.
 	if (xi12::cfg("caps", "native") == "native")
 	{
 		static IDirect3D8 *system_d3d8 = nullptr;
@@ -183,19 +182,7 @@ HRESULT STDMETHODCALLTYPE Direct3D8::GetDeviceCaps(UINT Adapter, D3DDEVTYPE Devi
 		}
 		D3DCAPS8 native = {};
 		if (system_d3d8 && SUCCEEDED(system_d3d8->GetDeviceCaps(Adapter, DeviceType, &native)))
-		{
-			const D3DCAPS8 converted = *pCaps;
 			*pCaps = native;
-			const std::string keep = "," + xi12::cfg("caps_d3d9_fields") + ",";
-#define XI12_CAPS_FIELD(f) if (keep.find("," #f ",") != std::string::npos) pCaps->f = converted.f;
-			XI12_CAPS_FIELD(Caps) XI12_CAPS_FIELD(Caps2) XI12_CAPS_FIELD(Caps3) XI12_CAPS_FIELD(PrimitiveMiscCaps)
-			XI12_CAPS_FIELD(RasterCaps) XI12_CAPS_FIELD(SrcBlendCaps) XI12_CAPS_FIELD(DestBlendCaps)
-			XI12_CAPS_FIELD(VertexProcessingCaps) XI12_CAPS_FIELD(TextureOpCaps) XI12_CAPS_FIELD(TextureCaps)
-#undef XI12_CAPS_FIELD
-			const std::string caps2 = xi12::cfg("caps.Caps2");   // test aid: an explicit Caps2 value
-			if (!caps2.empty())
-				pCaps->Caps2 = strtoul(caps2.c_str(), nullptr, 0);
-		}
 	}
 
 	return D3D_OK;
@@ -206,10 +193,6 @@ HMONITOR STDMETHODCALLTYPE Direct3D8::GetAdapterMonitor(UINT Adapter)
 }
 HRESULT STDMETHODCALLTYPE Direct3D8::CreateDevice(UINT Adapter, D3DDEVTYPE DeviceType, HWND hFocusWindow, DWORD BehaviorFlags, D3DPRESENT_PARAMETERS8 *pPresentationParameters, IDirect3DDevice8 **ppReturnedDeviceInterface)
 {
-#ifndef D3D8TO9NOLOG
-	LOG << "Redirecting '" << "IDirect3D8::CreateDevice" << "(" << this << ", " << Adapter << ", " << DeviceType << ", " << hFocusWindow << ", " << BehaviorFlags << ", " << pPresentationParameters << ", " << ppReturnedDeviceInterface << ")' ..." << std::endl;
-#endif
-
 	if (pPresentationParameters == nullptr || ppReturnedDeviceInterface == nullptr)
 		return D3DERR_INVALIDCALL;
 

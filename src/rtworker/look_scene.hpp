@@ -8,9 +8,12 @@
 // casters sent with its own picture). All recorded on the look helper's own queue; no CPU waits.
 // For bounce light every shape keeps its buffer and a view of it, so a ray
 // that stops on a surface can read its corners; `parts()` says where each of its parts is in that buffer.
+// On a card without ray tracing (rays() false) no structure is built: the shapes and each frame's placements are kept
+// for the sun's shadow maps alone (look_maps.hpp), which a card with ray tracing can be asked to use too (want_maps).
 #include "protocol.hpp"
 #include <d3d12.h>
 #include <string>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 #include <wrl/client.h>
@@ -18,12 +21,43 @@
 namespace xi12::look {
 class LookScene {
   public:
+    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     struct Views {     // a block of the heap: 2^size_class views from `first` (UINT32_MAX: none)
         uint32_t first = UINT32_MAX, size_class = 0;
     };
     ~LookScene() { close(); }
-    // The ring "<mapping>-scene" on `device` (which must offer ray tracing tier 1.1). False: why() says why.
+    // The ring "<mapping>-scene" on `device`. False: why() says why. Without ray tracing tier 1.1 there it opens for
+    // the shadow maps alone (rays() false).
     bool open(const wchar_t *mapping, ID3D12Device *device, ID3D12CommandQueue *queue, ID3D12Fence *fence, uint64_t *fence_value);
+    bool rays() const { return rays_; }
+    // A shape as the shadow maps draw it (its buffer, its parts, its textures' views at views.first + 1 + texture).
+    struct Shape {
+        ComPtr<ID3D12Resource> blas;                   // every pose's structure, one after another (none without rays)
+        std::vector<D3D12_GPU_VIRTUAL_ADDRESS> poses;  // each pose's in it
+        ComPtr<ID3D12Resource> source;                 // what a ray reads of a surface it met; alpha-tested: and its textures
+        std::vector<ComPtr<ID3D12Resource>> textures;
+        Views views;
+        bool alpha = false, textured = false;
+        uint32_t pose_count = 0;
+        float bounds[4]{};                             // rt::AssetSlot::bounds
+        std::vector<rt::Geometry> parts;
+        uint64_t used = 0;   // the last renderer frame a placement named it
+    };
+    // One placement for the shadow maps: its shape, pose and fade (255 for a solid shape), and its world matrix as three
+    // rows (x', y', z' each a row dotted with (x, y, z, 1)). A frame's are sorted by shape, then pose.
+    struct MapCaster {
+        uint32_t serial, pose, fade, flags;
+        float world[12];
+    };
+    using MapCasters = std::shared_ptr<const std::vector<MapCaster>>;
+    // The placements of the renderer's frame `frame` (or the nearest kept, as tlas()); null: none kept.
+    MapCasters casters(uint64_t frame) const;
+    const Shape *find(uint32_t serial) const {
+        const auto found = shapes_.find(serial);
+        return found == shapes_.end() ? nullptr : &found->second;
+    }
+    // Whether frames keep their placements for the maps (always without rays).
+    void want_maps(bool wanted) { maps_wanted_ = wanted; }
     // New assets and placements, recorded and executed on the queue. `completed`: our fence's completed value (what the
     // GPU is past may be released or reused).
     void update(uint64_t completed);
@@ -60,7 +94,6 @@ class LookScene {
     void close();
 
   private:
-    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     struct Pending {   // an asset whose upload the renderer has not finished yet, or whose build waits for memory
         rt::AssetSlot slot;
         ComPtr<ID3D12Resource> source;
@@ -68,15 +101,6 @@ class LookScene {
         std::vector<ComPtr<ID3D12Resource>> textures;   // an alpha-tested shape's, by its own index
         uint64_t retry = 0;   // after a shortage: built again from this renderer frame
         uint64_t named = 0;   // the last renderer frame that named it (a retry ends once none has for a while)
-    };
-    struct Shape {
-        ComPtr<ID3D12Resource> blas;                   // every pose's structure, one after another
-        std::vector<D3D12_GPU_VIRTUAL_ADDRESS> poses;  // each pose's in it
-        ComPtr<ID3D12Resource> source;                 // what a ray reads of a surface it met; alpha-tested: and its textures
-        std::vector<ComPtr<ID3D12Resource>> textures;
-        Views views;
-        bool alpha = false;
-        uint64_t used = 0;   // the last renderer frame a placement named it
     };
     struct Top {       // one structure of the top-level ring, made once for max_placements and reused
         ComPtr<ID3D12Resource> input, result, scratch;
@@ -94,6 +118,7 @@ class LookScene {
         uint64_t frame;
         int top;       // ring_'s, or -1: none
         float mip_bias;   // the frame's texture-level bias (its FrameSlot.sampler's MipLODBias)
+        MapCasters maps;  // its placements for the shadow maps (null: not wanted then)
     };
     struct Retired {   // kept until the GPU is past `value`
         uint64_t value = 0;
@@ -114,6 +139,7 @@ class LookScene {
     HRESULT failed(HRESULT hr, const char *format, ...);   // a shape's or scene's failure put in words for failures()
     HRESULT build_asset(Pending &asset);
     HRESULT build_tlas(const rt::FrameSlot &frame, uint64_t completed);
+    MapCasters map_casters(const rt::FrameSlot &frame);
     HRESULT make_top(Top &top);
     Shape *shape(uint32_t serial, uint64_t frame);
     HRESULT buffer(UINT64 size, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state, ComPtr<ID3D12Resource> &out);
@@ -150,6 +176,7 @@ class LookScene {
     std::vector<uint32_t> free_views_[8];          // by size class (1 to 128 views)
     uint64_t epoch_ = UINT64_MAX;
     unsigned instances_ = 0, result_ = 0;
+    bool rays_ = false, maps_wanted_ = false;
     const char *why_ = "not open";
     std::vector<std::string> failures_;
     unsigned failures_said_ = 0;

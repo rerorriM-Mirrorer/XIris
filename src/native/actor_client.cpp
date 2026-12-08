@@ -35,9 +35,7 @@ void __fastcall model(uint32_t self, uint32_t, uint32_t actor, uint32_t body,
     } scope(actor, position, angle, body, look, color);
     if (scene_actor_replace_body(actor_device(),self,actor,body,look)) return;
     stock_model(self, actor, body, scale, position, angle, look, color);
-#ifdef XI12_SCENE_ACTOR_POSE
     if (scene_registry) scene_registry->actor_native_pose(actor, self);
-#endif
 }
 
 // Also observed at its entry by the scene scheduler (actor_scheduler.cpp) when scheduling is on; these call-site
@@ -81,7 +79,7 @@ bool redirect(uintptr_t site, uintptr_t target) {
 }
 }
 
-bool install_actor_client(bool shadow_casters) {
+bool install_actor_client() {
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
     if (sizeof(void *) != 4 || !base || installed)
         return false;
@@ -90,8 +88,6 @@ bool install_actor_client(bool shadow_casters) {
         log("actor handoff discovery: %s unresolved", reason);
         return false;
     }
-    if (shadow_casters && !start_sun_cohort(uint32_t(base)))
-        return false;
 
     stock_model = reinterpret_cast<Model>(hooks.model);
     model_hook = &model;
@@ -100,7 +96,6 @@ bool install_actor_client(bool shadow_casters) {
     for (const auto &branch : branches()) {
         if (!redirect(branch.site, reinterpret_cast<uintptr_t>(branch.hook))) {
             remove_actor_client();
-            if (shadow_casters) retire_sun_cohort(0);
             return false;
         }
     }

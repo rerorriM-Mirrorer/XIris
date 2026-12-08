@@ -17,6 +17,7 @@ std::mutex mutex;
 std::atomic<uint32_t> revision{0};
 bool ready = false;
 LookOptions current, start;   // start: the values at start (look_start, then xiris.ini's), for "defaults"
+LookOptions base;   // start with the last quality preset picked: what one setting goes back to (default_<key>)
 std::string report, state;
 CommandFile commands;
 
@@ -31,11 +32,11 @@ std::string headset_values() {
              o.ui_dist, o.ui_size, o.ui_down, o.labelscale, o.cursorscale, o.level, o.follow, o.scale, o.menu_width, o.menu_height);
     return s;
 }
-// The start values where they differ from the current ones, as default_<key>=<value> lines: the panels put a setting back
-// from them (Reset to Defaults, or one setting at a time). A key not listed is at its start value. (The two lists have the
-// same keys in the same order.)
+// The start values where they differ from the current ones, as default_<key>=<value> lines: the panels put one setting
+// back from them. What a quality preset sets goes back to the last preset picked. A key not listed is at that value. (The
+// two lists have the same keys in the same order.)
 std::string changed_defaults() {
-    const std::string now = look_values(current), was = look_values(start);
+    const std::string now = look_values(current), was = look_values(base);
     std::string out;
     for (size_t a = 0, b = 0; a < now.size() && b < was.size();) {
         const size_t ea = now.find('\n', a), eb = was.find('\n', b);
@@ -98,7 +99,7 @@ struct LookPreset {
     float lamp_size, lamps_far, vr_edge;
 };
 constexpr LookPreset kPresets[LookPresets] = {
-    {"low", 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0.f, 1.f, 25.f},
+    {"low", 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0.f, 1.f, 25.f},
     {"medium", 1, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0.f, 2.f, 35.f},
     {"high", 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 0.21f, 3.f, 45.f},
     {"ultra", 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 2, 0.21f, 5.f, 0.f},
@@ -121,7 +122,6 @@ bool look_preset(LookOptions &o, unsigned preset) {
     return true;
 }
 unsigned look_preset_of(const LookOptions &o) {
-    if (!o.sun) return LookPresetOff;
     for (unsigned i = 0; i < LookPresets; ++i) {
         const LookPreset &p = kPresets[i];
         if (o.detail == p.detail && o.sun_cutouts == p.sun_cutouts && o.sun_soft == p.sun_soft && o.sun_bounce == p.sun_bounce &&
@@ -137,10 +137,11 @@ LookOptions look_start() {
     LookOptions o;
     o.look = 1;
     o.dlss = DlssOff, o.dlss_last = DlssDlaa;   // (DLSS off until the player picks a mode; "dlss toggle" switches DLAA on)
+    o.traced_dlss = DlssQuality;   // (path tracing's own: about twice as fast as DLAA)
     o.vr_dlss = DlssBalanced;
     o.detail = 1;
     o.aniso = 1;
-    o.sharpen = 0.3f;
+    o.sharpen = 0.1f;
     o.sun = o.sun_own = 1;
     o.rock_soft = 0.1f;
     o.sun_soft = 1, o.sun_size = 0.65f;
@@ -149,11 +150,10 @@ LookOptions look_start() {
     o.sun_darkness = 0.3f, o.sun_characters_shade = 0.2f;
     o.sun_bounce = 1;
     o.bounce_strength = 0.75f, o.bounce_colour = 0.75f, o.bounce_floor = 0.35f, o.bounce_lamp_strength = 1.5f;
-    o.bounce_caves = 1, o.bounce_fill = 0.f, o.min_light = 0.75f, o.glow_light = 0.5f;
+    o.bounce_caves = 1, o.min_light = 0.75f, o.glow_light = 0.5f;
     o.lamps_own = 1;
     o.lamp_strength = 1.75f, o.lamp_reach = 3.f, o.lamp_size = 0.21f;
-    o.lamps_place = o.lamps_add = o.lamps_body = o.lamps_single = o.lamps_all = o.lamps_indoors = 1;
-    o.lamps_indoor_light = 0.5f;
+    o.lamps_place = o.lamps_add = o.lamps_body = o.lamps_single = o.lamps_models = o.lamps_all = 1;
     o.ao = 1, o.ao_strength = 1.f, o.ao_radius = 2.5f, o.ao_bodies = 1;
     o.bodies_pixel = 1;
     o.dlss_effects = 1;
@@ -182,6 +182,7 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_sun_rock", "round", "flat", &LookOptions::sun_rock}, {"native.rt_sun_layers", "off", "on", &LookOptions::sun_layers},
         {"native.rt_sun_layers_drawn", "off", "on", &LookOptions::sun_layers_drawn},
         {"native.rt_sun_all", "off", "on", &LookOptions::sun_all}, {"native.rt_sun_soft", "off", "on", &LookOptions::sun_soft},
+        {"native.rt_sun_maps", "off", "on", &LookOptions::sun_maps},
         {"native.rt_sun_horizon", "off", "on", &LookOptions::sun_horizon}, {"native.rt_sun_hold", "off", "on", &LookOptions::sun_hold},
         {"native.rt_sun_smooth", "off", "on", &LookOptions::sun_smooth}, {"native.rt_bounce", "off", "on", &LookOptions::sun_bounce},
         {"native.rt_bounce_lamps", "off", "on", &LookOptions::bounce_lamps},
@@ -191,11 +192,12 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_lamps_place", "off", "on", &LookOptions::lamps_place}, {"native.rt_lamps_add", "off", "on", &LookOptions::lamps_add},
         {"native.rt_lamps_balls", "off", "on", &LookOptions::lamps_balls}, {"native.rt_lamps_all", "off", "on", &LookOptions::lamps_all},
         {"native.rt_lamps_single", "off", "on", &LookOptions::lamps_single},
+        {"native.rt_lamps_models", "off", "on", &LookOptions::lamps_models},
+        {"native.rt_lamps_flames", "off", "on", &LookOptions::lamps_flames},
         {"native.rt_lamps_plants", "off", "on", &LookOptions::lamps_plants},
         {"native.rt_lamps_crystals", "off", "on", &LookOptions::lamps_crystals},
         {"native.rt_lamps_windows", "off", "on", &LookOptions::lamps_windows},
         {"native.rt_lamps_body", "off", "on", &LookOptions::lamps_body},
-        {"native.rt_lamps_indoors", "off", "on", &LookOptions::lamps_indoors},
         {"native.rt_lamps_enclosed", "off", "on", &LookOptions::lamps_enclosed}, {"native.rt_ao", "off", "on", &LookOptions::ao},
         {"native.rt_ao_characters", "off", "on", &LookOptions::ao_bodies},
         {"native.rt_characters_pixel", "off", "on", &LookOptions::bodies_pixel},
@@ -228,7 +230,7 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_paint_shade", 0, 1, &LookOptions::paint_shade}, {"native.air_fog", 0, 1, &LookOptions::air_fog},
         {"native.rt_streaks", 0, 1, &LookOptions::streaks}, {"native.rt_halos", 0, 1, &LookOptions::halos},
         {"native.rt_traced_water", 0, 1, &LookOptions::traced_water}, {"native.material_maps", 0, 3, &LookOptions::material_maps},
-        {"native.rt_traced_characters", 0.5f, 3, &LookOptions::traced_characters},
+        {"native.rt_traced_bodies", 0.5f, 3, &LookOptions::traced_characters},
         {"native.rt_traced_shine", 0, 1, &LookOptions::traced_shine}, {"native.rt_traced_rough", 0.05f, 1, &LookOptions::traced_rough},
         {"native.rt_traced_sky", 0, 1, &LookOptions::traced_sky},
         {"native.rt_spell_light", 0, 3, &LookOptions::spell_light}, {"native.rt_spell_reach", 3, 15, &LookOptions::spell_reach},
@@ -240,9 +242,8 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         {"native.rt_bounce_back", 0, 1, &LookOptions::bounce_back}, {"native.rt_bounce_colour", 0, 1, &LookOptions::bounce_colour},
         {"native.rt_bounce_floor", 0, 1, &LookOptions::bounce_floor}, {"native.rt_bounce_speed", 0.05f, 1, &LookOptions::bounce_speed},
         {"native.rt_bounce_lamp_strength", 0, 3, &LookOptions::bounce_lamp_strength},
-        {"native.rt_bounce_fill", 0, 3, &LookOptions::bounce_fill}, {"native.rt_min_light", 0, 3, &LookOptions::min_light}, {"native.rt_glow_light", 0, 1, &LookOptions::glow_light}, {"native.rt_lamps_strength", 0, 3, &LookOptions::lamp_strength},
+        {"native.rt_cave_light", 0, 2, &LookOptions::cave_light}, {"native.rt_min_light", 0, 3, &LookOptions::min_light}, {"native.rt_glow_light", 0, 1, &LookOptions::glow_light}, {"native.rt_lamps_strength", 0, 3, &LookOptions::lamp_strength},
         {"native.rt_lamps_reach", 1, 4, &LookOptions::lamp_reach}, {"native.rt_lamps_size", 0, 1, &LookOptions::lamp_size}, {"native.rt_lamps_far", 1, 5, &LookOptions::lamps_far},
-        {"native.rt_lamps_indoor_light", 0, 1, &LookOptions::lamps_indoor_light},
         {"native.rt_ao_strength", 0, 1, &LookOptions::ao_strength}, {"native.rt_ao_radius", 0.25f, 4, &LookOptions::ao_radius},
         {"native.rt_shafts_strength", 0, 2, &LookOptions::shaft_strength}, {"native.eyes_strength", 0, 1, &LookOptions::eyes_strength},
         {"native.eyes_speed", 0.5f, 10, &LookOptions::eyes_speed},
@@ -255,6 +256,12 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
             std::snprintf(takes, sizeof takes, "%g to %g", double(n.lo), double(n.hi));
             bad(n.key, text, takes);
         }
+    }
+    // Path tracing's Character Brightness by its older name, from before it took in the sun's share: that 1.3 is today's 1.
+    if (const std::string text = get("native.rt_traced_characters"); !text.empty() && get("native.rt_traced_bodies").empty()) {
+        float old = 0;
+        if (number(text.c_str(), 0.5f, 3, old)) o.traced_characters = std::clamp(old / 1.3f, 0.5f, 3.f);
+        else bad("native.rt_traced_characters", text, "0.5 to 3");
     }
     // Whole numbers, 0 off and anything else on (as the renderer's other integer keys).
     static const struct { const char *key; uint32_t LookOptions::*field; } whole[] = {
@@ -439,7 +446,7 @@ bool look_apply_command(LookOptions &o, const char *line) {
     } else if (n == 3 && is(verb, "sun") && is(word, "hour")) {   // ... which hour: 0 to 24, as 18.5 or 18:30
         int h = 0, m = 0;
         char tail = 0;
-        if (std::sscanf(count, "%d:%d%c", &h, &m, &tail) == 2 && h >= 0 && m >= 0 && m < 60 && h * 60 + m <= 1440) {
+        if (std::sscanf(count, "%d:%d%c", &h, &m, &tail) == 2 && h >= 0 && h <= 24 && m >= 0 && m < 60 && h * 60 + m <= 1440) {
             next.sun_hour = h + m / 60.f;
             ok = true;
         } else ok = !std::strchr(count, ':') && number(count, 0, 24, next.sun_hour);
@@ -453,7 +460,7 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = flag(count, "round", "flat", next.sun_rock);
     } else if (n == 3 && is(verb, "sun") && is(word, "layers")) {   // with it: the game's sun-lit layers take our light too
         ok = flag(count, "off", "on", next.sun_layers);
-    } else if (n == 3 && is(verb, "sun") && is(word, "gamelayers")) {   // those layers drawn at all (Experimental)
+    } else if (n == 3 && is(verb, "sun") && is(word, "gamelayers")) {   // those layers drawn at all (shadow maps: look_always_on)
         ok = flag(count, "off", "on", next.sun_layers_drawn);
     } else if (n == 3 && is(verb, "sun") && is(word, "everything")) {   // with it: pieces and characters lit by another light add ours
         ok = flag(count, "off", "on", next.sun_all);
@@ -461,6 +468,9 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = is(word, "strength") ? number(count, 0, 1, next.eyes_strength) : is(word, "speed") && number(count, 0.5f, 10, next.eyes_speed);
     } else if (n == 3 && is(verb, "sun") && is(word, "soft")) {   // with it: soft shadow edges
         ok = flag(count, "off", "on", next.sun_soft);
+    } else if (n == 3 && is(verb, "sun") && is(word, "maps")) {   // shadow maps in place of rays
+        ok = flag(count, "off", "on", next.sun_maps);
+        if (ok && next.sun) ++next.helper_serial;   // changing method can recover from a failed ray or map pass
     } else if (n == 3 && is(verb, "sun") && is(word, "size")) {   // ... by the light's size in degrees
         ok = number(count, 0.1f, 2, next.sun_size);
     } else if (n == 3 && is(verb, "lamps") && is(word, "strength")) {   // lamps and torches as our own lights: how strong
@@ -481,6 +491,10 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = number(count, 1, 5, next.lamps_far);
     } else if (n == 3 && is(verb, "lamps") && is(word, "single")) {   // ... none for a lamp with a game light near
         ok = flag(count, "off", "on", next.lamps_single);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "models")) {   // ... lanterns the game leaves dark lit as their lit copies
+        ok = flag(count, "off", "on", next.lamps_models);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "flames")) {   // ... every flame and lamp lit from its own picture (a trial)
+        ok = flag(count, "off", "on", next.lamps_flames);
     } else if (n == 3 && is(verb, "lamps") && is(word, "plants")) {   // ... glowing plants and mushrooms are lamps too
         ok = flag(count, "off", "on", next.lamps_plants);
     } else if (n == 3 && is(verb, "lamps") && is(word, "crystals")) {   // ... crystals are lamps
@@ -489,10 +503,8 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = flag(count, "off", "on", next.lamps_windows);
     } else if (n == 3 && is(verb, "lamps") && is(word, "all")) {   // every lamp in view lit, not only the nearest 32
         ok = flag(count, "off", "on", next.lamps_all);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "indoors")) {   // caves and indoor zones: the game's light, our lamps
-        ok = flag(count, "off", "on", next.lamps_indoors);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "indoorlight")) {   // ... and how much of that light is kept (a check)
-        ok = number(count, 0, 1, next.lamps_indoor_light);
+    } else if (n == 3 && is(verb, "cave") && is(word, "light")) {   // Cave Brightness: caves, rooms and covered places
+        ok = number(count, 0, 2, next.cave_light);
     } else if (n == 3 && is(verb, "lamps") && is(word, "enclosed")) {   // where no sky is seen: lit as in a cave
         ok = flag(count, "off", "on", next.lamps_enclosed);
     } else if (n == 3 && is(verb, "lamps") && is(word, "characters")) {   // ... on characters, trees and fences too
@@ -610,7 +622,7 @@ bool look_apply_command(LookOptions &o, const char *line) {
              is(word, "back") ? number(count, 0, 1, next.bounce_back) : is(word, "colour") ? number(count, 0, 1, next.bounce_colour) :
              is(word, "floor") ? number(count, 0, 1, next.bounce_floor) : is(word, "speed") ? number(count, 0.05f, 1, next.bounce_speed) :
              is(word, "lamps") ? flag(count, "off", "on", next.bounce_lamps) : is(word, "caves") ? flag(count, "off", "on", next.bounce_caves) : is(word, "ours") ? flag(count, "off", "on", next.bounce_ours) :
-             is(word, "fill") ? number(count, 0, 3, next.bounce_fill) : is(word, "minimum") ? number(count, 0, 3, next.min_light) :
+             is(word, "minimum") ? number(count, 0, 3, next.min_light) :
              is(word, "glowing") ? number(count, 0, 1, next.glow_light) :
              is(word, "lampstrength") && number(count, 0, 3, next.bounce_lamp_strength);
     } else if (n == 3 && is(verb, "sun") && is(word, "rocksoft")) {   // round rock's cut: 0 by the true face, to 1 by the smooth normal
@@ -729,6 +741,7 @@ std::string look_describe(const LookOptions &o) {
         snprintf(text, sizeof text, ", sun shadows on (strength %.2f)", o.sun_strength);
         s += text;
     } else s += o.sun ? ", sun shadows on" : ", sun shadows off";
+    if (o.sun && o.sun_maps) s += ", from shadow maps (not ray-traced)";
     if (o.sun) s += o.sun_cutouts ? ", trees and fences cast" : ", trees and fences do not cast";
     if (o.sun) s += o.sun_characters ? ", characters in the shadows" : ", characters not in the shadows";
     if (o.sun && o.sun_own) {
@@ -783,7 +796,7 @@ std::string look_describe(const LookOptions &o) {
                 s += text;
             }
             if (o.bounce_ours) {
-                snprintf(text, sizeof text, ", the game's own light made ours (%.0f %%)", 100 * o.bounce_fill);
+                snprintf(text, sizeof text, ", the game's own light made ours (caves and covered places %.0f %%)", 100 * o.cave_light);
                 s += text;
                 if (o.min_light > 0) {
                     snprintf(text, sizeof text, ", nowhere below %.0f %% of the zone's ambient", 100 * o.min_light);
@@ -849,6 +862,8 @@ std::string look_describe(const LookOptions &o) {
     if (o.sun && o.sun_own && o.lamps_own) {
         if (o.lamps_place) s += ", each lamp's light at the lamp you see";
         if (o.lamps_add) s += o.lamps_single ? ", lamps without a light given one (one light a lamp)" : ", lamps without a light given one";
+        if (o.lamps_models) s += ", lanterns the game leaves dark lit as their lit copies";
+        if (o.lamps_flames) s += ", every flame and lamp lit from its own picture (a trial)";
         if (o.lamps_balls) s += ", lamp lights shown as balls (a check)";
         if (o.lamps_body) s += ", lamps lighting their own lantern";
         if (o.personal) {   // (A's fork)
@@ -876,11 +891,11 @@ std::string look_describe(const LookOptions &o) {
         }
     }
     if (o.lamps_all && ((o.sun && o.sun_own && o.lamps_own) || (o.sun_bounce && o.bounce_lamps))) s += ", every lamp in view lit";
-    if (o.lamps_indoors && o.sun && o.sun_own) {
-        s += ", in caves and indoor zones the game's own light (our lamps)";
-        if (o.lamps_indoor_light < 1.f) {
-            char text[64];
-            snprintf(text, sizeof text, " at %.0f %%", 100 * o.lamps_indoor_light);
+    if (const LookOptions e = look_effective(o); e.sun && e.sun_own && !e.bounce_ours) {   // (without GI)
+        s += ", in caves the game's own light (our lamps)";
+        if (o.cave_light != 1.f) {
+            char text[32];
+            snprintf(text, sizeof text, " at %.0f %%", 100 * o.cave_light);
             s += text;
         }
     }
@@ -988,7 +1003,7 @@ void open_own(CommandFile &channel, const std::wstring &shared) {
 
 void look_settings_init(const LookOptions &defaults, const std::wstring &command_path) {
     std::lock_guard<std::mutex> lock(mutex);
-    current = start = defaults;
+    current = start = base = defaults;
     current.revision = revision.fetch_add(1, std::memory_order_release) + 1;
     if (commands.open(command_path)) log("native: look: a command left in look-command.txt from before this start was set aside");
     open_own(game_commands, command_path);
@@ -1068,16 +1083,16 @@ std::string look_values(const LookOptions &o) {
              "bounce_sky=%.3f\nbounce_back=%.3f\nbounce_colour=%.3f\nbounce_floor=%.3f\nbounce_speed=%.3f\neyes=%u\neyes_strength=%.3f\neyes_speed=%.3f\nsun_darkness=%.3f\nsun_characters_shade=%.3f\n"
              "sun_tuning=%u\nview=%u\ngame_light=%u\nscenery_paint=%u\ncharacters_ambient=%u\nvsync=%u\ngameshadows=%u\n"
              "detail=%u\naniso=%u\nsharpen=%.3f\n"
-             "sun_horizon=%u\nsun_horizon_height=%.3f\nsun_path=%.3f\nsun_lowest=%.3f\nsun_hold=%u\nsun_tilt=%.3f\nnight=%.3f\nmist=%.3f\nbounce_lamps=%u\nbounce_lamp_strength=%.3f\nlamps_own=%u\nlamp_strength=%.3f\nlamp_reach=%.3f\nbounce_caves=%u\nlamps_marked=%u\nlamp_size=%.3f\nao=%u\nao_strength=%.3f\nao_radius=%.3f\nao_view=%u\nao_bodies=%u\nbodies_pixel=%u\ndlss_effects=%u\nshafts=%u\nshaft_strength=%.3f\nglows=%u\nglows_still=%u\nlamp_halos=%u\nrock_soft=%.3f\nplant_self=%.3f\nlamps_place=%u\nlamps_add=%u\nlamps_balls=%u\nlamps_all=%u\nlamps_single=%u\nlamps_plants=%u\nlamps_crystals=%u\nlamps_windows=%u\nlamps_body=%u\nlamps_indoors=%u\nlamps_indoor_light=%.3f\nlamps_enclosed=%u\nbounce_ours=%u\nbounce_fill=%.3f\nvr_dlss=%u\nvr_edge=%.3f\nmin_light=%.3f\nglow_light=%.3f\nsun_layers_drawn=%u\n",
+             "sun_horizon=%u\nsun_horizon_height=%.3f\nsun_path=%.3f\nsun_lowest=%.3f\nsun_hold=%u\nsun_tilt=%.3f\nnight=%.3f\nmist=%.3f\nbounce_lamps=%u\nbounce_lamp_strength=%.3f\nlamps_own=%u\nlamp_strength=%.3f\nlamp_reach=%.3f\nbounce_caves=%u\nlamps_marked=%u\nlamp_size=%.3f\nao=%u\nao_strength=%.3f\nao_radius=%.3f\nao_view=%u\nao_bodies=%u\nbodies_pixel=%u\ndlss_effects=%u\nshafts=%u\nshaft_strength=%.3f\nglows=%u\nglows_still=%u\nlamp_halos=%u\nrock_soft=%.3f\nplant_self=%.3f\nlamps_place=%u\nlamps_add=%u\nlamps_balls=%u\nlamps_all=%u\nlamps_single=%u\nlamps_plants=%u\nlamps_crystals=%u\nlamps_windows=%u\nlamps_body=%u\nlamps_enclosed=%u\nbounce_ours=%u\ncave_light=%.3f\nvr_dlss=%u\nvr_edge=%.3f\nmin_light=%.3f\nglow_light=%.3f\nsun_layers_drawn=%u\nlamps_models=%u\n",
              o.look, o.world, o.resize, o.names_after, o.dlss, o.sun, o.sun_strength, o.sun_cutouts, o.sun_characters, o.sun_smooth,
              o.sun_turned, o.sun_turned_gate, o.sun_own, o.sun_rock, o.sun_layers, o.sun_all, o.sun_soft, o.sun_size, o.sun_bounce, o.bounce_strength, o.bounce_sky,
              o.bounce_back, o.bounce_colour, o.bounce_floor, o.bounce_speed, o.eyes, o.eyes_strength, o.eyes_speed, o.sun_darkness,
              o.sun_characters_shade, o.sun_tuning, o.view,
              o.game_light, o.scenery_paint, o.characters_ambient,
              o.vsync, o.game_shadows, o.detail, o.aniso, o.sharpen,
-             o.sun_horizon, o.sun_horizon_height, o.sun_path, o.sun_lowest, o.sun_hold, o.sun_tilt, o.night, o.mist, o.bounce_lamps, o.bounce_lamp_strength, o.lamps_own, o.lamp_strength, o.lamp_reach, o.bounce_caves, o.lamps_marked, o.lamp_size, o.ao, o.ao_strength, o.ao_radius, o.ao_view, o.ao_bodies, o.bodies_pixel, o.dlss_effects, o.shafts, o.shaft_strength, o.glows, o.glows_still, o.lamp_halos, o.rock_soft, o.plant_self, o.lamps_place, o.lamps_add, o.lamps_balls, o.lamps_all, o.lamps_single, o.lamps_plants, o.lamps_crystals, o.lamps_windows, o.lamps_body, o.lamps_indoors, o.lamps_indoor_light, o.lamps_enclosed, o.bounce_ours, o.bounce_fill, o.vr_dlss, o.vr_edge, o.min_light, o.glow_light, o.sun_layers_drawn);
+             o.sun_horizon, o.sun_horizon_height, o.sun_path, o.sun_lowest, o.sun_hold, o.sun_tilt, o.night, o.mist, o.bounce_lamps, o.bounce_lamp_strength, o.lamps_own, o.lamp_strength, o.lamp_reach, o.bounce_caves, o.lamps_marked, o.lamp_size, o.ao, o.ao_strength, o.ao_radius, o.ao_view, o.ao_bodies, o.bodies_pixel, o.dlss_effects, o.shafts, o.shaft_strength, o.glows, o.glows_still, o.lamp_halos, o.rock_soft, o.plant_self, o.lamps_place, o.lamps_add, o.lamps_balls, o.lamps_all, o.lamps_single, o.lamps_plants, o.lamps_crystals, o.lamps_windows, o.lamps_body, o.lamps_enclosed, o.bounce_ours, o.cave_light, o.vr_dlss, o.vr_edge, o.min_light, o.glow_light, o.sun_layers_drawn, o.lamps_models);
     char more[768];
-    snprintf(more, sizeof more, "traced=%u\ntraced_bounces=%u\ntraced_characters=%.3f\ntraced_view=%u\ntraced_lamps=%u\ntraced_preset=%u\n"
+    snprintf(more, sizeof more, "traced=%u\ntraced_bounces=%u\ntraced_bodies=%.3f\ntraced_view=%u\ntraced_lamps=%u\ntraced_preset=%u\n"
              "spell_light=%.3f\nspell_reach=%.3f\ntraced_shine=%.3f\ntraced_rough=%.3f\ntraced_dlss=%u\ntraced_sky=%.3f\n"
              "paint_shade=%.3f\nair_fog=%.3f\ngear_shine=%u\ntraced_dome=%u\ntraced_surfaces=%u\nstreaks=%.3f\ntraced_screen=%u\nhalos=%.3f\ntraced_water=%.3f\nlamps_far=%.3f\ncel=%u\ncel_outline=%.3f\ncel_width=%.3f\ncel_detail=%.3f\ncel_fade=%.3f\ncel_shade=%.3f\ncel_tones=%.3f\n",
              o.traced, o.traced_bounces, o.traced_characters, o.traced_view, o.traced_lamps, o.traced_preset, o.spell_light, o.spell_reach,
@@ -1085,9 +1100,10 @@ std::string look_values(const LookOptions &o) {
              o.traced_surfaces, o.streaks, o.traced_screen, o.halos, o.traced_water, o.lamps_far, o.cel, o.cel_outline, o.cel_width, o.cel_detail, o.cel_fade, o.cel_shade, o.cel_tones);
     char maps[640];   // (the held time of day added: room to spare)
     snprintf(maps, sizeof maps, "material_maps=%.3f\nmaterial_check=%u\nfps_limit=%u\nfps_background=%u\ncutscene_speed=%u\nframegen=%u\nvr_spacewarp=%u\n"
-             "preset=%u\npreset_keys=%s\nupscaler=%u\nframegen_by=%u\ntraced_regen=%u\nsun_stage=%u\nsun_hour=%.3f\nsun_run=%u\nsun_day_minutes=%.3f\n",
+             "preset=%u\npreset_keys=%s\nupscaler=%u\nframegen_by=%u\ntraced_regen=%u\nsun_stage=%u\nsun_hour=%.3f\nsun_run=%u\nsun_day_minutes=%.3f\nsun_maps=%u\nlamps_flames=%u\n",
              o.material_maps, o.material_check, o.fps_limit, o.fps_background, o.cutscene_speed, o.framegen, o.vr_spacewarp,
-             look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes);
+             look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes,
+             o.sun_maps, o.lamps_flames);
     char mine[512];   // A's fork: a light of your own, a light at your target, spells' light fading
     snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n"
              "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\nnamed=%u\n",
@@ -1131,9 +1147,14 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
     if (!ready) return 0;
     LookOptions next = current;
     if (line && !std::strcmp(line, "defaults")) {   // every setting back to its start value (the panels' Reset to Defaults)
-        next = start;
+        next = base = start;
         next.stats_serial = current.stats_serial, next.helper_serial = current.helper_serial;
     } else if (!look_apply_command(next, line)) return 0;
+    else if (const unsigned p = !std::strncmp(line, "preset ", 7) ? look_preset_of(next) : 0; p >= 1 && p <= LookPresets) {
+        const uint32_t sun = base.sun;   // (a preset's values, not the lighting's switch)
+        look_preset(base, p);
+        base.sun = sun;
+    }
     if (!(next == current) || next.stats_serial != current.stats_serial || next.helper_serial != current.helper_serial) {
         current = next;
         current.revision = revision.fetch_add(1, std::memory_order_release) + 1;

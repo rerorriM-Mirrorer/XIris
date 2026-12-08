@@ -13,6 +13,8 @@ struct OwnedActorMaterials {
     uint64_t attempted_tick = UINT64_MAX, tick = UINT64_MAX, publications = 0;
     std::array<scene::Light, 5> filtered{};
     uint32_t flags = 0, selection = 0, pulse = 0;
+    float flash = 0;   // the target flash's strength (0 to 1) as of this publication
+
     std::array<uint8_t, 16> groups{};
     scene::Material material{};
     // Per material light: the key of the lamp it came from (0: not a lamp, or unknown). Filled only while the lamp

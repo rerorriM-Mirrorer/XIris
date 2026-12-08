@@ -5,18 +5,8 @@
 
 #include "d3d8to9.hpp"
 
-
-#ifndef D3D8TO9NOLOG
- // Very simple logging for the purpose of debugging only.
-std::ofstream LOG;
-#endif
-
 extern "C" HRESULT WINAPI ValidatePixelShader(const DWORD* pPixelShader, const D3DCAPS8* pCaps, BOOL ReturnErrors, char** pErrorsString)
 {
-#ifndef D3D8TO9NOLOG
-	LOG << "Redirecting '" << "ValidatePixelShader " << "(" << pPixelShader << ", " << pCaps << ", " << ReturnErrors << ", " << pErrorsString << ")' ..." << std::endl;
-#endif
-
 	HRESULT hr = E_FAIL;
 	const char* errorMessage = "";
 
@@ -69,10 +59,6 @@ extern "C" HRESULT WINAPI ValidateVertexShader(const DWORD* pVertexShader, const
 {
 	UNREFERENCED_PARAMETER(pVertexDecl);
 
-#ifndef D3D8TO9NOLOG
-	LOG << "Redirecting '" << "ValidateVertexShader " << "(" << pVertexShader << ", " << pVertexDecl << ", " << pCaps << ", " << ReturnErrors << ", " << pErrorsString << ")' ..." << std::endl;
-#endif
-
 	HRESULT hr = E_FAIL;
 	const char* errorMessage = "";
 
@@ -120,31 +106,10 @@ extern "C" HRESULT WINAPI ValidateVertexShader(const DWORD* pVertexShader, const
 
 extern "C" void WINAPI DebugSetMute()
 {
-#ifndef D3D8TO9NOLOG
-	LOG << "Redirecting '" << "DebugSetMute" << "(" << ")' ..." << std::endl;
-#endif
 }
 
 extern "C" IDirect3D8 *WINAPI Direct3DCreate8(UINT SDKVersion)
 {
-#ifndef D3D8TO9NOLOG
-	static bool LogMessageFlag = true;
-
-	if (!LOG.is_open())
-	{
-		LOG.open("d3d8.log", std::ios::trunc);
-	}
-
-	if (!LOG.is_open() && LogMessageFlag)
-	{
-		LogMessageFlag = false;
-		MessageBox(nullptr, TEXT("Failed to open debug log file \"d3d8.log\"!"), nullptr, MB_ICONWARNING);
-	}
-
-	LOG << "Redirecting '" << "Direct3DCreate8" << "(" << SDKVersion << ")' ..." << std::endl;
-	LOG << "> Passing on to 'Direct3DCreate9':" << std::endl;
-#endif
-
 	// XIris: xiris.ini chooses Windows' own D3D8 (backend = native) or, by default, our own renderer.
 	IDirect3D9 *d3d = nullptr;
 	if (IDirect3D8 *const native = xi12::create(SDKVersion, &d3d))

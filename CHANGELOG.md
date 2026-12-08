@@ -1,5 +1,155 @@
 # Changes
 
+## Unreleased
+
+- Path tracing's surface reflections no longer turn the ground into a patchwork. Scenery with a built-in finish took
+  under half the shine of scenery without one, so neighbouring ground pieces went from mirror to matte; stone with a
+  finish now shines as unfinished scenery does, sand, soil and snow about two fifths of that, plants none. Mixed
+  textures' finishes blend softly from part to part instead of showing as squares of shine.
+- Spells that paint a glow onto the ground (Stone, Stonega, Raise, Blizzard IV and V, Gravity, Meteor, Comet and others)
+  no longer light rubble, steps and walls away from the spell. The painted ground counted as glowing pieces of the spell,
+  so floor pieces near the target became pale lights of their own, some at the top strength: Stone on an enemy in
+  Fei'Yin lit a rubble pile 6 units away pure white. The glow on the ground itself is unchanged; the spell's own pieces
+  light as before.
+- A new settings panel layout. **Lighting**, at the top, picks Off (the game's own lighting), Shadow Maps, Ray Tracing or
+  Path Tracing; Quality Preset, under it, sets what that lighting costs. The lighting's settings sit on one tab named after
+  it, in Light, Shadows, Brightness, Surfaces and (with path tracing) Quality, and each mode shows only what it can use.
+  Each setting keeps one value in every mode: switching changes no value. Finer settings wait in a Fine-tune fold where a
+  section has three or more; a changed setting shows a reset mark (↺) that puts it back to its preset's value; on-off
+  switches sit two to a line; help is a small `?` after a setting's name.
+- Path tracing always has its own upscaling mode, starting at Quality, also when the Upscaling tab is off. A character
+  saved with it following the Upscaling tab takes that tab's mode, or Quality if it was off.
+- Sharpening starts at 10 % (was 30 %). A saved 30 % becomes 10 %; any other value stays.
+- Character Self-Glow is now Avatar & Monster Glow, with help that says what it is: the glow some avatars, trusts and
+  monsters have in the game, kept under XIris's light. Players are not affected.
+- PS2-Style Gear Shine, Ambient Light Through GI, Minimum Light (Older Mode) and GI in Caves & Indoor Zones are gone from
+  the panel: Gear Shine stays off and Ambient Light Through GI on, as they started; the other two only worked with it off.
+- Fewer switches. Character Shadows, Per-Pixel Character Lighting, Local Lighting on Characters & Foliage and No Fake
+  Sunlight Under Roofs are always on. Character AO now comes with Ambient Occlusion, so Medium shades characters too.
+  Lamps & Torches in GI is Lamp GI Intensity at 0 %; a saved "off" becomes 0 %. Enhanced Sun & Moon Lighting is always on
+  with Ray Tracing and Path Tracing and stays a switch under Shadow Maps, where Shadow Strength shows only with it off.
+  Show Baked Shading leaves Diagnostics (Baked Shading at 0 % does the same).
+- More settings stay at their starting values with no switch: Foliage & Fence Shadows and Foliage Self-Shadowing (100 %),
+  Sunlight in Covered Areas, Light at the Visible Flame, Add Missing Lamp Lights, One Light per Lamp, Light Dark Lantern
+  Copies, GI Response Speed (50 %), and path tracing's Directional Skylight (100 %) and Use the Game's Sky Colors.
+- The game's daylight patches at doorways, cave mouths and tunnels are drawn again under Shadow Maps, which has no GI to
+  light those places in their place, and stay left out under Ray Tracing and Path Tracing. The Experimental tab, which
+  held only that switch, is gone.
+- Local Lights is now **Lamps**, with Ray-Traced Lamps, Lamp Intensity, Lamp Range, Lamp Size, Lamp Draw Distance and
+  (path tracing) Lamp Sampling. Display is the panel's first tab, so Panel Size is easy to find; the
+  lighting's tab comes after it.
+- Long notes and status lines in the panel wrap instead of stretching it. Diagnostics says what Surface Normals' colors
+  and Material Map Coverage's material colors mean.
+
+- **Cave Brightness** replaces Indoor Ambient Fill, Original Lighting in Indoor Zones and Original Indoor Brightness.
+  XIris now reads the game's own marker for a cave's light, so caves the old guess missed (Fei'Yin) are lit as caves.
+  With Ray Tracing and Path Tracing every spot in such a zone counts as covered, and Cave Brightness (0 to 200 %,
+  starting at 100 %: the game's own light) sets how bright it is; path tracing now runs in caves too. Outdoor zones are
+  lit as before, covered places in them too. Al'Taieu, which the game marks as a cave though it lies under an open sky,
+  keeps its light as a sun held in place, as before. When the weather turns a zone's light between sunlight and cave
+  light (Sealion's Den), XIris follows the game's own blend, so the change glides: the shadows stay where the sun put
+  them and fade, and come back over about 2 seconds once the sun returns. Under Shadow Maps a cave keeps the game's light at
+  Cave Brightness, characters too. Minimum Brightness stays the floor everywhere. Saved values of the old settings are
+  not carried over: everyone starts at 100 %. A line under it says what XIris takes the zone to be.
+- In caves under Shadow Maps (Gusgen Mines, for one), XIris's lamps and torches now light characters as they light the
+  walls around them, as they already did everywhere else. Before, characters there kept only the game's light.
+- Path tracing's Character Brightness now changes the whole character, the sun and moon on them included, and starts at
+  100 %, which looks the same as the old 130 %. Before, sunlit arms and faces hardly changed with it. A value you set
+  yourself before is converted to the new scale, so your characters look as they did.
+
+## 1.0.13
+
+- With path tracing and Reflections by Surface, scenery shines by what it is made of: stone, wood, metal, sand, soil,
+  snow, fabric, paper, vegetation, ice, ceramic and painted water each have their own roughness, for about 22,000 of
+  the game's textures and 15,700 of NextHD's. A texture that paints two materials on one piece, such as a rock band above
+  grass, gets a finish for each part (184 textures). The game's own bump maps give the relief; a material pack's own
+  roughness still wins. Material Map Coverage on the Diagnostics tab shows the material classes in colour.
+- Text, icons, buttons and the title logo shrink smoothly, as the game's own renderer draws them, instead of thin and
+  notched letters (#79).
+- A few settings switch from the chat (`//xiris` in Windower): `/xiris off` and `on` (XIris Graphics),
+  `/xiris preset off|low|medium|high|ultra`, `/xiris pt off|on` (Path Tracing) and `/xiris cel off|on` (Cel Shading).
+  Each is kept for the character, as the panel keeps it. `/xiris on` and `off` no longer open and close the panel;
+  `/xiris` alone still does. Update the add-ons with the renderer: an older Ashita add-on's `/xirisvr hide` would turn
+  the graphics off (#80).
+- Character ambient occlusion no longer paints a black page on the floating books some NPCs carry (#77).
+- After a lost graphics device (a graphics card reset), XIris sends no more work to it. Before, the game's memory grew
+  by about 650 KB a frame until it ran out. `xiris.log` says so once, with a line to close the game with `/shutdown`
+  and start it again (#87).
+- To look for a model that stops the graphics card: with `dred = 1` in `xiris.ini`, `xiris.log` names each model as
+  XIris takes it over, and after a lost device lists the ones taken over just before. `native.leave_models` leaves the
+  named models to the game's own drawing (#46).
+- A spell's light now comes from the spell itself: from the middle of what it draws, on every race and body size.
+  Before, it hung about one and a half units over the chest, more than a Tarutaru's whole height over its head, so the
+  caster's back stayed dim; some spells (Raise, Stone, Blizzard IV and V among them) put their light about 25 units away.
+  The pale second that opens every white-magic spell lights the caster gently all over, not in full white.
+- A spell's light grows with the spell: small effects such as Utsusemi light softly, large ones such as Curaga V or
+  Meteor more strongly, a median spell as before. Before, nearly every spell lit at the same full strength. Spell &
+  Ability Lighting still scales them all.
+- Light Dark Lantern Copies now gives the lanterns the game leaves dark their flame as well as their light: the flame
+  of the nearest lit copy is drawn again at the same place in each dark copy, with the same picture, animation and
+  colours, whichever way the camera turns. Before, they glowed with no flame. Off with the setting.
+
+## 1.0.12
+
+- Sun and moon shadows on graphics cards without ray tracing: XIris draws them from shadow maps, chosen on its own when
+  the card cannot ray-trace. Buildings, characters, foliage and fences cast shadows, with soft edges and light shafts.
+  Global illumination, ambient occlusion, ray-traced local lights and path tracing still need ray tracing, and the
+  panel greys their settings. On a ray-tracing card, Use Shadow Maps on the Sun & Moon tab switches to them. The Low
+  preset keeps crisp foliage and fence shadows.
+- New setting **Light Dark Lantern Copies** (Ray-Traced Local Lights, on by default; `/look lamps models on|off`,
+  `native.rt_lamps_models` in `xiris.ini`): some lanterns, torches and lamp posts are drawn unlit by the game while other
+  copies of the same model in the zone are lit, such as five of the sixteen wall lanterns in Upper Jeuno. Each now gets
+  the light of its nearest lit copy, from the same place in the lantern, on the same schedule (dark by day where its
+  twin is), and with Lanterns Glow From Within its glass glows as theirs does. A model counts as a lamp when three or
+  more of its copies hold a lit lamp at the same spot and it is no bigger than a lamp post; a house or wall that carries
+  a lamp is left alone.
+- The settings panel is translated into Simplified Chinese and Japanese, by zanglikun (#57). Language on the Display
+  tab: Auto (at first) follows Windows' display language; `/xiris lang auto|en|zh|ja` sets it too. It is kept for every
+  character, in `xiris\settings\language.txt`. The translations are in `xiris\lang\`; a file of the same name in
+  `xiris\settings\lang\` overrides single lines.
+- The settings panel greys a setting only when it cannot work. Without ray tracing, or with the sun's shadows off, Cel
+  Shading and its sliders, Distant Glows, Stabilize Distant Glows, PS2-Style Gear Shine, Light Effect Draw Distance and
+  the diagnostics' views and held hour stay usable; before, their whole tabs were greyed. Volumetric Lighting, Ground
+  Mist, Weather-Based Fog and God Rays are greyed while Sun & Moon Shadows is off, with a line saying so.
+
+## 1.0.11
+
+- New setting for AMD's frame generation: on a Radeon RX 9000, AMD runs its newer machine-learned frame generation by
+  default. The line `native.fsr_framegen = 3.1` in `xiris.ini` (beside `d3d8.dll`) runs the older FSR 3.1 one instead,
+  which every card has; without the line, nothing changes. Read when the game starts. For KraturLabs/XIris#56.
+- The download comes with its shaders already compiled (`shader-cache.bin`, beside `d3d8.dll`). After installing or
+  updating XIris, the first zones no longer freeze for up to a second or more while XIris compiles them. Copy it over
+  the one in your game folder: the old one only holds the shaders of earlier versions.
+- Crystals Give Light: a crystal's light now has the crystal's own colour instead of one pale blue for all: a glowing
+  crystal of the scenery the colour the game draws its glow in, or the colour of the game's own light at the zone's
+  other crystals where it has one (a Cloister's arena crystals: its element's), Home Points pale blue, Waypoints the
+  blue of their floating essence, Ethereal Ingresses white, Veridical Confluxes pink (violet in the [S] zones).
+  Waypoints, Ethereal Ingresses (Reisenjima and the Escha zones) and Veridical Confluxes give light too, as Home Points
+  do. Each light now shines from the middle of its crystal and is as wide as the crystal, so the crystal itself never
+  shadows it; Home Points' light came from above their tip before. Crystals that looked wrong lit no longer give light:
+  Cermet Headstones, and the small crystals of Pso'Xja, the Shrouded Maw, the Chamber of Oracles and Provenance.
+- Game's Daylight Layers (Experimental tab) off no longer hides the game's other see-through effects drawn the same
+  way, such as rivers and shore waves, ripples and spray, the sand sinking into Eastern Altepa's sinkholes, sandstorm
+  twisters, dark clouds and smoke, footprints, torch flames. Only the daylight layers themselves are hidden: the
+  see-through copies of the floor and walls at doorways, cave mouths and tunnels, whose see-through is painted on the
+  model rather than taken from a texture. No Fake Sunlight Under Roofs (Sun & Moon tab) acts on the effects still drawn,
+  so it is no longer greyed out while Game's Daylight Layers is off.
+- `xiris.log` stays one file: past 10 MB it drops its oldest lines and keeps its newest 8 MB, instead of becoming
+  `xiris.old.log` and starting over. `xiris-helper.log`, which grew from one session to the next without end, does the
+  same, checked each time the game starts the helper. An `xiris.old.log` left by 1.0.10 or before is no longer written to
+  and can be deleted.
+- Fixed: with Game's Daylight Layers off (the default since 1.0.9), a character could be missing, shadow and all: for
+  about a second after a zone change while the game faded it in, or for a frame or two now and then while running. The
+  game can draw a body right after one of its daylight layers (one fading in after a zone change does), and the hidden
+  layer's answer stayed behind for the body's draw. Now each draw gets its own. Reported, with the cause, in
+  KraturLabs/XIris#53.
+- Fixed: with Sunlight in Covered Areas off (Sun & Moon tab), every character could switch between XIris's sun or moon
+  and the game's own light every second or two, all at once, outdoors after sunset. A character takes our light when
+  one of the game's lights on it is a copy of the zone's sun or moon; with the setting off a copy also had to be 0.9 to
+  1.4 times as bright, and at dusk the game's copy of the moon can sit right at 0.90. Now only a light straight down is
+  held to that, as it is what tells a covered area's light from the sun or moon overhead. Reported in
+  KraturLabs/XIris#54.
+
 ## 1.0.10
 
 - Fixed: a click on the settings panel could also click in the game, and dragging the panel by its title (or any drag

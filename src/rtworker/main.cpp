@@ -6,11 +6,15 @@
 int wmain(int argc, wchar_t **argv) {
     if (argc != 2 && argc != 3)   // the mapping's name, and the folder of NVIDIA's DLL
         return 1;
+    xi12::look::start_line("the control block %ls", argv[1]);
     HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, argv[1]);
-    if (!mapping)
+    if (!mapping) {
+        xi12::look::start_line("the control block could not be opened (error %lu)", GetLastError());
         return 2;
+    }
     void *view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0);   // the whole mapping: the block starts with its magic
     if (!view) {
+        xi12::look::start_line("the control block could not be mapped (error %lu)", GetLastError());
         CloseHandle(mapping);
         return 3;
     }

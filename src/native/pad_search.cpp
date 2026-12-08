@@ -34,7 +34,7 @@ void PadSearch::shutdown() {
     if (site_.call + 5 + *reinterpret_cast<const uint32_t *>(site_.call + 1) == reinterpret_cast<uintptr_t>(&hook)) redirect(site_.call, site_.search);
 }
 void PadSearch::frame() {
-    if (live_ && !*reinterpret_cast<const uint8_t *>(site_.enabled)) devices_ = 0;   // (switched on again, it searches once whatever is plugged in)
+    if (live_ == this && !*reinterpret_cast<const uint8_t *>(site_.enabled)) devices_ = 0;   // (switched on again, it searches once whatever is plugged in)
 }
 void __fastcall PadSearch::hook(void *input, void *) {
     const auto now = attached_devices();

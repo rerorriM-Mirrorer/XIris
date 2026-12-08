@@ -18,7 +18,7 @@ game::Detour producer_detour;
 }
 
 bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, WorldCasterLayout &casters,
-    TransportCasterLayout *transport, bool remote_players, const bool *inspection_active) {
+    TransportCasterLayout *transport) {
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
     if (sizeof(void *) != 4 || !base || active_)
         return false;
@@ -37,13 +37,9 @@ bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, World
     }
     if (const auto *reason = discover_player_presence(text, player_))
         log("native: zone environment player lookup unavailable (%s)", reason);
-    // The player's position is read only for a consumer that asks for it (enable_position): the parked sun's near
-    // map, lamp shadows, ray tracing, the inspection camera. The ordinary scene does not need it.
-    if (remote_players && (!player_.entries || player_.limit < 0x700 || !discover_actor_server_hide(text, server_hide_)))
-        log("native: sun/moon remote players unavailable (entity table or server hide flag)");
-    inspection_active_ = inspection_active;
-    const auto hook = inspection_active ? &inspection_projection_hook : &projection_hook;
-    const uint32_t relative = uint32_t(reinterpret_cast<uintptr_t>(hook) - hooks_.projection_call - 5);
+    // The player's position is read only for a consumer that asks for it (enable_position): our light's grids and
+    // lamps, the inspection camera. The ordinary scene does not need it.
+    const uint32_t relative = uint32_t(reinterpret_cast<uintptr_t>(&projection_hook) - hooks_.projection_call - 5);
     device_ = &device;
     publish_ = publish;
     active_ = this;
@@ -64,6 +60,14 @@ bool ZoneEnvironment::init(IDirect3DDevice8 &device, PublishLight publish, World
         log("native: sun and moon clock found at +0x%X (the arc call; smoothing switches live, the shared game clock "
             "unchanged)", unsigned(celestial_.call - base));
     }
+    // The game's marker of a fixed light (caves and indoor zones) and its weather blend: read each frame, never patched.
+    // Without it XIris judges a cave by the light it is handed, as before.
+    sets_reason_ = celestial_reason_ ? "the sun and moon clock was not found" : discover_zone_light_sets(text, celestial_, sets_);
+    if (sets_reason_)
+        log("native: the game's cave marker unavailable (%s); caves are judged by the light, as before", sets_reason_);
+    else
+        log("native: the game's cave marker found (the zone's light record and its weather blend, read each frame)%s",
+            sets_.number ? "" : "; the zone's number not found: Al'Taieu is lit as a cave too");
     // The time-of-day reader, for a held hour (set_staged_time): found once, patched only when first wanted.
     ZoneClockReader found{};
     reader_reason_ = celestial_reason_ ? "the sun and moon clock was not found" : discover_zone_clock_reader(text, celestial_, found);
@@ -264,11 +268,6 @@ void ZoneEnvironment::producer_hook() {
         *reinterpret_cast<float *>(effect_day) = float(env->staged_) * (1.f / 5184000.f);
 }
 
-HRESULT __fastcall ZoneEnvironment::inspection_projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix) {
-    auto &env = *active_;
-    if (!*env.inspection_active_) return reinterpret_cast<SetTransform>(env.hooks_.set_transform)(wrapper, state, matrix);
-    return projection_hook(wrapper, nullptr, state, matrix);
-}
 HRESULT __fastcall ZoneEnvironment::projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix) {
     auto &env = *active_;
     const HRESULT hr = reinterpret_cast<SetTransform>(env.hooks_.set_transform)(wrapper, state, matrix);
