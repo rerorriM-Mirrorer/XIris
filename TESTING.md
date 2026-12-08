@@ -16,6 +16,11 @@
 
 ## History
 
+### 2026-12-08 17:30 — small shadow softness; named-light fade (dev/lights-4 @ 4374b41, CI 48185989031, built 23:22 UTC)
+- small_soft (0-16 units, off): in look_sun.hlsl nearest() (ray path; not the shadow-map path), a body hit or a card (non-opaque cut-out) hit counts at least small_soft units away; passed as a negative gate.x in the sun pass (own light only); Slot.small_soft appended after body (offset 21012, size 21024), protocol version 47. Panel: Sun & Moon Shadows, under Sun & Moon Size (percent of 16 units). Also widens lamp shadows of characters (same nearest()).
+- Named lights: lost entity → fades from its last place (kNamedFade 0.05/frame); add-on sends "gone <pet id>" when your pet leaves/changes (get_mob_by_target('pet') nil or hpp 0) → fades at once.
+- Note: upstream released 1.0.14 since the merge; CI names the package after the latest release (XIris-1.0.14-...) though the code is 6cce682 + fork. Merge 1.0.14 next.
+
 ### 2026-12-04 22:00 — Test 3/4 report; who channel (dev/lights-2 @ cf7a147, CI 47475970496, built Dec 5 03:57 UTC)
 - Live (A, f4f6c35 "Test 3"): named lights work and look great (portals; avatars being tuned; Undulating Confluence a bit bright). Flicker: A dislikes it (stays off). spellfade 3 looks good. Glide preferred (now default). Bugs: personal light still went to a targeted player; target light vanished up close; target light never came to A or to other players when targeted.
 - Cause (Inferred from code + Live): player_id_ comes from the user/control handles, which name a targeted player character; the target light relied on the game's character-light point being away from you.
