@@ -1166,7 +1166,8 @@ bool xi12::native::look_who(uint32_t &self, uint32_t &self_index, uint32_t &targ
 void xi12::native::look_settings_panel(int (*handler)(const char *)) { panel_handler = handler; }
 
 // A's fork: its own lines from the Windower add-on (sky, cast, castend, who): 1 taken, 0 refused, -1 none of these.
-static int fork_line(const char *line) {
+namespace xi12::native { namespace {
+int fork_line(const char *line) {
     if (!line) return -1;
     if (!std::strncmp(line, "sky ", 4)) {   // (A's fork: look_sky above)
         unsigned moon = 0, day = 0;
@@ -1200,6 +1201,7 @@ static int fork_line(const char *line) {
     }
     return -1;
 }
+} }
 
 extern "C" int __cdecl xi12_look_command(const char *line) {
     using namespace xi12::native;
@@ -1212,12 +1214,12 @@ extern "C" int __cdecl xi12_look_command(const char *line) {
         for (size_t at = 0; at <= all.size();) {
             const size_t bar = (std::min)(all.find('|', at), all.size());
             const std::string one = all.substr(at, bar - at);
-            if (!one.empty() && fork_line(one.c_str()) == 0) ok = 0;
+            if (!one.empty() && xi12::native::fork_line(one.c_str()) == 0) ok = 0;
             at = bar + 1;
         }
         return ok;
     }
-    if (const int mine = fork_line(line); mine >= 0) return mine;
+    if (const int mine = xi12::native::fork_line(line); mine >= 0) return mine;
     // "panel", "panel <tab>", "panel character <name>"...: the settings panel's own (panel.cpp)
     if (line && !std::strncmp(line, "panel", 5) && (!line[5] || line[5] == ' '))
         return panel_handler ? panel_handler(line[5] ? line + 6 : "") : 0;
