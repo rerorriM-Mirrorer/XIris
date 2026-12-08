@@ -27,18 +27,34 @@ jobs:
         shell: pwsh
         run: scripts/Build.ps1 -Config RelWithDebInfo
 
-      # The package name says which branch and commit it came from, e.g. XIris-1.0.10-dev-personal-light-1a2b3c4
+      # Package.ps1 ships a shader-cache.bin filled by playing the build (since upstream 1.0.11). This machine cannot play,
+      # so the package carries the latest official release's: a shader it lacks is compiled in the game as without one.
+      - name: Take the latest official release's shader cache
+        id: cache
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = gh release view --repo KraturLabs/XIris --json tagName --jq .tagName
+          gh release download $tag --repo KraturLabs/XIris --pattern 'XIris-*.zip' --dir build/release
+          Expand-Archive (Get-ChildItem build/release/*.zip | Select-Object -First 1).FullName build/release/unpacked
+          $cache = Get-ChildItem build/release/unpacked -Recurse -Filter shader-cache.bin | Select-Object -First 1
+          if (-not $cache) { throw "no shader-cache.bin in $tag" }
+          "path=$($cache.FullName)" >> $env:GITHUB_OUTPUT
+          "tag=$($tag.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+
+      # The package name says the upstream release it builds on, the branch and the commit, e.g. XIris-1.0.13-dev-lights-3-1a2b3c4
       - name: Name the package
         id: name
         shell: pwsh
         run: |
           $branch = '${{ github.ref_name }}' -replace '[^A-Za-z0-9._-]', '-'
           $sha = '${{ github.sha }}'.Substring(0, 7)
-          "version=1.0.10-$branch-$sha" >> $env:GITHUB_OUTPUT
+          "version=${{ steps.cache.outputs.tag }}-$branch-$sha" >> $env:GITHUB_OUTPUT
 
       - name: Package
         shell: pwsh
-        run: scripts/Package.ps1 -Version '${{ steps.name.outputs.version }}' -Config RelWithDebInfo
+        run: scripts/Package.ps1 -Version '${{ steps.name.outputs.version }}' -ShaderCache '${{ steps.cache.outputs.path }}' -Config RelWithDebInfo
 
       - name: Upload the package
         uses: actions/upload-artifact@v4
