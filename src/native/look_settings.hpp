@@ -361,6 +361,10 @@ struct LookOptions {
     // the new moon than at the full (the Windower add-on says the moon), 0 off.
     uint32_t seasons = 0;
     float season_tilt = 45.f, moon_phase = 0.5f;
+    // A's fork: small shadows' softness, with soft edges: the shadows of characters (players, NPCs, monsters) and of grass
+    // and plants soften as if their blocker stood at least `small_soft` units off (0 to 16; 0 off: as the light's size
+    // alone makes them, near-sharp so close to the ground). look_sun.hlsl's nearest().
+    float small_soft = 0.f;
     // A's fork: a glow while someone casts (casting_lights_slot in named_lights.inl), from the Windower add-on's word on
     // each cast: coloured by the magic's type, at the caster. `cast_light` its strength (0 to 3; 0.4), `cast_reach` units
     // (2 to 10; 4); whose: you, your party and alliance, other players, monsters yours (claimed by your party or your
@@ -450,7 +454,7 @@ inline bool LookOptions::operator==(const LookOptions &o) const {
         && target == o.target && target_colour == o.target_colour && target_glide == o.target_glide && target_strength == o.target_strength
         && target_reach == o.target_reach && target_height == o.target_height && spell_fade == o.spell_fade
         && personal_flicker == o.personal_flicker && named == o.named && target_glide_speed == o.target_glide_speed
-        && seasons == o.seasons && season_tilt == o.season_tilt && moon_phase == o.moon_phase && cast_light == o.cast_light
+        && seasons == o.seasons && season_tilt == o.season_tilt && moon_phase == o.moon_phase && cast_light == o.cast_light && small_soft == o.small_soft
         && cast_reach == o.cast_reach && cast_self == o.cast_self && cast_party == o.cast_party && cast_others == o.cast_others
         && cast_mobs_ours == o.cast_mobs_ours && cast_mobs_others == o.cast_mobs_others
         && traced_shine == o.traced_shine && traced_rough == o.traced_rough && traced_dlss == o.traced_dlss && traced_surfaces == o.traced_surfaces && traced_screen == o.traced_screen && traced_water == o.traced_water
@@ -706,6 +710,8 @@ bool look_sky(float &moon_percent, uint32_t &weekday);
 // player, monster yours, other monster. `until`: GetTickCount64() when it ends at the latest.
 struct LookCast { uint32_t id = 0, index = 0, type = 0, whose = 0; unsigned long long until = 0; };
 std::vector<LookCast> look_casts();
+// A's fork: the Windower add-on said this entity (your pet) was released or is gone, in the last 10 seconds ("gone <id>").
+bool look_gone(uint32_t id);
 bool look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index);
 constexpr unsigned PersonalColours = 6;
 constexpr float kPersonalColours[PersonalColours][3] = {

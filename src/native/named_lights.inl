@@ -14,6 +14,7 @@ static constexpr uint64_t kNamedScanEvery = 15;   // frames between walks of the
 static constexpr size_t kNamedMost = 16;          // at most this many named lights at once, the nearest
 static constexpr float kNamedNear = 60.f;         // units from your character
 static constexpr float kNamedEase = 0.08f;        // share of the way to its new strength a frame
+static constexpr float kNamedFade = 0.05f;        // ... on the way out (about a second to dark at 60 FPS)
 static constexpr uint32_t kEntityName = 0x7C;     // the entity's name, up to 24 characters
 struct NamedColour { const char *name; float rgb[3]; };
 static constexpr NamedColour kNamedPalette[] = {
@@ -25,7 +26,7 @@ static constexpr NamedColour kNamedPalette[] = {
     {"dusk", {0.55f, 0.30f, 0.90f}}, {"holy", {1.00f, 0.95f, 0.80f}},
 };
 struct NamedRule { std::string name; bool prefix=false; float colour[3]{}; float strength=1.f, reach=6.f, height=1.5f; };
-struct NamedLit { uintptr_t entity=0; uint32_t id=0; uint16_t rule=0; float gain=0.f; bool wanted=false; };
+struct NamedLit { uintptr_t entity=0; uint32_t id=0; uint16_t rule=0; float gain=0.f; bool wanted=false; float at[3]{}; bool placed=false; };
 std::vector<NamedRule> named_rules_;
 std::vector<NamedLit> named_lit_;
 uint64_t named_scanned_=0;
@@ -201,8 +202,12 @@ void named_lights_slot(look::Slot &slot) {
         char name[25]; float at[3];
         const bool alive=named_entity_alive(l.entity,p.entity_id,p.entity_flags,p.valid_bit,l.id) &&
             named_entity(l.entity,reg.entity_layout.position,reg.entity_layout.invisible,name,at);
-        if (!alive) { l.gain=0.f, l.wanted=false; continue; }
-        l.gain+=((l.wanted ? 1.f : 0.f)-l.gain)*kNamedEase;
+        // Gone (released, despawned, out of sight: Test 5, Live, an avatar's light hung on, then stopped at once): it fades
+        // out where it was last seen, as one no longer wanted does. (A released avatar's entity often stays a moment.)
+        if (alive && look_gone(l.id)) l.wanted=false;   // (the add-on saw your pet go: fade at once, where it stands)
+        if (alive) memcpy(l.at,at,sizeof at), l.placed=true;
+        else { l.wanted=false; if (!l.placed) { l.gain=0.f; continue; } memcpy(at,l.at,sizeof at); name[0]=0; }
+        l.gain+=((l.wanted ? 1.f : 0.f)-l.gain)*(l.wanted ? kNamedEase : kNamedFade);
         if (l.gain<0.01f) continue;
         const auto &rule=named_rules_[l.rule<named_rules_.size() ? l.rule : 0];
         const DirectX::XMFLOAT3 light{at[0],at[1]-rule.height,at[2]};   // (+y is down: above its feet)

@@ -2148,6 +2148,7 @@ void helper_slot_light(look::Slot &slot) {
     slot.sun_turned=look_used_.sun_turned ? look_used_.sun_turned_gate : 0.f;   // the turned faces' rule, its gate
     slot.eye=look_used_.eyes; slot.eye_strength=look_used_.eyes_strength; slot.eye_speed=look_used_.eyes_speed;   // eyes that adapt
     slot.sun_soft=slot.sun_own && look_used_.sun_soft ? look_used_.sun_size : 0.f;   // soft shadow edges, with our own light
+    slot.small_soft=slot.sun_soft>0.f ? look_used_.small_soft : 0.f;   // (A's fork: small shadows' softness)
     // Contact shading (ambient occlusion), with our own light; one line at each change (cost runs split by it).
     slot.ao_strength=slot.sun_own && look_used_.ao ? look_used_.ao_strength : 0.f;
     slot.ao_radius=look_used_.ao_radius; slot.ao_view=(look_used_.ao_view ? 1u : 0u) | (look_used_.ao_bodies ? 0u : 2u);   // (bit 1: characters left out)

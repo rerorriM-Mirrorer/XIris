@@ -13,7 +13,7 @@
 #include <windows.h>
 
 namespace xi12::look {
-constexpr uint32_t magic = 0x4B4F4F4C, version = 46;   // 32: the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light   // 'LOOK'; the parked ray role's block has its own magic
+constexpr uint32_t magic = 0x4B4F4F4C, version = 47;   // 32: the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 47: A's fork, small shadows' softness   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
 enum : uint32_t { ModeOff = 0, ModeCopy = 1, ModeMark = 2 };
@@ -243,6 +243,9 @@ struct alignas(8) Slot {
     // degrees (0: off, the hard shadow as before; the real sun and moon: 0.53). The sun pass then finds each pixel's
     // nearest blocker, and a filter widens the shadow's edge by that blocker's distance. Before `body`, as `sun_view`.
     float sun_soft;
+    // A's fork: small shadows' softness, with soft edges: a character's or a cut-out's (grass, plants) blocker counted at
+    // least this many units away (0: as it is). Before `body`, as `sun_view`.
+    float small_soft;
     // Lamps and torches: the `lamp_count` the renderer chose around the
     // character (at most max_lamps; the helper sorts them into world columns for the picture and the meters alike). `lamp_gain`: the dial on their light in the light meters (0: none; read with `bounce`). `lamp_direct`:
     // the dial on their own light in the picture (0: the game's lamp light stays as our scenery drew it): with our own

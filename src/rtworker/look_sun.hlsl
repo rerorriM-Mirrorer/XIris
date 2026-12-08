@@ -99,7 +99,8 @@ cbuffer job : register(b0) {
                              // w: our own sun and moon light
     // (gate.z, gate.w: contact shading's reach in units, and the view distance it stops at; gate.x there: 1 where the
     // characters wrote their lamp surface, with its normal, this frame. Its `occlusion` program only.)
-    float4 gate;             // x: the turned faces' rule, its gate in units (0 off; 0.25 to 20); y: soft edges (with our
+    float4 gate;             // x: the turned faces' rule, its gate in units (0 off; 0.25 to 20); A's fork: below 0 (our own
+                             // light only), small shadows' softness, -x units (nearest()); y: soft edges (with our
                              // own light, in the picture): the nearest blocker for look_soft.hlsl's filter; its value
                              // 2 tan(half the light's size), 0 off
     float self_pass;         // how much of a plant's shadow on its own cards is left out: 0 none (as it was), 1 all
@@ -442,6 +443,10 @@ bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
     const float fade = dither(px, jitter.xy) * 255;
     bool hit = false;
     distance = 0;
+    // A's fork: small shadows' softness (gate.x below 0, with our own light only, where the turned faces' rule is never
+    // on): a blocker that is a character's body or a cut-out's card (grass, plants, leaves) counts as at least -gate.x
+    // units away, so the soft-edge filter widens its shadow as it would a farther one's.
+    float card = -1;
     if (casters.x) {
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(scene, cutouts ? RAY_FLAG_NONE : RAY_FLAG_CULL_NON_OPAQUE, PICTURE_RAYS, ray);
@@ -451,11 +456,12 @@ bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
                 if (q.CandidateInstanceIndex() != own && q.CandidateInstanceContributionToHitGroupIndex() > fade &&
                     casts(q.CandidateInstanceID(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(),
                           q.CandidateTriangleBarycentrics(), footprint * length(q.CandidateObjectRayDirection())))
-                    q.CommitNonOpaqueTriangleHit();
+                    q.CommitNonOpaqueTriangleHit(), card = q.CandidateTriangleRayT();
             }
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             hit = true;
             ray.TMax = distance = q.CommittedRayT();
+            if (gate.x < 0 && abs(distance - card) <= 1e-4 * distance) distance = max(distance, -gate.x);   // (a card: small)
         }
     }
     if (casters.y && ray.TMax > body_gap) {
@@ -469,6 +475,7 @@ bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
         if (b.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             hit = true;
             distance = b.CommittedRayT();
+            if (gate.x < 0) distance = max(distance, -gate.x);   // (a character: small)
         }
     }
     return hit;

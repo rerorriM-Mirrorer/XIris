@@ -109,7 +109,7 @@ const std::unordered_map<std::string, Form> &commands() {
         { "target_colour", cmd_number("lamps targetcolour") }, { "target_glide", cmd_number("lamps targetmove") },
         { "spell_fade", cmd_number("lamps spellfade") }, { "personal_flicker", cmd_number("lamps personalflicker") },
         { "named", cmd_switch("lamps named") }, { "target_glide_speed", cmd_number("lamps targetglide") },
-        { "seasons", cmd_switch("sun seasons") }, { "season_tilt", cmd_number("sun seasontilt") }, { "moon_phase", cmd_number("sun moonphase") },
+        { "seasons", cmd_switch("sun seasons") }, { "season_tilt", cmd_number("sun seasontilt") }, { "moon_phase", cmd_number("sun moonphase") }, { "small_soft", cmd_number("sun smallsoft") },
         { "cast_light", cmd_number("lamps cast") }, { "cast_reach", cmd_number("lamps castreach") }, { "cast_self", cmd_switch("lamps castself") },
         { "cast_party", cmd_switch("lamps castparty") }, { "cast_others", cmd_switch("lamps castothers") },
         { "cast_mobs_ours", cmd_switch("lamps castmobs") }, { "cast_mobs_others", cmd_switch("lamps castothermobs") },
@@ -383,6 +383,9 @@ std::vector<Row> sun(const C &c) {
             "is, as with real sunlight. Off: hard edges.").indent(1).off(!own),
         slider("sun_size", "Sun & Moon Size", 0.1, 2, "%.2f degrees", 1, "How wide the sun and moon are in the sky, which "
             "sets how soft shadow edges get. 0.53 is the real size.").indent(2).off(!own || !c.on("sun_soft")).step(0.05),
+        slider("small_soft", "Small Shadow Softness", 0, 100, PCT, 6.25, "Softens the shadows of characters, grass and small "
+            "plants like those of farther things. They stand so close to the ground that the sun's size alone leaves them "
+            "almost sharp. 0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")).step(5),   // (A's fork)
         toggle("sun_horizon", "Smooth Sunrise & Sunset", "Sunlight fades out as the sun sets and moonlight fades in as the "
             "moon rises, instead of switching at once at 06:00 and 18:00.").indent(1).off(!own),
         slider("sun_horizon_height", "Sunrise & Sunset Fade Angle", 2, 30, "%.0f degrees", 1, "How high above the horizon "
@@ -818,7 +821,7 @@ const std::unordered_map<std::string, std::vector<Section>> &layouts() {
               { "personal_strength", "personal_reach", "personal_height", "personal_colour", "personal_when", "personal_flicker",
                 "target_strength", "target_reach", "target_height", "target_colour", "target_glide", "target_glide_speed" }, nullptr } } },
         { "shadows", {
-            { "Sun & Moon Shadows", { "@sun", "sun_soft", ">sun_size" }, {}, nullptr },
+            { "Sun & Moon Shadows", { "@sun", "sun_soft", ">sun_size", ">small_soft" }, {}, nullptr },
             { "Shadow Darkness", { "sun_darkness" }, { "sun_characters_shade", "paint_shade" }, nullptr },
             { "Ambient Occlusion", { "ao", ">ao_strength", ">ao_radius" }, {}, nullptr } } },
         { "brightness", {
@@ -1023,7 +1026,7 @@ std::vector<Row> rows(const std::string &tab, const Values &v) {
         // Rows marked any_card work on any card, with or without our own light: greyed by none of the makers' rules.
         const bool needs_own = from == "bounce" || from == "shade" || from == "lamps" || from == "traced" || from == "experimental";
         const bool air = r.key == "shafts" || r.key == "shaft_strength" || r.key == "mist" || r.key == "air_fog" || r.key == "streaks";
-        const bool soft = r.key == "sun_soft" || r.key == "sun_size";
+        const bool soft = r.key == "sun_soft" || r.key == "sun_size" || r.key == "small_soft";
         const bool missing = features && ((soft && !(features & look::SunSoft))
             || (air && !(features & (maps ? look::MapShafts : look::RayShafts))));
         const bool graphics_off = c.is("look", "0") && (from == "sun" || needs_own || from == "effects");
@@ -1068,7 +1071,7 @@ const std::vector<std::string> &order() {
         "traced_dlss", "traced", "spell_light", "spell_reach", "personal_strength", "personal_reach", "personal_height",
         "personal_colour", "personal_when", "personal", "target_strength", "target_reach", "target_height", "target_colour", "target_glide",
         "target", "spell_fade", "personal_flicker", "named", "target_glide_speed", "seasons", "season_tilt", "moon_phase",
-        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "paint_shade", "air_fog", "streaks", "halos", "mist",
+        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "small_soft", "paint_shade", "air_fog", "streaks", "halos", "mist",
         "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "framegen_by",

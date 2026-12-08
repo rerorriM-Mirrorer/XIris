@@ -1571,6 +1571,9 @@ bool Helper::sun_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &s
     // Its value: 2 tan(half the light's size), which the shadow maps' build needs too (look_sun.hlsl's map_shadow).
     const float soft_degrees = slot.sun_soft < 2.f ? slot.sun_soft : 2.f;
     j.gate[1] = soft ? 2 * tanf(soft_degrees * 0.00872664626f) : 0.f;
+    // A's fork: small shadows' softness: characters' and cut-outs' blockers counted at least this far (units), sent as a
+    // negative gate.x, which our own light leaves unused (look_sun.hlsl's nearest()).
+    if (soft && slot.small_soft > 0.f && j.gate[0] == 0.f) j.gate[0] = -(slot.small_soft < 40.f ? slot.small_soft : 40.f);
     // A plant's shadow on its own cards, left out by this much (our own light only: the exact point comes from its surface).
     j.self_pass = slot.sun_own && slot.plant_pass > 0.f ? (slot.plant_pass < 1.f ? slot.plant_pass : 1.f) : 0.f;
     // Lens-edge lighting (VR): the sun's, lamps' and contact shading's rays where their filter fills the pixels between,
