@@ -348,7 +348,7 @@ float beyond(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
     return map_shadow(ray.Origin + ray.Direction * (ray.TMin + 0.5), footprint, distance, false, map_spread());
 }
 float nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inout uint body_rays, out float distance, float body_gap = 0,
-             uint own = no_plant, bool cutouts = true) {
+             uint own = no_plant, bool cutouts = true, bool small = false) {   // (`small`: A's fork, the rays' path only)
     return map_shadow(ray.Origin + ray.Direction * max(ray.TMin, body_gap), footprint, distance, false, map_spread());
 }
 #else
