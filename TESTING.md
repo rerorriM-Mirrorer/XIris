@@ -16,6 +16,12 @@
 
 ## History
 
+### 2026-12-09 10:40 — small softness reworked (dev/lights-4 @ 521f5b5, CI 48351055693, built 16:36 UTC)
+- Live (A): Small Shadow Softness showed no visible change; A does not want lamps' character shadows changed.
+- Cause (Inferred from the filter's math, look_soft.hlsl): half-width = 0.5 x distance x 2 tan(size/2) / pixel span; at A's 0.3 degrees a 16-unit floor gives under 2 pixels.
+- Now: small_soft = widest edge spread in units (0-0.5; panel 100% = 0.5), floor distance = small_soft / gate.y in the helper (capped 400); applied in the sun pass only (nearest()'s `small`), lamps' shadows unchanged. A's saved value (old units) may be refused (range 0-0.5): set the slider again.
+- Investigated, not built: who-filters for spell/ability lights (effects only know their action's kind; attribution by the add-on's action packets — actor and targets — plus nearest entity); personal/target/casting lights toward the camera (eye from the inverse view; offset from the feet toward the eye).
+
 ### 2026-12-08 17:30 — small shadow softness; named-light fade (dev/lights-4 @ 4374b41, CI 48185989031, built 23:22 UTC)
 - small_soft (0-16 units, off): in look_sun.hlsl nearest() (ray path; not the shadow-map path), a body hit or a card (non-opaque cut-out) hit counts at least small_soft units away; passed as a negative gate.x in the sun pass (own light only); Slot.small_soft appended after body (offset 21012, size 21024), protocol version 47. Panel: Sun & Moon Shadows, under Sun & Moon Size (percent of 16 units). Also widens lamp shadows of characters (same nearest()).
 - Named lights: lost entity → fades from its last place (kNamedFade 0.05/frame); add-on sends "gone <pet id>" when your pet leaves/changes (get_mob_by_target('pet') nil or hpp 0) → fades at once.
