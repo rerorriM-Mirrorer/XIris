@@ -329,6 +329,84 @@ void look_read_ini(LookOptions &o, const std::function<std::string(const char *k
         else o.upscaler = uint32_t(m - std::begin(names));
     }
 }
+// A's fork: its own words, apart from upstream's chain (one chain too long for MSVC: C1061). True when the line was one of
+// them, with `ok` whether it was right.
+bool fork_option(int n, const char *verb, const char *word, const char *count, LookOptions &next, bool &ok) {
+    if (false) {
+    // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personal")) {   // on, off or toggle
+        ok = flag(count, "off", "on", next.personal);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalstrength")) {   // ... its strength, 0 to 3
+        ok = number(count, 0, 3, next.personal_strength);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalreach")) {   // ... how far it carries, 2 to 15 units
+        ok = number(count, 2, 15, next.personal_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalheight")) {   // ... units above the character's feet, 0.5 to 4
+        ok = number(count, 0.5f, 4, next.personal_height);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalcolour")) {   // ... its colour, 0 to PersonalColours - 1
+        float colour = 0;
+        ok = number(count, 0, float(PersonalColours - 1), colour);
+        if (ok) next.personal_colour = uint32_t(colour + 0.5f);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalwhen")) {   // ... 0 always, 1 night and dark zones, 2 night
+        float when = 0;
+        ok = number(count, 0, 2, when);
+        if (ok) next.personal_when = uint32_t(when + 0.5f);
+    // A's fork: a light at your target's feet (effect_lights.inl's target_light_slot)
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target")) {   // on, off or toggle
+        ok = flag(count, "off", "on", next.target);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetstrength")) {   // ... its strength, 0 to 3
+        ok = number(count, 0, 3, next.target_strength);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetreach")) {   // ... how far it carries, 2 to 15 units
+        ok = number(count, 2, 15, next.target_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetheight")) {   // ... units over the target's feet, 0 to 3
+        ok = number(count, 0, 3, next.target_height);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetcolour")) {   // ... its colour, 0 to PersonalColours - 1
+        float colour = 0;
+        ok = number(count, 0, float(PersonalColours - 1), colour);
+        if (ok) next.target_colour = uint32_t(colour + 0.5f);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetmove")) {   // ... to a new target: fade (or 0), glide (or 1)
+        if (is(count, "fade")) next.target_glide = 0, ok = true;
+        else if (is(count, "glide")) next.target_glide = 1, ok = true;
+        else { float glide = 0; ok = number(count, 0, 1, glide); if (ok) next.target_glide = glide >= 0.5f; }
+    } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 5 seconds
+        ok = number(count, 0, 5, next.spell_fade);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targetglide")) {   // the target light's glide, 0.04 to 0.4 a frame
+        ok = number(count, 0.04f, 0.4f, next.target_glide_speed);
+    } else if (n == 3 && is(verb, "sun") && is(word, "seasons")) {   // seasons by the Vana'diel calendar: on, off
+        ok = flag(count, "off", "on", next.seasons);
+    } else if (n == 3 && is(verb, "sun") && is(word, "seasontilt")) {   // ... the midwinter tilt, 0 to 45 degrees
+        ok = number(count, 0, 45, next.season_tilt);
+    } else if (n == 3 && is(verb, "sun") && is(word, "smallsoft")) {   // small shadows' softness, 0 to 0.5 units wide
+        ok = number(count, 0, 0.5f, next.small_soft);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personaltoward")) {   // toward the camera, -4 to 4 units
+        ok = number(count, -4, 4, next.personal_toward);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targettoward")) {
+        ok = number(count, -4, 4, next.target_toward);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "casttoward")) {
+        ok = number(count, -4, 4, next.cast_toward);
+    } else if (n == 3 && is(verb, "sun") && is(word, "moonphase")) {   // the moon's phases in its light, 0 to 1
+        ok = number(count, 0, 1, next.moon_phase);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "cast")) {   // casting glows' strength, 0 to 3
+        ok = number(count, 0, 3, next.cast_light);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castreach")) {   // ... how far they carry, 2 to 10 units
+        ok = number(count, 2, 10, next.cast_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castself")) {
+        ok = flag(count, "off", "on", next.cast_self);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castparty")) {
+        ok = flag(count, "off", "on", next.cast_party);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castothers")) {
+        ok = flag(count, "off", "on", next.cast_others);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castmobs")) {
+        ok = flag(count, "off", "on", next.cast_mobs_ours);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "castothermobs")) {
+        ok = flag(count, "off", "on", next.cast_mobs_others);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "named")) {   // lights on named things (named_lights.inl): on, off
+        ok = flag(count, "off", "on", next.named);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personalflicker")) {   // the personal light wavering, 0 to 1
+        ok = number(count, 0, 1, next.personal_flicker);
+    } else return false;
+    return true;
+}
+
 
 bool look_apply_command(LookOptions &o, const char *line) {
     if (!line || strnlen(line, 256) == 256) return false;
@@ -336,7 +414,8 @@ bool look_apply_command(LookOptions &o, const char *line) {
     const int n = std::sscanf(line, "%15s %15s %15s %15s %1s", verb, word, count, value, extra);
     LookOptions next = o;
     bool ok = false;
-    if (n == 1) {
+    if (fork_option(n, verb, word, count, next, ok)) {   // (A's fork's words first)
+    } else if (n == 1) {
         ok = is(verb, "status") || flag(verb, "off", "on", next.look);   // "on", "off", "toggle" switch the master
     } else if (n == 2) {
         if (is(verb, "look")) ok = flag(word, "off", "on", next.look);
@@ -526,76 +605,6 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = number(count, 0, 3, next.spell_light);
     } else if (n == 3 && is(verb, "lamps") && is(word, "spellreach")) {   // ... how far it carries, 3 to 15 units
         ok = number(count, 3, 15, next.spell_reach);
-    // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personal")) {   // on, off or toggle
-        ok = flag(count, "off", "on", next.personal);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personalstrength")) {   // ... its strength, 0 to 3
-        ok = number(count, 0, 3, next.personal_strength);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personalreach")) {   // ... how far it carries, 2 to 15 units
-        ok = number(count, 2, 15, next.personal_reach);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personalheight")) {   // ... units above the character's feet, 0.5 to 4
-        ok = number(count, 0.5f, 4, next.personal_height);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personalcolour")) {   // ... its colour, 0 to PersonalColours - 1
-        float colour = 0;
-        ok = number(count, 0, float(PersonalColours - 1), colour);
-        if (ok) next.personal_colour = uint32_t(colour + 0.5f);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personalwhen")) {   // ... 0 always, 1 night and dark zones, 2 night
-        float when = 0;
-        ok = number(count, 0, 2, when);
-        if (ok) next.personal_when = uint32_t(when + 0.5f);
-    // A's fork: a light at your target's feet (effect_lights.inl's target_light_slot)
-    } else if (n == 3 && is(verb, "lamps") && is(word, "target")) {   // on, off or toggle
-        ok = flag(count, "off", "on", next.target);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targetstrength")) {   // ... its strength, 0 to 3
-        ok = number(count, 0, 3, next.target_strength);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targetreach")) {   // ... how far it carries, 2 to 15 units
-        ok = number(count, 2, 15, next.target_reach);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targetheight")) {   // ... units over the target's feet, 0 to 3
-        ok = number(count, 0, 3, next.target_height);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targetcolour")) {   // ... its colour, 0 to PersonalColours - 1
-        float colour = 0;
-        ok = number(count, 0, float(PersonalColours - 1), colour);
-        if (ok) next.target_colour = uint32_t(colour + 0.5f);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targetmove")) {   // ... to a new target: fade (or 0), glide (or 1)
-        if (is(count, "fade")) next.target_glide = 0, ok = true;
-        else if (is(count, "glide")) next.target_glide = 1, ok = true;
-        else { float glide = 0; ok = number(count, 0, 1, glide); if (ok) next.target_glide = glide >= 0.5f; }
-    } else if (n == 3 && is(verb, "lamps") && is(word, "spellfade")) {   // spells' light fading after them, 0 to 5 seconds
-        ok = number(count, 0, 5, next.spell_fade);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targetglide")) {   // the target light's glide, 0.04 to 0.4 a frame
-        ok = number(count, 0.04f, 0.4f, next.target_glide_speed);
-    } else if (n == 3 && is(verb, "sun") && is(word, "seasons")) {   // seasons by the Vana'diel calendar: on, off
-        ok = flag(count, "off", "on", next.seasons);
-    } else if (n == 3 && is(verb, "sun") && is(word, "seasontilt")) {   // ... the midwinter tilt, 0 to 45 degrees
-        ok = number(count, 0, 45, next.season_tilt);
-    } else if (n == 3 && is(verb, "sun") && is(word, "smallsoft")) {   // small shadows' softness, 0 to 0.5 units wide
-        ok = number(count, 0, 0.5f, next.small_soft);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personaltoward")) {   // toward the camera, -4 to 4 units
-        ok = number(count, -4, 4, next.personal_toward);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "targettoward")) {
-        ok = number(count, -4, 4, next.target_toward);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "casttoward")) {
-        ok = number(count, -4, 4, next.cast_toward);
-    } else if (n == 3 && is(verb, "sun") && is(word, "moonphase")) {   // the moon's phases in its light, 0 to 1
-        ok = number(count, 0, 1, next.moon_phase);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "cast")) {   // casting glows' strength, 0 to 3
-        ok = number(count, 0, 3, next.cast_light);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "castreach")) {   // ... how far they carry, 2 to 10 units
-        ok = number(count, 2, 10, next.cast_reach);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "castself")) {
-        ok = flag(count, "off", "on", next.cast_self);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "castparty")) {
-        ok = flag(count, "off", "on", next.cast_party);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "castothers")) {
-        ok = flag(count, "off", "on", next.cast_others);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "castmobs")) {
-        ok = flag(count, "off", "on", next.cast_mobs_ours);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "castothermobs")) {
-        ok = flag(count, "off", "on", next.cast_mobs_others);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "named")) {   // lights on named things (named_lights.inl): on, off
-        ok = flag(count, "off", "on", next.named);
-    } else if (n == 3 && is(verb, "lamps") && is(word, "personalflicker")) {   // the personal light wavering, 0 to 1
-        ok = number(count, 0, 1, next.personal_flicker);
     } else if (n == 3 && is(verb, "traced") && is(word, "shine")) {   // ... surface shine on our scenery, 0 to 1
         ok = number(count, 0, 1, next.traced_shine);
     } else if (n == 3 && is(verb, "traced") && is(word, "rough")) {   // ... and its roughness, 0.05 to 1
