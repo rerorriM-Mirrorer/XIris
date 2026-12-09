@@ -568,8 +568,8 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = flag(count, "off", "on", next.seasons);
     } else if (n == 3 && is(verb, "sun") && is(word, "seasontilt")) {   // ... the midwinter tilt, 0 to 45 degrees
         ok = number(count, 0, 45, next.season_tilt);
-    } else if (n == 3 && is(verb, "sun") && is(word, "smallsoft")) {   // small shadows' softness, 0 to 16 units
-        ok = number(count, 0, 16, next.small_soft);
+    } else if (n == 3 && is(verb, "sun") && is(word, "smallsoft")) {   // small shadows' softness, 0 to 0.5 units wide
+        ok = number(count, 0, 0.5f, next.small_soft);
     } else if (n == 3 && is(verb, "sun") && is(word, "moonphase")) {   // the moon's phases in its light, 0 to 1
         ok = number(count, 0, 1, next.moon_phase);
     } else if (n == 3 && is(verb, "lamps") && is(word, "cast")) {   // casting glows' strength, 0 to 3

@@ -439,13 +439,14 @@ bool beyond(RayDesc ray, float footprint, uint2 px, inout uint candidates, inout
 // `body_gap`, `own`: as blocked()'s. `cutouts`: false, solid scenery only (contact shading: a blade or leaf is a card read
 // at a texture level that changes with distance and sways, so its hits came and went as the camera moved: flicker).
 bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inout uint body_rays, out float distance, float body_gap = 0,
-             uint own = no_plant, bool cutouts = true) {
+             uint own = no_plant, bool cutouts = true, bool small = false) {
     const float fade = dither(px, jitter.xy) * 255;
     bool hit = false;
     distance = 0;
     // A's fork: small shadows' softness (gate.x below 0, with our own light only, where the turned faces' rule is never
-    // on): a blocker that is a character's body or a cut-out's card (grass, plants, leaves) counts as at least -gate.x
-    // units away, so the soft-edge filter widens its shadow as it would a farther one's.
+    // on): in the sun pass (`small`; lamps' shadows keep their own lamp's width), a blocker that is a character's body or
+    // a cut-out's card (grass, plants, leaves) counts as at least -gate.x units away, so the soft-edge filter widens its
+    // shadow as it would a farther one's.
     float card = -1;
     if (casters.x) {
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
@@ -461,7 +462,7 @@ bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             hit = true;
             ray.TMax = distance = q.CommittedRayT();
-            if (gate.x < 0 && abs(distance - card) <= 1e-4 * distance) distance = max(distance, -gate.x);   // (a card: small)
+            if (small && gate.x < 0 && abs(distance - card) <= 1e-4 * distance) distance = max(distance, -gate.x);   // (a card: small)
         }
     }
     if (casters.y && ray.TMax > body_gap) {
@@ -475,7 +476,7 @@ bool nearest(RayDesc ray, float footprint, uint2 px, inout uint candidates, inou
         if (b.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             hit = true;
             distance = b.CommittedRayT();
-            if (gate.x < 0) distance = max(distance, -gate.x);   // (a character: small)
+            if (small && gate.x < 0) distance = max(distance, -gate.x);   // (a character: small)
         }
     }
     return hit;
@@ -562,7 +563,7 @@ float2 sun_pixel(uint2 xy) {
                 if (soft) shaded = float2(hit, distance);
             } else if (soft) {
                 float distance;
-                hit = nearest(ray, footprint, id.xy, candidates, body_rays, distance, gap, own);
+                hit = nearest(ray, footprint, id.xy, candidates, body_rays, distance, gap, own, true, true);   // (small: the sun's)
                 shaded = float2(hit, distance);
             } else
                 hit = blocked(ray, footprint, id.xy, candidates, body_rays, gap, own);

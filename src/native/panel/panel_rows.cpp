@@ -383,9 +383,10 @@ std::vector<Row> sun(const C &c) {
             "is, as with real sunlight. Off: hard edges.").indent(1).off(!own),
         slider("sun_size", "Sun & Moon Size", 0.1, 2, "%.2f degrees", 1, "How wide the sun and moon are in the sky, which "
             "sets how soft shadow edges get. 0.53 is the real size.").indent(2).off(!own || !c.on("sun_soft")).step(0.05),
-        slider("small_soft", "Small Shadow Softness", 0, 100, PCT, 6.25, "Softens the shadows of characters, grass and small "
-            "plants like those of farther things. They stand so close to the ground that the sun's size alone leaves them "
-            "almost sharp. 0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")).step(5),   // (A's fork)
+        slider("small_soft", "Small Shadow Softness", 0, 100, PCT, 200, "Softens the edges of the sun's and moon's shadows cast "
+            "by characters, grass and small plants, which stand so close to the ground that the sun's size alone leaves them "
+            "almost sharp. 100%: edges half a unit wide, whatever the sun's size. Lamps' shadows keep their lamp's own softness. "
+            "0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")).step(5),   // (A's fork)
         toggle("sun_horizon", "Smooth Sunrise & Sunset", "Sunlight fades out as the sun sets and moonlight fades in as the "
             "moon rises, instead of switching at once at 06:00 and 18:00.").indent(1).off(!own),
         slider("sun_horizon_height", "Sunrise & Sunset Fade Angle", 2, 30, "%.0f degrees", 1, "How high above the horizon "

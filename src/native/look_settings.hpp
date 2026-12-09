@@ -362,8 +362,9 @@ struct LookOptions {
     uint32_t seasons = 0;
     float season_tilt = 45.f, moon_phase = 0.5f;
     // A's fork: small shadows' softness, with soft edges: the shadows of characters (players, NPCs, monsters) and of grass
-    // and plants soften as if their blocker stood at least `small_soft` units off (0 to 16; 0 off: as the light's size
-    // alone makes them, near-sharp so close to the ground). look_sun.hlsl's nearest().
+    // and plants spread their edges up to `small_soft` units wide (0 to 0.5; 0 off: as the light's size alone makes them,
+    // near-sharp so close to the ground), whatever the sun's size; the sun's and moon's shadows only, not lamps'.
+    // look_role.cpp turns it into a blocker distance; look_sun.hlsl's nearest().
     float small_soft = 0.f;
     // A's fork: a glow while someone casts (casting_lights_slot in named_lights.inl), from the Windower add-on's word on
     // each cast: coloured by the magic's type, at the caster. `cast_light` its strength (0 to 3; 0.4), `cast_reach` units
