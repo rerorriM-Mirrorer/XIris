@@ -570,6 +570,12 @@ bool look_apply_command(LookOptions &o, const char *line) {
         ok = number(count, 0, 45, next.season_tilt);
     } else if (n == 3 && is(verb, "sun") && is(word, "smallsoft")) {   // small shadows' softness, 0 to 0.5 units wide
         ok = number(count, 0, 0.5f, next.small_soft);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "personaltoward")) {   // toward the camera, -4 to 4 units
+        ok = number(count, -4, 4, next.personal_toward);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "targettoward")) {
+        ok = number(count, -4, 4, next.target_toward);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "casttoward")) {
+        ok = number(count, -4, 4, next.cast_toward);
     } else if (n == 3 && is(verb, "sun") && is(word, "moonphase")) {   // the moon's phases in its light, 0 to 1
         ok = number(count, 0, 1, next.moon_phase);
     } else if (n == 3 && is(verb, "lamps") && is(word, "cast")) {   // casting glows' strength, 0 to 3
@@ -1128,14 +1134,15 @@ std::string look_values(const LookOptions &o) {
              o.material_maps, o.material_check, o.fps_limit, o.fps_background, o.cutscene_speed, o.framegen, o.vr_spacewarp,
              look_preset_of(o), look_preset_keys(), o.upscaler, o.framegen_by, o.traced_regen, o.sun_stage, o.sun_hour, o.sun_run, o.sun_day_minutes,
              o.sun_maps, o.lamps_flames);
-    char mine[1024];   // A's fork: a light of your own, a light at your target, spells' light fading
+    char mine[1280];   // A's fork: a light of your own, a light at your target, spells' light fading
     snprintf(mine, sizeof mine, "personal=%u\npersonal_strength=%.3f\npersonal_reach=%.3f\npersonal_height=%.3f\npersonal_colour=%u\npersonal_when=%u\n"
              "target=%u\ntarget_strength=%.3f\ntarget_reach=%.3f\ntarget_height=%.3f\ntarget_colour=%u\ntarget_glide=%u\nspell_fade=%.3f\npersonal_flicker=%.3f\nnamed=%u\n"
-             "target_glide_speed=%.3f\nseasons=%u\nseason_tilt=%.3f\nmoon_phase=%.3f\ncast_light=%.3f\ncast_reach=%.3f\ncast_self=%u\ncast_party=%u\ncast_others=%u\ncast_mobs_ours=%u\ncast_mobs_others=%u\nsmall_soft=%.3f\n",
+             "target_glide_speed=%.3f\nseasons=%u\nseason_tilt=%.3f\nmoon_phase=%.3f\ncast_light=%.3f\ncast_reach=%.3f\ncast_self=%u\ncast_party=%u\ncast_others=%u\ncast_mobs_ours=%u\ncast_mobs_others=%u\nsmall_soft=%.3f\npersonal_toward=%.3f\ntarget_toward=%.3f\ncast_toward=%.3f\n",
              o.personal, o.personal_strength, o.personal_reach, o.personal_height, o.personal_colour, o.personal_when,
              o.target, o.target_strength, o.target_reach, o.target_height, o.target_colour, o.target_glide, o.spell_fade,
              o.personal_flicker, o.named, o.target_glide_speed, o.seasons, o.season_tilt, o.moon_phase, o.cast_light, o.cast_reach,
-             o.cast_self, o.cast_party, o.cast_others, o.cast_mobs_ours, o.cast_mobs_others, o.small_soft);
+             o.cast_self, o.cast_party, o.cast_others, o.cast_mobs_ours, o.cast_mobs_others, o.small_soft,
+             o.personal_toward, o.target_toward, o.cast_toward);
     std::string on, off;   // what the chosen diagnostics check holds (the panel's Diagnostics tab says so)
     look_check_holds(o, on, off);
     return std::string(s) + more + maps + mine + "check_on=" + on + "\ncheck_off=" + off + "\n";

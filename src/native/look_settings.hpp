@@ -366,6 +366,9 @@ struct LookOptions {
     // near-sharp so close to the ground), whatever the sun's size; the sun's and moon's shadows only, not lamps'.
     // look_role.cpp turns it into a blocker distance; look_sun.hlsl's nearest().
     float small_soft = 0.f;
+    // A's fork: each light moved along the ground toward the camera (below 0: away), at its height, in units (-4 to 4;
+    // 0: where it was): the personal light, the target light, the casting glows (named_lights.inl's toward_eye).
+    float personal_toward = 0.f, target_toward = 0.f, cast_toward = 0.f;
     // A's fork: a glow while someone casts (casting_lights_slot in named_lights.inl), from the Windower add-on's word on
     // each cast: coloured by the magic's type, at the caster. `cast_light` its strength (0 to 3; 0.4), `cast_reach` units
     // (2 to 10; 4); whose: you, your party and alliance, other players, monsters yours (claimed by your party or your
@@ -456,6 +459,7 @@ inline bool LookOptions::operator==(const LookOptions &o) const {
         && target_reach == o.target_reach && target_height == o.target_height && spell_fade == o.spell_fade
         && personal_flicker == o.personal_flicker && named == o.named && target_glide_speed == o.target_glide_speed
         && seasons == o.seasons && season_tilt == o.season_tilt && moon_phase == o.moon_phase && cast_light == o.cast_light && small_soft == o.small_soft
+        && personal_toward == o.personal_toward && target_toward == o.target_toward && cast_toward == o.cast_toward
         && cast_reach == o.cast_reach && cast_self == o.cast_self && cast_party == o.cast_party && cast_others == o.cast_others
         && cast_mobs_ours == o.cast_mobs_ours && cast_mobs_others == o.cast_mobs_others
         && traced_shine == o.traced_shine && traced_rough == o.traced_rough && traced_dlss == o.traced_dlss && traced_surfaces == o.traced_surfaces && traced_screen == o.traced_screen && traced_water == o.traced_water

@@ -16,6 +16,15 @@ static constexpr float kNamedNear = 60.f;         // units from your character
 static constexpr float kNamedEase = 0.08f;        // share of the way to its new strength a frame
 static constexpr float kNamedFade = 0.05f;        // ... on the way out (about a second to dark at 60 FPS)
 static constexpr uint32_t kEntityName = 0x7C;     // the entity's name, up to 24 characters
+// A's fork: a point moved along the ground toward this frame's eye (sun_eye_) by `by` units (below 0: away), at its own
+// height; never past the eye (at most 90 % of the way). Unmoved with no eye yet or right under it.
+DirectX::XMFLOAT3 toward_eye(const DirectX::XMFLOAT3 &at,float by) const {
+    if (by==0.f) return at;
+    const float dx=sun_eye_.x-at.x,dz=sun_eye_.z-at.z,length=std::sqrt(dx*dx+dz*dz);
+    if (!(length>0.05f)) return at;
+    const float move=(std::min)(by,0.9f*length);
+    return {at.x+dx/length*move,at.y,at.z+dz/length*move};
+}
 struct NamedColour { const char *name; float rgb[3]; };
 static constexpr NamedColour kNamedPalette[] = {
     {"lantern", {1.00f, 0.72f, 0.42f}}, {"candle", {1.00f, 0.55f, 0.25f}}, {"white", {1.00f, 0.95f, 0.86f}},
@@ -281,7 +290,8 @@ void casting_lights_slot(look::Slot &slot) {
         l.gain+=((l.live ? 1.f : 0.f)-l.gain)*kCastEase;
         DirectX::XMFLOAT3 feet{};
         if (l.gain<0.01f || !entity_feet(l.index,l.id,feet)) continue;
-        put_light(slot,{feet.x,feet.y-kCastHeight,feet.z},look_used_.cast_reach,kCastColours[l.type&7],3.f*look_used_.cast_light*l.gain,0.3f);
+        put_light(slot,toward_eye({feet.x,feet.y-kCastHeight,feet.z},look_used_.cast_toward),look_used_.cast_reach,kCastColours[l.type&7],
+                  3.f*look_used_.cast_light*l.gain,0.3f);
     }
     cast_lit_.erase(std::remove_if(cast_lit_.begin(),cast_lit_.end(),[](const CastLit &l) { return !l.live && l.gain<0.01f; }),cast_lit_.end());
 }

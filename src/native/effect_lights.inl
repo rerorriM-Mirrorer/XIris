@@ -512,7 +512,7 @@ void personal_light_slot(look::Slot &slot) {
     if (want==0.f && personal_gain_<0.002f) personal_gain_=0.f;
     if (personal_gain_<=0.f || !lamps || !placed) return;
     const float *colour=kPersonalColours[look_used_.personal_colour<PersonalColours ? look_used_.personal_colour : 0];
-    const DirectX::XMFLOAT3 at{feet.x,feet.y-look_used_.personal_height,feet.z};   // (+y is down: it hangs above the feet)
+    const DirectX::XMFLOAT3 at=toward_eye({feet.x,feet.y-look_used_.personal_height,feet.z},look_used_.personal_toward);   // (+y is down)
     // Flicker (personal_flicker 0 to 1): the strength wavers as a flame does, by three slow waves of unrelated speeds
     // (kFlickerSpeeds, a second's turns), down by at most the flicker's share; never up, so the set strength is the most.
     float flicker=1.f;
@@ -588,7 +588,7 @@ void target_light_slot(look::Slot &slot) {
     if (want==0.f && target_gain_<0.01f) target_gain_=0.f;
     if (target_gain_<=0.f || !lamps) return;
     const float *colour=kPersonalColours[look_used_.target_colour<PersonalColours ? look_used_.target_colour : 0];
-    const DirectX::XMFLOAT3 at{target_at_.x,target_at_.y-look_used_.target_height,target_at_.z};
+    const DirectX::XMFLOAT3 at=toward_eye({target_at_.x,target_at_.y-look_used_.target_height,target_at_.z},look_used_.target_toward);
     put_light(slot,at,look_used_.target_reach,colour,3.f*look_used_.target_strength*target_gain_,kTargetSize);
     if (!target_said_) {
         target_said_=true;

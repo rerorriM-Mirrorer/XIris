@@ -110,6 +110,8 @@ const std::unordered_map<std::string, Form> &commands() {
         { "spell_fade", cmd_number("lamps spellfade") }, { "personal_flicker", cmd_number("lamps personalflicker") },
         { "named", cmd_switch("lamps named") }, { "target_glide_speed", cmd_number("lamps targetglide") },
         { "seasons", cmd_switch("sun seasons") }, { "season_tilt", cmd_number("sun seasontilt") }, { "moon_phase", cmd_number("sun moonphase") }, { "small_soft", cmd_number("sun smallsoft") },
+        { "personal_toward", cmd_number("lamps personaltoward") }, { "target_toward", cmd_number("lamps targettoward") },
+        { "cast_toward", cmd_number("lamps casttoward") },
         { "cast_light", cmd_number("lamps cast") }, { "cast_reach", cmd_number("lamps castreach") }, { "cast_self", cmd_switch("lamps castself") },
         { "cast_party", cmd_switch("lamps castparty") }, { "cast_others", cmd_switch("lamps castothers") },
         { "cast_mobs_ours", cmd_switch("lamps castmobs") }, { "cast_mobs_others", cmd_switch("lamps castothermobs") },
@@ -370,23 +372,12 @@ std::vector<Row> sun(const C &c) {
         slider("sun_tilt", "Sun & Moon Path Tilt", 0, 45, "%.0f degrees", 1, "The sun and moon cross the sky a little to "
             "the south: south walls lit, north walls in shade, shadows lean. 0: straight overhead, as in the game.")
             .indent(1).off(!own).step(5),
-        toggle("seasons", "Seasons", "The sun's and moon's paths follow the Vana'diel year (a year is 360 Vana'diel "
-            "days, about two weeks of ours): the noon sun straight overhead at midsummer (6/21), leaning farthest south at "
-            "midwinter (12/21), the moon the other way. Replaces Sun & Moon Path Tilt while on.").indent(1),   // (A's fork)
-        slider("season_tilt", "Midwinter Tilt", 0, 45, "%.0f degrees", 1, "How far the sun leans south at midwinter (the moon at "
-            "midsummer).").indent(2).off(!c.on("seasons")).step(1),
-        slider("moon_phase", "Moon Phases", 0, 100, PCT, 100, "How much dimmer the moonlight is at the new moon than at the full. "
-            "Needs the Windower add-on. 0%: the same every night.").indent(1).step(5),
         slider("night", "Night Darkness", 0, 100, PCT, 100, "Outdoors, nights get darker from dusk and lighter again by "
             "morning, while lamps keep their light. 0%: the game's nights.").indent(1).off(!own),
         toggle("sun_soft", "Soft Shadows", "A shadow's edge is sharp near what casts it and softer the farther away it "
             "is, as with real sunlight. Off: hard edges.").indent(1).off(!own),
         slider("sun_size", "Sun & Moon Size", 0.1, 2, "%.2f degrees", 1, "How wide the sun and moon are in the sky, which "
             "sets how soft shadow edges get. 0.53 is the real size.").indent(2).off(!own || !c.on("sun_soft")).step(0.05),
-        slider("small_soft", "Small Shadow Softness", 0, 100, PCT, 200, "Softens the edges of the sun's and moon's shadows cast "
-            "by characters, grass and small plants, which stand so close to the ground that the sun's size alone leaves them "
-            "almost sharp. 100%: edges half a unit wide, whatever the sun's size. Lamps' shadows keep their lamp's own softness. "
-            "0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")).step(5),   // (A's fork)
         toggle("sun_horizon", "Smooth Sunrise & Sunset", "Sunlight fades out as the sun sets and moonlight fades in as the "
             "moon rises, instead of switching at once at 06:00 and 18:00.").indent(1).off(!own),
         slider("sun_horizon_height", "Sunrise & Sunset Fade Angle", 2, 30, "%.0f degrees", 1, "How high above the horizon "
@@ -508,59 +499,8 @@ std::vector<Row> lamps(const C &c) {
             "monster moves light what is around them, with shadows, while they show. 0%: none.").indent(1).off(off).step(25),
         slider("spell_reach", "Spell Light Range", 3, 15, "%.1f units", 1, "How far a spell's light carries.")
             .indent(2).off(off || c.num("spell_light") == 0).step(1),
-        slider("spell_fade", "Spell Light Fade", 0, 5, "%.2f s", 1, "How long a spell's light takes to fade once its effect "
-            "is gone. 0: it stops with the effect.").indent(2).off(off || c.num("spell_light") == 0).step(0.1),   // (A's fork)
-        slider("cast_light", "Casting Glow", 0, 300, PCT, 100, "A soft glow at whoever is casting, in the colour of the "
-            "magic's type: white, black, summoning, ninjutsu, songs, blue, geomancy, trusts. Needs the Windower add-on. 0%: none.")
-            .indent(1).off(off).step(5),   // (A's fork)
-        slider("cast_reach", "Casting Glow Range", 2, 10, "%.1f units", 1, "How far a casting glow carries.")
-            .indent(2).off(off || c.num("cast_light") == 0).step(0.5),
-        toggle("cast_self", "Casting Glow: You", "Your own casting.").indent(2).off(off || c.num("cast_light") == 0),
-        toggle("cast_party", "Casting Glow: Party", "Your party's and alliance's casting.").indent(2).off(off || c.num("cast_light") == 0),
-        toggle("cast_others", "Casting Glow: Other Players", "Other players' casting.").indent(2).off(off || c.num("cast_light") == 0),
-        toggle("cast_mobs_ours", "Casting Glow: Your Monsters", "Monsters your party has claimed, or your target.")
-            .indent(2).off(off || c.num("cast_light") == 0),
-        toggle("cast_mobs_others", "Casting Glow: Other Monsters", "Unclaimed monsters and those others fight.")
-            .indent(2).off(off || c.num("cast_light") == 0),
         slider("halos", "Light Halos", 0, 100, PCT, 100, "A soft glow in the air around each lamp, stronger in ground "
             "mist.").indent(1).off(off),
-        // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
-        heading("Your Own Light"),
-        toggle("personal", "Personal Light", "A small lamp that follows your character and lights what is around you, with "
-            "shadows, like a lantern you carry. Off at first.").indent(1).off(off),
-        slider("personal_strength", "Personal Light Intensity", 0, 300, PCT, 100, "How bright it is. 100%: about as bright as "
-            "a spell's light up close.").indent(2).off(off || !c.on("personal")).step(10),
-        slider("personal_reach", "Personal Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
-            .indent(2).off(off || !c.on("personal")).step(0.5),
-        slider("personal_height", "Personal Light Height", 0.5, 4, "%.2f units", 1, "How far above your feet it hangs. About "
-            "3: just over your head, like a lantern held high; lower: at the chest or the hand.")
-            .indent(2).off(off || !c.on("personal")).step(0.25),
-        choice("personal_colour", "Personal Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
-            { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
-            .indent(2).off(off || !c.on("personal")),
-        choice("personal_when", "Personal Light Shows", { { 0, "Always" }, { 1, "At Night & in Dark Zones" }, { 2, "At Night Only" } },
-            "When it is lit. It fades in and out with dusk and dawn. Dark zones: dungeons, caves and indoor zones, wherever "
-            "the game draws no sky.").indent(2).off(off || !c.on("personal")),
-        slider("personal_flicker", "Personal Light Flicker", 0, 100, PCT, 100, "How much it wavers, as a candle flame does. "
-            "0%: steady.").indent(2).off(off || !c.on("personal")).step(5),
-        toggle("named", "Named Lights", "Lights on things named in xiris\\named-lights.txt beside XIris: portals, avatars, "
-            "monsters. Edit that list to add your own (a name, a colour, intensity, range, height); XIris reads it again "
-            "within a few seconds.").indent(1).off(off),
-        toggle("target", "Target Light", "A small light at the feet of whatever you target, lighting the ground around it. "
-            "It goes when you have no target. Off at first.").indent(1).off(off),
-        slider("target_strength", "Target Light Intensity", 0, 300, PCT, 100, "How bright it is.")
-            .indent(2).off(off || !c.on("target")).step(10),
-        slider("target_reach", "Target Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
-            .indent(2).off(off || !c.on("target")).step(0.5),
-        slider("target_height", "Target Light Height", 0, 3, "%.2f units", 1, "How far above the target's feet it sits.")
-            .indent(2).off(off || !c.on("target")).step(0.25),
-        choice("target_colour", "Target Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
-            { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
-            .indent(2).off(off || !c.on("target")),
-        slider("target_glide_speed", "Target Light Glide Speed", 10, 100, PCT, 250, "How quickly it glides to a new target. "
-            "100%: almost at once.").indent(2).off(off || !c.on("target") || !c.on("target_glide")).step(5),
-        choice("target_glide", "Target Light Moves", { { 0, "Fade Across" }, { 1, "Glide Across" } }, "To a new target: fade "
-            "out and in again there, or glide over to it.").indent(2).off(off || !c.on("target")),
     };
 }
 
@@ -605,6 +545,86 @@ std::vector<Row> traced(const C &c) {
 // The air (shafts, mist, streaks) is the helper's sun pass: it needs the sun's switch, not our own light. Lamp glow cards
 // are hidden only beside our own lamps (lamp_halo_card), which need our own light. The rest is any card's.
 // The Experimental tab: trials, off at first, beside what they would replace.
+// A's fork: its own tab ("My Lights", /xiris mylights): the lights and touches added in A's fork, apart from upstream's
+// tabs. Rows as before; `off` as the Lamps tab's (they are lamps as XIris draws them, but for the sky and the shadows').
+std::vector<Row> mine(const C &c) {
+    const bool off = !c.on("lamps_own");
+    return {
+        // A's fork: a light of your own, following the character (effect_lights.inl's personal_light_slot)
+        heading("Your Own Light"),
+        toggle("personal", "Personal Light", "A small lamp that follows your character and lights what is around you, with "
+            "shadows, like a lantern you carry. Off at first.").indent(1).off(off),
+        slider("personal_strength", "Personal Light Intensity", 0, 300, PCT, 100, "How bright it is. 100%: about as bright as "
+            "a spell's light up close.").indent(2).off(off || !c.on("personal")).step(10),
+        slider("personal_reach", "Personal Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
+            .indent(2).off(off || !c.on("personal")).step(0.5),
+        slider("personal_height", "Personal Light Height", 0.5, 4, "%.2f units", 1, "How far above your feet it hangs. About "
+            "3: just over your head, like a lantern held high; lower: at the chest or the hand.")
+            .indent(2).off(off || !c.on("personal")).step(0.25),
+        choice("personal_colour", "Personal Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
+            { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
+            .indent(2).off(off || !c.on("personal")),
+        choice("personal_when", "Personal Light Shows", { { 0, "Always" }, { 1, "At Night & in Dark Zones" }, { 2, "At Night Only" } },
+            "When it is lit. It fades in and out with dusk and dawn. Dark zones: dungeons, caves and indoor zones, wherever "
+            "the game draws no sky.").indent(2).off(off || !c.on("personal")),
+        slider("personal_flicker", "Personal Light Flicker", 0, 100, PCT, 100, "How much it wavers, as a candle flame does. "
+            "0%: steady.").indent(2).off(off || !c.on("personal")).step(5),
+        toggle("named", "Named Lights", "Lights on things named in xiris\\named-lights.txt beside XIris: portals, avatars, "
+            "monsters. Edit that list to add your own (a name, a colour, intensity, range, height); XIris reads it again "
+            "within a few seconds.").indent(1).off(off),
+        toggle("target", "Target Light", "A small light at the feet of whatever you target, lighting the ground around it. "
+            "It goes when you have no target. Off at first.").indent(1).off(off),
+        slider("target_strength", "Target Light Intensity", 0, 300, PCT, 100, "How bright it is.")
+            .indent(2).off(off || !c.on("target")).step(10),
+        slider("target_reach", "Target Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
+            .indent(2).off(off || !c.on("target")).step(0.5),
+        slider("target_height", "Target Light Height", 0, 3, "%.2f units", 1, "How far above the target's feet it sits.")
+            .indent(2).off(off || !c.on("target")).step(0.25),
+        choice("target_colour", "Target Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
+            { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
+            .indent(2).off(off || !c.on("target")),
+        slider("target_glide_speed", "Target Light Glide Speed", 10, 100, PCT, 250, "How quickly it glides to a new target. "
+            "100%: almost at once.").indent(2).off(off || !c.on("target") || !c.on("target_glide")).step(5),
+        choice("target_glide", "Target Light Moves", { { 0, "Fade Across" }, { 1, "Glide Across" } }, "To a new target: fade "
+            "out and in again there, or glide over to it.").indent(2).off(off || !c.on("target")),
+        slider("spell_fade", "Spell Light Fade", 0, 5, "%.2f s", 1, "How long a spell's light takes to fade once its effect "
+            "is gone. 0: it stops with the effect.").indent(2).off(off || c.num("spell_light") == 0).step(0.1),   // (A's fork)
+        slider("cast_light", "Casting Glow", 0, 300, PCT, 100, "A soft glow at whoever is casting, in the colour of the "
+            "magic's type: white, black, summoning, ninjutsu, songs, blue, geomancy, trusts. Needs the Windower add-on. 0%: none.")
+            .indent(1).off(off).step(5),   // (A's fork)
+        slider("cast_reach", "Casting Glow Range", 2, 10, "%.1f units", 1, "How far a casting glow carries.")
+            .indent(2).off(off || c.num("cast_light") == 0).step(0.5),
+        toggle("cast_self", "Casting Glow: You", "Your own casting.").indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_party", "Casting Glow: Party", "Your party's and alliance's casting.").indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_others", "Casting Glow: Other Players", "Other players' casting.").indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_mobs_ours", "Casting Glow: Your Monsters", "Monsters your party has claimed, or your target.")
+            .indent(2).off(off || c.num("cast_light") == 0),
+        toggle("cast_mobs_others", "Casting Glow: Other Monsters", "Unclaimed monsters and those others fight.")
+            .indent(2).off(off || c.num("cast_light") == 0),
+        toggle("seasons", "Seasons", "The sun's and moon's paths follow the Vana'diel year (a year is 360 Vana'diel "
+            "days, about two weeks of ours): the noon sun straight overhead at midsummer (6/21), leaning farthest south at "
+            "midwinter (12/21), the moon the other way. Replaces Sun & Moon Path Tilt while on.").indent(1),   // (A's fork)
+        slider("season_tilt", "Midwinter Tilt", 0, 45, "%.0f degrees", 1, "How far the sun leans south at midwinter (the moon at "
+            "midsummer).").indent(2).off(!c.on("seasons")).step(1),
+        slider("moon_phase", "Moon Phases", 0, 100, PCT, 100, "How much dimmer the moonlight is at the new moon than at the full. "
+            "Needs the Windower add-on. 0%: the same every night.").indent(1).step(5),
+        slider("small_soft", "Small Shadow Softness", 0, 100, PCT, 200, "Softens the edges of the sun's and moon's shadows cast "
+            "by characters, grass and small plants, which stand so close to the ground that the sun's size alone leaves them "
+            "almost sharp. 100%: edges half a unit wide, whatever the sun's size. Lamps' shadows keep their lamp's own softness. "
+            "0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")).step(5),   // (A's fork)
+        // Toward the camera: each light moved from where it is along the ground toward the camera (or away, below 0), at
+        // the same height, so it lights the side of its character you see.
+        slider("personal_toward", "Personal Light Toward Camera", -4, 4, "%.2f units", 1, "Moves the light toward the camera "
+            "(or away from it, below 0) along the ground, at the same height, so it lights the side of your character you "
+            "see. 0: over your character.").indent(2).off(off || !c.on("personal")).step(0.25),
+        slider("target_toward", "Target Light Toward Camera", -4, 4, "%.2f units", 1, "Moves the light toward the camera "
+            "(or away, below 0), at the same height. 0: at your target's feet.").indent(2).off(off || !c.on("target")).step(0.25),
+        slider("cast_toward", "Casting Glow Toward Camera", -4, 4, "%.2f units", 1, "Moves each casting glow toward the camera "
+            "(or away, below 0), at the same height, so it lights the caster's side you see. 0: at the caster.")
+            .indent(2).off(off || c.num("cast_light") == 0).step(0.25),
+    };
+}
+
 std::vector<Row> experimental(const C &c) {
     return {
         toggle("lamps_flames", "Flame-First Lamps (Trial)", "Not finished. Every fire, torch, candle and lamp gives light at "
@@ -810,19 +830,15 @@ const std::unordered_map<std::string, std::vector<Section>> &layouts() {
     static const std::unordered_map<std::string, std::vector<Section>> list = {
         { "light", {
             { "Sun & Moon", { "sun_own", ">sun_strength" },
-              { "sun_tilt", "seasons", ">season_tilt", "moon_phase", "sun_horizon", ">sun_horizon_height", "sun_rock", ">rock_soft" }, nullptr },
+              { "sun_tilt", "sun_horizon", ">sun_horizon_height", "sun_rock", ">rock_soft" }, nullptr },
             { "Global Illumination", { "sun_bounce", "bounce_strength" },
               { "bounce_sky", "bounce_back", "bounce_colour", "bounce_lamp_strength" }, nullptr },
             { "Lamps", { "lamps_own", "lamp_strength", "lamps_all" },
               { "lamp_reach", "lamp_size", "lamps_far", "lamps_body",
                 "lamps_crystals", "lamps_windows", "lamps_plants", "halos" }, nullptr },
-            { "Spells & Abilities", { "spell_light", ">spell_reach", ">spell_fade" },
-              { "cast_light", ">cast_reach", ">cast_self", ">cast_party", ">cast_others", ">cast_mobs_ours", ">cast_mobs_others" }, nullptr },
-            { "Your Own Lights", { "personal", "target", "named" },   // (A's fork)
-              { "personal_strength", "personal_reach", "personal_height", "personal_colour", "personal_when", "personal_flicker",
-                "target_strength", "target_reach", "target_height", "target_colour", "target_glide", "target_glide_speed" }, nullptr } } },
+            { "Spells & Abilities", { "spell_light", ">spell_reach" }, {}, nullptr } } },
         { "shadows", {
-            { "Sun & Moon Shadows", { "@sun", "sun_soft", ">sun_size", ">small_soft" }, {}, nullptr },
+            { "Sun & Moon Shadows", { "@sun", "sun_soft", ">sun_size" }, {}, nullptr },
             { "Shadow Darkness", { "sun_darkness" }, { "sun_characters_shade", "paint_shade" }, nullptr },
             { "Ambient Occlusion", { "ao", ">ao_strength", ">ao_radius" }, {}, nullptr } } },
         { "brightness", {
@@ -845,6 +861,16 @@ const std::unordered_map<std::string, std::vector<Section>> &layouts() {
             { "Cel Shading", { "cel" }, { "cel_outline", "cel_width", "cel_detail", "cel_fade", "cel_shade", "cel_tones" }, nullptr } } },
         { "experimental", {
             { "Lamps", { "lamps_flames" }, {}, "Trials of new features, off at first. They may change or go away." } } },
+        { "mylights", {   // (A's fork: its own tab; mine())
+            { "Personal Light", { "personal", ">personal_strength", ">personal_reach", ">personal_height", ">personal_toward" },
+              { "personal_colour", "personal_when", "personal_flicker" }, "A lantern that follows you. Needs Ray-Traced Lamps (Light tab)." },
+            { "Target Light", { "target", ">target_strength", ">target_reach", ">target_height", ">target_toward" },
+              { "target_colour", "target_glide", "target_glide_speed" }, nullptr },
+            { "Casting Glow", { "cast_light", ">cast_reach", ">cast_toward" },
+              { "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others" }, nullptr },
+            { "Spells & Named Lights", { "spell_fade", "named" }, {}, nullptr },
+            { "Sky", { "seasons", ">season_tilt", "moon_phase" }, {}, nullptr },
+            { "Shadows", { "small_soft" }, {}, nullptr } } },
         { "checks", {
             { "Views", { "@checks", "view", "traced_view", "ao_view", "lamps_balls", "material_check" }, {}, nullptr },
             { "Time of Day", { "sun_stage", ">sun_hour", "sun_run", ">sun_day_minutes" }, {}, nullptr },
@@ -873,7 +899,8 @@ double num(const Values &v, const std::string &key) {
 // The tabs: the word that opens each (/xiris <word>) and its title. Old words open where their settings are now (tab_of).
 const std::vector<Tab> &tabs() {
     static const std::vector<Tab> base = { { "display", "Display" }, { "lighting", "Lighting" }, { "dlss", "Upscaling" },
-        { "effects", "Effects" }, { "checks", "Diagnostics" }, { "experimental", "Experimental" }, { "vr", "VR", true } };
+        { "effects", "Effects" }, { "mylights", "My Lights" }, { "checks", "Diagnostics" }, { "experimental", "Experimental" },
+        { "vr", "VR", true } };
     static std::vector<Tab> cache;
     static unsigned gen = 0;
     return localized(base, cache, gen);
@@ -889,7 +916,7 @@ int tab_of(const std::string &word, int *sub) {
     static const std::unordered_map<std::string, std::string> words = { { "upscaling", "dlss" }, { "fsr", "dlss" },
         { "diagnostics", "checks" }, { "sun", "light" }, { "bounce", "light" }, { "gi", "light" }, { "lamps", "light" },
         { "lights", "light" }, { "shade", "shadows" }, { "ao", "shadows" }, { "traced", "quality" }, { "pt", "quality" },
-        { "pathtracing", "quality" } };
+        { "pathtracing", "quality" }, { "my", "mylights" }, { "mine", "mylights" }, { "own", "mylights" } };
     const auto w = words.find(word);
     const std::string &name = w == words.end() ? word : w->second;
     if (sub) *sub = -1;
@@ -929,7 +956,7 @@ std::vector<Row> rows(const std::string &tab, const Values &v) {
     using Make = std::vector<Row> (*)(const C &);
     static const std::unordered_map<std::string, Make> build = { { "top", top }, { "display", display }, { "dlss", dlss },
         { "sun", sun }, { "bounce", bounce }, { "shade", shade }, { "lamps", lamps }, { "traced", traced }, { "effects", effects },
-        { "checks", checks }, { "experimental", experimental }, { "vr", vr } };
+        { "checks", checks }, { "experimental", experimental }, { "vr", vr }, { "mylights", mine } };
     const auto lay = layouts().find(tab);
     if (lay == layouts().end() && !build.count(tab)) return {};
     // (the one this card runs: shadow maps in place of rays without them, rays in place of shadow maps without those)
@@ -1025,7 +1052,8 @@ std::vector<Row> rows(const std::string &tab, const Values &v) {
         if (r.kind == Kind::State && r.label.empty()) continue;
         // (in the headset: what it turns off greyed, with why on its line; the headset's own settings need the renderer's)
         // Rows marked any_card work on any card, with or without our own light: greyed by none of the makers' rules.
-        const bool needs_own = from == "bounce" || from == "shade" || from == "lamps" || from == "traced" || from == "experimental";
+        const bool needs_own = from == "bounce" || from == "shade" || from == "lamps" || from == "traced" || from == "experimental" ||
+            from == "mylights";
         const bool air = r.key == "shafts" || r.key == "shaft_strength" || r.key == "mist" || r.key == "air_fog" || r.key == "streaks";
         const bool soft = r.key == "sun_soft" || r.key == "sun_size" || r.key == "small_soft";
         const bool missing = features && ((soft && !(features & look::SunSoft))
@@ -1072,7 +1100,7 @@ const std::vector<std::string> &order() {
         "traced_dlss", "traced", "spell_light", "spell_reach", "personal_strength", "personal_reach", "personal_height",
         "personal_colour", "personal_when", "personal", "target_strength", "target_reach", "target_height", "target_colour", "target_glide",
         "target", "spell_fade", "personal_flicker", "named", "target_glide_speed", "seasons", "season_tilt", "moon_phase",
-        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "small_soft", "paint_shade", "air_fog", "streaks", "halos", "mist",
+        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "small_soft", "personal_toward", "target_toward", "cast_toward", "paint_shade", "air_fog", "streaks", "halos", "mist",
         "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "framegen_by",
