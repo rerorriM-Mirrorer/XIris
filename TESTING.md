@@ -1,6 +1,20 @@
 # TESTING.md
 
-## Current Development Status — 2026-12-08 (America/Chicago), lights batch 4
+## Current Development Status — 2026-12-09 (America/Chicago), lights batch 5
+
+- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-4` @ a2ab844. CI 48354596513 green; package XIris-1.0.14-dev-lights-4-a2ab844 (named by the latest KraturLabs release; code is still upstream 6cce682 + A's lights).
+- STACK: main@6cce682 → dev/lights-3@e9daced → dev/lights-4@a2ab844.
+- installed_base: dev/lights-4 521f5b5 (batch 4b: small shadow softness as edge width, sun/moon only; named lights fade on release).
+- Changes: new top-level tab My Lights (/xiris mylights; also my, mine, own) holding every fork setting, taken out of the Light and Shadows tabs: Personal Light, Target Light, Casting Glow (who switches in fine-tune), Spell Light Fade + Named Lights, Sky (Seasons, Midwinter Tilt, Moon Phases), Shadows (Small Shadow Softness). Toward Camera for the personal light, target light and casting glows: -4 to 4 units (0 default), along the ground toward this frame's eye (below 0: away), same height, at most 90 % of the way to the eye. Fork's command words parsed in fork_option() (MSVC C1061 on the long else-if chain, a2ab844 fixes 81499bc).
+- Commands: `lamps personaltoward|targettoward|casttoward <-4..4>`.
+- Checks: CI build + package (Verified). Panel tab and toward offset not yet seen in game.
+- Pending: A's test — My Lights tab shows all rows; each Toward Camera slider moves its light toward/away from the camera as the camera turns.
+
+---
+
+## History
+
+### 2026-12-08 (America/Chicago), lights batch 4
 
 - Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-4` @ 825efe9 (on dev/lights-3 @ e9daced = upstream 6cce682 + A's lights). CI 48117482844 green; package XIris-1.0.13-dev-lights-4-825efe9 (build started 17:22 UTC).
 - STACK: main@6cce682 → dev/lights-3@e9daced → dev/lights-4@825efe9.
@@ -11,10 +25,6 @@
 - Live (A, 2026-12-08 16:13): batch 4 installed; "everything else seems to be working great". Reported: shadows cast by characters (PCs, NPCs) and by grass/small ground plants stay sharp and stair-stepped while scenery shadows soften with Soft Shadows at sun size 0.3 (screenshots, Windurst Woods 7:35-7:40).
 - Finding (Verified in code): look_soft.hlsl widens a shadow by its blocker distance (half-width 0.5 x distance x 2 tan(sun size/2)); a character or blade of grass blocks from 1-3 units, so its penumbra stays under a pixel and the filter returns it as is (line 124) — physically right, but sharp; at A's 50 % render scale its edge shows the pixels. Same reason they seem not to move: a near blocker's shadow shifts little as the sun turns, a tree's 20 units off shifts a lot.
 - Pending: A's test. Not done: weekday-element moon tint (needs a colour path through several renderers; next), character-shadow softness (needs A's screenshot), "in front of caster" (needs facing), landing-light who filters.
-
----
-
-## History
 
 ### 2026-12-09 10:40 — small softness reworked (dev/lights-4 @ 521f5b5, CI 48351055693, built 16:36 UTC)
 - Live (A): Small Shadow Softness showed no visible change; A does not want lamps' character shadows changed.
