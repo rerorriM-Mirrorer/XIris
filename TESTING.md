@@ -9,6 +9,7 @@
 - Commands: `lamps personaltoward|targettoward|casttoward <-4..4>`.
 - Checks: CI build + package (Verified). Panel tab and toward offset not yet seen in game.
 - 2026-12-09 20:52 A: moon not seen in a while; nights very dark; Escha Zi'Tah dark until a drastic switch at 06:00. Findings (Verified in code): fork's moon phase gain and season tilt switched exactly at 06:00/18:00 → bf61bc9 eases both over 05-07/17-19 (CI 48460162611 green). Moon by the common clock formula ~21 % waxing on 12-09 evening, new ~9 game days earlier (Inferred). Hourly log line "native: night: ..." added for A's log.
+- 2026-12-10 10:04 A log (bf61bc9 installed, line 2 built Dec 10 02:54:41): "working pretty well", moon seen, Zi'Tah better, some stutter. Log (Verified): XIris look OFF from 08:34:40 to the end (no later "look ON"), so no "native: night:" lines — the session was the game's own picture. Stutter: game behind another window most of the session; Background FPS 15 → typical frame 66.7 ms there (Inferred: other multibox client in front).
 - Pending: A's test — My Lights tab shows all rows; each Toward Camera slider moves its light toward/away from the camera as the camera turns.
 
 ---
