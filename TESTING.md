@@ -8,6 +8,7 @@
 - Changes: new top-level tab My Lights (/xiris mylights; also my, mine, own) holding every fork setting, taken out of the Light and Shadows tabs: Personal Light, Target Light, Casting Glow (who switches in fine-tune), Spell Light Fade + Named Lights, Sky (Seasons, Midwinter Tilt, Moon Phases), Shadows (Small Shadow Softness). Toward Camera for the personal light, target light and casting glows: -4 to 4 units (0 default), along the ground toward this frame's eye (below 0: away), same height, at most 90 % of the way to the eye. Fork's command words parsed in fork_option() (MSVC C1061 on the long else-if chain, a2ab844 fixes 81499bc).
 - Commands: `lamps personaltoward|targettoward|casttoward <-4..4>`.
 - Checks: CI build + package (Verified). Panel tab and toward offset not yet seen in game.
+- 2026-12-09 20:52 A: moon not seen in a while; nights very dark; Escha Zi'Tah dark until a drastic switch at 06:00. Findings (Verified in code): fork's moon phase gain and season tilt switched exactly at 06:00/18:00 → bf61bc9 eases both over 05-07/17-19 (CI 48460162611 green). Moon by the common clock formula ~21 % waxing on 12-09 evening, new ~9 game days earlier (Inferred). Hourly log line "native: night: ..." added for A's log.
 - Pending: A's test — My Lights tab shows all rows; each Toward Camera slider moves its light toward/away from the camera as the camera turns.
 
 ---
