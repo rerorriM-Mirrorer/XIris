@@ -269,8 +269,13 @@ void __fastcall ZoneEnvironment::celestial_hook(uintptr_t self, void *, int cloc
             // Zi'Tah, where every call passed through and its trees' shadows stepped each game minute); a cutscene's held
             // time drifts from both and passes.
             int smooth = 0;
-            if (zone && *reinterpret_cast<const int32_t *>(zone + c.fixed) < 0 &&
-                fork_clock(*env, seconds, milliseconds, clock, smooth)) {
+            const int32_t fixed = zone ? *reinterpret_cast<const int32_t *>(zone + c.fixed) : 0;
+            if ((!zone || fixed >= 0) && env->fork_said_ < 8 && env->fork_state_ != 2) {   // (why, once a run of them)
+                env->fork_state_ = 2, ++env->fork_said_;
+                log("native: sun and moon clock (fork): passed through: %s (the zone's clock %d, its fixed time %d)",
+                    zone ? "the zone has a fixed time" : "no zone record", clock, int(fixed));
+            }
+            if (zone && fixed < 0 && fork_clock(*env, seconds, milliseconds, clock, smooth)) {
                 used = env->staged_ >= 0 ? env->staged_ : smooth;
                 ++f.smoothed;
             } else {
