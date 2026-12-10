@@ -253,7 +253,7 @@ uint64_t sun_light_frame_=UINT64_MAX;
 float sun_fade_=1.f,sun_ray_[3]{},sun_ray_view_[3]{};
 // Darker nights (look_settings.hpp's night): this frame's factors on the outdoor ambient light and on the sun's or moon's
 // (1: as the game has them), and the arc's last clock (3600 ticks a game minute; -1 before the first).
-float night_ambient_=1.f,night_moon_=1.f; int night_clock_=-1;
+float night_ambient_=1.f,night_moon_=1.f; int night_clock_=-1,night_said_hour_=-1;
 bool sun_ray_shaped_=false;
 uint32_t sun_shape_serial_=0;    // counts every change of the three, for the constants built from them
 // The try-out "waiting while you stand still": the light's place along its path as we use it (degrees: 0 and 180 at the
@@ -3227,6 +3227,15 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
         night_ambient_=1.f-0.75f*dark; night_moon_=1.f-0.35f*dark;
         if ((marked || d.z==0.f) && own_state==SunOwnOn && night_clock_>=0)   // (A's fork: the moon's phase, named_lights.inl)
             night_moon_*=look_moon_gain(float(night_clock_%5184000)/3600.f);
+        // A's fork: once each game hour, what the night is (for "why so dark / where's the moon")
+        if (night_clock_>=0 && night_clock_%5184000/216000!=night_said_hour_) {
+            night_said_hour_=int(night_clock_%5184000/216000);
+            float moon=-1; uint32_t weekday=0; if (!look_sky(moon,weekday)) moon=-1;
+            log("native: night: %02d:00 dark %.2f ambient %.2f moon light %.2f (phase gain %.2f, moon %.0f%%) sun fade %.2f tilt %.1f "
+                "cave %.2f marked %d arc %d own %d",night_said_hour_,dark,night_ambient_,night_moon_,
+                look_moon_gain(float(night_clock_%5184000)/3600.f),moon,sun_fade_,look_tilt_now(),cave_share_,int(marked),int(d.z==0.f),
+                int(own_state==SunOwnOn));
+        }
     }
     sun_celestial_=sunlike;
     // Without GI, a cave's light is kept as the game draws it from halfway through a blend toward it, and through all of a

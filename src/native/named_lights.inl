@@ -254,14 +254,24 @@ float look_tilt_now() {
     vana_now(doy,minute);
     if (night_clock_>=0) minute=double(night_clock_%5184000)/3600.0;   // (the game's own clock decides sun or moon)
     const float sun=look_used_.season_tilt*0.5f*float(1.0-std::cos(2.0*3.14159265358979*(doy-kMidsummer)/360.0));
-    return minute>=360.0 && minute<1080.0 ? sun : look_used_.season_tilt-sun;
+    const float m=moon_share(float(minute));
+    return sun*(1.f-m)+(look_used_.season_tilt-sun)*m;   // (eased from one to the other over 05:00-07:00 and 17:00-19:00)
+}
+// How much the light is the moon's by the game's clock (minutes): 1 from 19:00 to 05:00, 0 from 07:00 to 17:00, easing
+// between, so nothing of the fork's jumps at 06:00 or 18:00 when the game hands the light from moon to sun.
+static float moon_share(float minute) {
+    if (minute<300.f) return 1.f;
+    if (minute<420.f) return (420.f-minute)/120.f;
+    if (minute<1020.f) return 0.f;
+    if (minute<1140.f) return (minute-1020.f)/120.f;
+    return 1.f;
 }
 // The moon's phase in its light (LookOptions::moon_phase): from the full moon's whole light down to 1 - moon_phase at the
 // new, by the add-on's moon percent; only while the moon is the light (18:00 to 06:00). Without the add-on's word, whole.
 float look_moon_gain(float minute) const {
     float moon=0; uint32_t weekday=0;
-    if (look_used_.moon_phase<=0.f || (minute>=360.f && minute<1080.f) || !look_sky(moon,weekday)) return 1.f;
-    return 1.f-look_used_.moon_phase*(1.f-moon/100.f);
+    if (look_used_.moon_phase<=0.f || !look_sky(moon,weekday)) return 1.f;
+    return 1.f-look_used_.moon_phase*(1.f-moon/100.f)*moon_share(minute);
 }
 
 // A's fork: a glow while someone casts (LookOptions::cast_light). The Windower add-on says who begins casting what (its
