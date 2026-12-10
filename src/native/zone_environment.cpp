@@ -200,6 +200,35 @@ void ZoneEnvironment::shutdown() {
     active_ = nullptr;
 }
 
+// A's fork: the zone's clock against two guesses: the stock conversion's value (minute and its 60 ms steps) and the
+// minute's start alone, each plus a steady distance. A guess counts once the same distance has held from one game minute
+// into the next; then the clock is the continuous one (day_ms x 3/2) plus that distance, within the day (5184000).
+bool ZoneEnvironment::fork_clock(ZoneEnvironment &env, uint32_t seconds, uint32_t milliseconds, int clock, int &result) {
+    if (milliseconds >= 1000 || clock < 0)
+        return false;
+    const uint32_t day_ms = (seconds % 3456) * 1000 + milliseconds, minute = day_ms / 2400;
+    const int start = int(minute * 3600), stock = start + int(((day_ms % 2400) / 60) * 60);
+    const auto check = [&](ForkClock &g, int distance) {
+        if (distance != g.distance) { g.distance = distance; g.minute = minute; g.held = false; }
+        else if (minute != g.minute) g.held = true;
+        return g.held;
+    };
+    const bool by_stock = check(env.fork_stock_, clock - stock), by_minute = check(env.fork_minute_, clock - start);
+    const int distance = by_minute ? env.fork_minute_.distance : env.fork_stock_.distance;
+    const int state = by_stock || by_minute ? 1 : 0;
+    if (state != env.fork_state_ && env.fork_said_ < 8) {   // (each change, the first eight)
+        env.fork_state_ = state, ++env.fork_said_;
+        log("native: sun and moon clock (fork): the zone's clock %d, the stock value %d (%+d), the minute's start %d (%+d): %s",
+            clock, stock, clock - stock, start, clock - start, by_minute ? "smoothed by the minute's distance" :
+            by_stock ? "smoothed by the stock distance" : "passed through (no steady distance yet)");
+    }
+    if (!by_stock && !by_minute)
+        return false;
+    result = (int(day_ms * 3 / 2) + distance) % 5184000;
+    if (result < 0) result += 5184000;
+    return true;
+}
+
 void __fastcall ZoneEnvironment::celestial_hook(uintptr_t self, void *, int clock) {
     using Update = void (__thiscall *)(uintptr_t, int);
     auto *env = active_;
@@ -236,7 +265,17 @@ void __fastcall ZoneEnvironment::celestial_hook(uintptr_t self, void *, int cloc
             used = env->staged_ >= 0 ? env->staged_ : corrected;
             if (env->celestial_on_) ++f.smoothed;
         } else if (env->celestial_on_) {
-            ++f.passed;
+            // A's fork: smoothed too where the zone's clock keeps a steady distance from the stock value (seen in Escha
+            // Zi'Tah, where every call passed through and its trees' shadows stepped each game minute); a cutscene's held
+            // time drifts from both and passes.
+            int smooth = 0;
+            if (zone && *reinterpret_cast<const int32_t *>(zone + c.fixed) < 0 &&
+                fork_clock(*env, seconds, milliseconds, clock, smooth)) {
+                used = env->staged_ >= 0 ? env->staged_ : smooth;
+                ++f.smoothed;
+            } else {
+                ++f.passed;
+            }
         }
     }
     f.used = used;

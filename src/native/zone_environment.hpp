@@ -74,6 +74,7 @@ private:
     using SetTransform = HRESULT (__thiscall *)(uintptr_t, DWORD, const D3DMATRIX *);
     static HRESULT __fastcall projection_hook(uintptr_t wrapper, void *, DWORD state, const D3DMATRIX *matrix);
     static void __fastcall celestial_hook(uintptr_t self, void *, int clock);
+    static bool fork_clock(ZoneEnvironment &env, uint32_t seconds, uint32_t milliseconds, int clock, int &result);
     static void __fastcall clock_reader_hook(uintptr_t self, void *, int *out);
     static void producer_hook();
 
@@ -95,6 +96,12 @@ private:
     CelestialFrame celestial_frame_{}, window_{}, recent_{};
     unsigned window_frames_ = 0;
     uint64_t celestial_calls_ = 0, celestial_smoothed_ = 0, celestial_passed_ = 0;
+    // A's fork: a zone whose clock is not the stock conversion's but keeps a steady distance from it, or from the minute's
+    // start (fork_clock in zone_environment.cpp): each guess's distance, the game minute it was first seen in, and
+    // whether it has held across a minute's turn; how many of these the log has had.
+    struct ForkClock { int distance = 0x7fffffff; uint32_t minute = 0; bool held = false; };
+    ForkClock fork_stock_{}, fork_minute_{};
+    int fork_said_ = 0, fork_state_ = -1;   // (lines logged; last: 0 passed, 1 smoothed)
     PlayerPresence player_{};
     uint32_t position_slot_ = 0;
     uintptr_t position_getter_ = 0;
