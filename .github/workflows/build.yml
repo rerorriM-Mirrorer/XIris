@@ -56,10 +56,27 @@ jobs:
         shell: pwsh
         run: scripts/Package.ps1 -Version '${{ steps.name.outputs.version }}' -ShaderCache '${{ steps.cache.outputs.path }}' -Config RelWithDebInfo
 
+      # A's layout (2026-12-13): the package as her FFXI folder, to unzip over it (beside the FFXI folder, so FFXI merges):
+      # FFXI\SquareEnix\PlayOnlineViewer\d3d8.dll and xiris\, FFXI\Windower\addons\xiris\xiris.lua. README, CHANGELOG
+      # and licenses go in xiris\docs. (Ashita's add-on is left out: A plays with Windower.)
+      - name: Lay out as the FFXI folder
+        shell: pwsh
+        run: |
+          $from = "build/package/XIris-${{ steps.name.outputs.version }}"
+          $pol = "build/ffxi/FFXI/SquareEnix/PlayOnlineViewer"
+          $addon = "build/ffxi/FFXI/Windower/addons/xiris"
+          New-Item -ItemType Directory -Force $pol, $addon, "$pol/xiris/docs" | Out-Null
+          Copy-Item "$from/d3d8.dll" $pol
+          Copy-Item "$from/xiris" $pol -Recurse
+          Copy-Item "$from/windower/xiris/xiris.lua" $addon
+          Copy-Item "$from/README.md", "$from/CHANGELOG.md" "$pol/xiris/docs"
+          Copy-Item "$from/licenses" "$pol/xiris/docs" -Recurse
+          Get-ChildItem -Recurse -File build/ffxi | ForEach-Object { $_.FullName.Substring((Resolve-Path build/ffxi).Path.Length + 1) }
+
       - name: Upload the package
         uses: actions/upload-artifact@v4
         with:
-          name: XIris-${{ steps.name.outputs.version }}
-          path: build/package/XIris-${{ steps.name.outputs.version }}/
+          name: XIris-${{ steps.name.outputs.version }}-FFXI
+          path: build/ffxi/
           if-no-files-found: error
           retention-days: 30
