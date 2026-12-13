@@ -8,7 +8,8 @@
 - Changes: upstream's Effect Lighting (Customize window, kinds, whose), weapon glows, crafting, HDR/DLSS 5 trials, xiris folder layout, settings table, helper with the game, memory/speed. Fork kept on My Lights: settings as kLookSettings rows (words in fork_option); Spell Light Fade rebuilt on Effect Lighting (kind bits, emote peak kept; faded lights have no own body); personal light falls back on upstream's local player reader (player_id_ gone); Row::step gone.
 - Found (Verified in code): Slot.small_soft sat after the bodies, but look_link.cpp copies a slot only up to its last body in use, so small shadows' softness never reached the helper (A: no change). Now before the lamps; protocol 59.
 - Checks: CI build + package (Verified). Nothing seen in game yet.
-- Pending: A's test — settings kept; My Lights tab; Effect Lighting with spell fade; casting glow beside the casting circle; pets arriving vs named lights; small softness (helper log line); personal light intensity.
+- 2e5ee08 (CI 49116063845 green): facing (add-on who line + facings; Offset From Camera/Facing for personal and target; sign learned from walking), Target Body Light (target2*), named lights scan every 0.5 s, freed-texture burst log ("native: textures freed: …"). No crash record in A's uploaded logs (all end normally; Inferred: the crashed sessions' logs were overwritten by restarts).
+- Pending: A's test — facing (log "facing: forward taken as …" if the sign flips), body light; settings kept; My Lights tab; Effect Lighting with spell fade; casting glow beside the casting circle; pets arriving vs named lights; small softness (helper log line); personal light intensity.
 
 ---
 
