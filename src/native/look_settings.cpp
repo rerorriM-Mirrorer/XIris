@@ -410,8 +410,9 @@ bool fork_option(int n, const char *verb, const char *word, const char *count, L
 
 bool look_apply_command(LookOptions &o, const char *line) {
     if (!line || strnlen(line, 256) == 256) return false;
-    char verb[16]{}, word[16]{}, count[16]{}, value[16]{}, extra[2]{};
-    const int n = std::sscanf(line, "%15s %15s %15s %15s %1s", verb, word, count, value, extra);
+    // (A's fork: 32 wide: "personalstrength", 16 letters, was cut to 15 and never matched)
+    char verb[32]{}, word[32]{}, count[32]{}, value[32]{}, extra[2]{};
+    const int n = std::sscanf(line, "%31s %31s %31s %31s %1s", verb, word, count, value, extra);
     LookOptions next = o;
     bool ok = false;
     if (fork_option(n, verb, word, count, next, ok)) {   // (A's fork's words first)
@@ -921,6 +922,11 @@ std::string look_describe(const LookOptions &o) {
         if (o.spell_fade > 0) {   // (A's fork)
             char text[64];
             snprintf(text, sizeof text, ", spells' light fading over %.2f s", double(o.spell_fade));
+            s += text;
+        }
+        if (o.small_soft > 0) {   // (A's fork)
+            char text[64];
+            snprintf(text, sizeof text, ", small shadows softened (%.2f units)", double(o.small_soft));
             s += text;
         }
         if (o.lamps_place || o.lamps_add) {   // which glowing things count as lamps

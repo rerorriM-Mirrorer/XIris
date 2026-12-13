@@ -3221,7 +3221,8 @@ bool look_sun_frame(const SceneRegistry &scene,const DirectX::XMFLOAT3 &eye,cons
     look_shape_sun(d,own_state==SunOwnOn,eye,scene.epoch,look_used_.bounce_ours ? 1.f-cave_share_ : 1.f,blend);
     {   // darker nights: outdoors (the game's word, or the zone's light on the arc), with our own light; lamps keep theirs
         const auto &arc=environment_.celestial_frame();
-        if (arc.calls && arc.used>=0) night_clock_=arc.used;
+        // (A's fork: a zone with a fixed time, as Escha Zi'Tah's 10:00, keeps it: the game's light there never moves)
+        if (arc.calls && arc.used>=0) night_clock_=arc.fixed>=0 ? arc.fixed : arc.used;
         const float dark=(marked || d.z==0.f) && own_state==SunOwnOn && night_clock_>=0 ?
             look_used_.night*look_night_share(float(night_clock_%5184000)/3600.f)*(1.f-cave_share_) : 0.f;
         night_ambient_=1.f-0.75f*dark; night_moon_=1.f-0.35f*dark;

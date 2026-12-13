@@ -22,6 +22,7 @@ struct ZoneLight {
 // was on (the guard failed: not the ordinary clock, or the zone's fixed time).
 struct CelestialFrame {
     int in = 0, used = 0;
+    int fixed = -1;   // A's fork: the zone's fixed time, which the routine uses instead (-1: none; Escha zones: 10:00)
     uint32_t calls = 0, smoothed = 0, passed = 0;
 };
 

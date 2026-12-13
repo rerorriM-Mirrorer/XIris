@@ -1580,6 +1580,22 @@ bool Helper::sun_pass(ID3D12GraphicsCommandList2 *list, Opened &g, const Slot &s
         const float floor_units = slot.small_soft / j.gate[1];
         j.gate[0] = -(floor_units < 400.f ? floor_units : 400.f);
     }
+    {   // A's fork: what small shadows' softness does, each time it changes (the helper's log)
+        static float said = -2.f;
+        const float now = soft && slot.small_soft > 0.f ? j.gate[0] : -1.f;
+        if (log_ && std::fabs(now - said) > 0.01f) {
+            if (slot.small_soft <= 0.f)
+                std::fprintf(log_, "look: small shadows' softness off\n");
+            else if (!soft)
+                std::fprintf(log_, "look: small shadows' softness %.2f units, but no soft edges now (own light %u, size %.2f degrees, view %u)\n",
+                             slot.small_soft, unsigned(slot.sun_own), slot.sun_soft, unsigned(j.casters[2]));
+            else
+                std::fprintf(log_, "look: small shadows' softness %.2f units: bodies and cards count at least %.1f units away (gate %.4f)\n",
+                             slot.small_soft, -j.gate[0], j.gate[1]);
+            std::fflush(log_);
+            said = now;
+        }
+    }
     // A plant's shadow on its own cards, left out by this much (our own light only: the exact point comes from its surface).
     j.self_pass = slot.sun_own && slot.plant_pass > 0.f ? (slot.plant_pass < 1.f ? slot.plant_pass : 1.f) : 0.f;
     // Lens-edge lighting (VR): the sun's, lamps' and contact shading's rays where their filter fills the pixels between,

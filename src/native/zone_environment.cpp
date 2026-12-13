@@ -284,6 +284,11 @@ void __fastcall ZoneEnvironment::celestial_hook(uintptr_t self, void *, int cloc
         }
     }
     f.used = used;
+    {   // A's fork: the zone's fixed time, for XIris's own clock (darker nights, the moon, seasons: look_helper.inl)
+        const auto zone = *reinterpret_cast<const uintptr_t *>(c.zone);
+        f.fixed = zone ? *reinterpret_cast<const int32_t *>(zone + c.fixed) : -1;
+        if (f.fixed < 0) f.fixed = -1;
+    }
     // The stock routine still owns orbit, sun/moon choice, tilt, cutscene
     // overrides and directional-light interpolation. No global time is written.
     reinterpret_cast<Update>(c.update)(self, used);
