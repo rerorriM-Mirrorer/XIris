@@ -556,12 +556,12 @@ std::vector<Row> mine(const C &c) {
         toggle("personal", "Personal Light", "A small lamp that follows your character and lights what is around you, with "
             "shadows, like a lantern you carry. Off at first.").indent(1).off(off),
         slider("personal_strength", "Personal Light Intensity", 0, 300, PCT, 100, "How bright it is. 100%: about as bright as "
-            "a spell's light up close.").indent(2).off(off || !c.on("personal")).step(10),
+            "a spell's light up close.").indent(2).off(off || !c.on("personal")),
         slider("personal_reach", "Personal Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
-            .indent(2).off(off || !c.on("personal")).step(0.5),
+            .indent(2).off(off || !c.on("personal")),
         slider("personal_height", "Personal Light Height", 0.5, 4, "%.2f units", 1, "How far above your feet it hangs. About "
             "3: just over your head, like a lantern held high; lower: at the chest or the hand.")
-            .indent(2).off(off || !c.on("personal")).step(0.25),
+            .indent(2).off(off || !c.on("personal")),
         choice("personal_colour", "Personal Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
             { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
             .indent(2).off(off || !c.on("personal")),
@@ -569,32 +569,32 @@ std::vector<Row> mine(const C &c) {
             "When it is lit. It fades in and out with dusk and dawn. Dark zones: dungeons, caves and indoor zones, wherever "
             "the game draws no sky.").indent(2).off(off || !c.on("personal")),
         slider("personal_flicker", "Personal Light Flicker", 0, 100, PCT, 100, "How much it wavers, as a candle flame does. "
-            "0%: steady.").indent(2).off(off || !c.on("personal")).step(5),
+            "0%: steady.").indent(2).off(off || !c.on("personal")),
         toggle("named", "Named Lights", "Lights on things named in xiris\\named-lights.txt beside XIris: portals, avatars, "
             "monsters. Edit that list to add your own (a name, a colour, intensity, range, height); XIris reads it again "
             "within a few seconds.").indent(1).off(off),
         toggle("target", "Target Light", "A small light at the feet of whatever you target, lighting the ground around it. "
             "It goes when you have no target. Off at first.").indent(1).off(off),
         slider("target_strength", "Target Light Intensity", 0, 300, PCT, 100, "How bright it is.")
-            .indent(2).off(off || !c.on("target")).step(10),
+            .indent(2).off(off || !c.on("target")),
         slider("target_reach", "Target Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
-            .indent(2).off(off || !c.on("target")).step(0.5),
+            .indent(2).off(off || !c.on("target")),
         slider("target_height", "Target Light Height", 0, 3, "%.2f units", 1, "How far above the target's feet it sits.")
-            .indent(2).off(off || !c.on("target")).step(0.25),
+            .indent(2).off(off || !c.on("target")),
         choice("target_colour", "Target Light Colour", { { 0, "Lantern" }, { 1, "Candle" }, { 2, "Soft White" },
             { 3, "Moonlight" }, { 4, "Crystal" }, { 5, "Rose" } }, "The colour of its light.")
             .indent(2).off(off || !c.on("target")),
         slider("target_glide_speed", "Target Light Glide Speed", 10, 100, PCT, 250, "How quickly it glides to a new target. "
-            "100%: almost at once.").indent(2).off(off || !c.on("target") || !c.on("target_glide")).step(5),
+            "100%: almost at once.").indent(2).off(off || !c.on("target") || !c.on("target_glide")),
         choice("target_glide", "Target Light Moves", { { 0, "Fade Across" }, { 1, "Glide Across" } }, "To a new target: fade "
             "out and in again there, or glide over to it.").indent(2).off(off || !c.on("target")),
         slider("spell_fade", "Spell Light Fade", 0, 5, "%.2f s", 1, "How long a spell's light takes to fade once its effect "
-            "is gone. 0: it stops with the effect.").indent(2).off(off || !c.on("effect_light")).step(0.1),   // (A's fork)
+            "is gone. 0: it stops with the effect.").indent(2).off(off || !c.on("effect_light")),   // (A's fork)
         slider("cast_light", "Casting Glow", 0, 300, PCT, 100, "A soft glow at whoever is casting, in the colour of the "
             "magic's type: white, black, summoning, ninjutsu, songs, blue, geomancy, trusts. Needs the Windower add-on. 0%: none.")
-            .indent(1).off(off).step(5),   // (A's fork)
+            .indent(1).off(off),   // (A's fork)
         slider("cast_reach", "Casting Glow Range", 2, 10, "%.1f units", 1, "How far a casting glow carries.")
-            .indent(2).off(off || c.num("cast_light") == 0).step(0.5),
+            .indent(2).off(off || c.num("cast_light") == 0),
         toggle("cast_self", "Casting Glow: You", "Your own casting.").indent(2).off(off || c.num("cast_light") == 0),
         toggle("cast_party", "Casting Glow: Party", "Your party's and alliance's casting.").indent(2).off(off || c.num("cast_light") == 0),
         toggle("cast_others", "Casting Glow: Other Players", "Other players' casting.").indent(2).off(off || c.num("cast_light") == 0),
@@ -606,23 +606,23 @@ std::vector<Row> mine(const C &c) {
             "days, about two weeks of ours): the noon sun straight overhead at midsummer (6/21), leaning farthest south at "
             "midwinter (12/21), the moon the other way. Replaces Sun & Moon Path Tilt while on.").indent(1),   // (A's fork)
         slider("season_tilt", "Midwinter Tilt", 0, 45, "%.0f degrees", 1, "How far the sun leans south at midwinter (the moon at "
-            "midsummer).").indent(2).off(!c.on("seasons")).step(1),
+            "midsummer).").indent(2).off(!c.on("seasons")),
         slider("moon_phase", "Moon Phases", 0, 100, PCT, 100, "How much dimmer the moonlight is at the new moon than at the full. "
-            "Needs the Windower add-on. 0%: the same every night.").indent(1).step(5),
+            "Needs the Windower add-on. 0%: the same every night.").indent(1),
         slider("small_soft", "Small Shadow Softness", 0, 100, PCT, 200, "Softens the edges of the sun's and moon's shadows cast "
             "by characters, grass and small plants, which stand so close to the ground that the sun's size alone leaves them "
             "almost sharp. 100%: edges half a unit wide, whatever the sun's size. Lamps' shadows keep their lamp's own softness. "
-            "0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")).step(5),   // (A's fork)
+            "0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")),   // (A's fork)
         // Toward the camera: each light moved from where it is along the ground toward the camera (or away, below 0), at
         // the same height, so it lights the side of its character you see.
         slider("personal_toward", "Personal Light Toward Camera", -4, 4, "%.2f units", 1, "Moves the light toward the camera "
             "(or away from it, below 0) along the ground, at the same height, so it lights the side of your character you "
-            "see. 0: over your character.").indent(2).off(off || !c.on("personal")).step(0.25),
+            "see. 0: over your character.").indent(2).off(off || !c.on("personal")),
         slider("target_toward", "Target Light Toward Camera", -4, 4, "%.2f units", 1, "Moves the light toward the camera "
-            "(or away, below 0), at the same height. 0: at your target's feet.").indent(2).off(off || !c.on("target")).step(0.25),
+            "(or away, below 0), at the same height. 0: at your target's feet.").indent(2).off(off || !c.on("target")),
         slider("cast_toward", "Casting Glow Toward Camera", -4, 4, "%.2f units", 1, "Moves each casting glow toward the camera "
             "(or away, below 0), at the same height, so it lights the caster's side you see. 0: at the caster.")
-            .indent(2).off(off || c.num("cast_light") == 0).step(0.25),
+            .indent(2).off(off || c.num("cast_light") == 0),
     };
 }
 

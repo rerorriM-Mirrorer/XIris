@@ -681,10 +681,9 @@ uint32_t effect_own_said_=0; uint64_t effect_own_said_at_=0;
 bool self_at(DirectX::XMFLOAT3 &at) const {
     uint32_t self=0,self_index=0,target=0,target_index=0;
     if (look_who(self,self_index,target,target_index)) return entity_feet(self_index,self,at);
-    if (!player_id_ || !scenery_) return false;
-    for (const auto &[key,o]:scenery_->registry.actor_objects)
-        if (o && o->entity_id==player_id_ && o->transform_frame && std::isfinite(o->origin.x)) { at=o->origin; return true; }
-    return false;
+    // (else upstream's own reader of your character: the control handle, kept by your server id)
+    if (!environment_installed_ || environment_.local_index()==UINT32_MAX) return false;
+    return entity_feet(environment_.local_index(),environment_.local_id(),at);
 }
 bool self_missed_said_=false;
 void self_missed() {   // once: why your character was not found (for A's log)
@@ -694,10 +693,10 @@ void self_missed() {   // once: why your character was not found (for A's log)
     if (scenery_) for (const auto &[key,o]:scenery_->registry.actor_objects) {
         if (!o) continue;
         ++characters;
-        if ((o->entity_id&0x3fffffff)==player_id_) ++same, status=int(o->status), hidden=o->hidden, moved=o->transform_frame;
+        if ((o->entity_id&0x3fffffff)==environment_.local_id()) ++same, status=int(o->status), hidden=o->hidden, moved=o->transform_frame;
     }
     log("native: personal light: your character not found among XIris's characters (your id 0x%x, %zu characters, %zu with your id: status %d hidden %d position frame %llu)",
-        player_id_,characters,same,status,hidden,static_cast<unsigned long long>(moved));
+        environment_.local_id(),characters,same,status,hidden,static_cast<unsigned long long>(moved));
 }
 // A's fork: the game draws no sky here, or has not for kDarkAfter seconds: a dungeon, a cave or an indoor zone, even one
 // whose light still follows the sun's arc (Palborough Mines). Counted in frames of the slot, about 60 a second.

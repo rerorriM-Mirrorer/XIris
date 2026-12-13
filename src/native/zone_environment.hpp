@@ -72,6 +72,7 @@ public:
     // cutscene help and the spell lights all go by it. `local_index`: the last found, UINT32_MAX before any.
     uintptr_t local_entity(uint32_t *index = nullptr);
     uint32_t local_index() const { return local_id_ ? local_index_ : UINT32_MAX; }
+    uint32_t local_id() const { return local_id_; }   // (A's fork: the personal light's fallback)
     bool enable_position();
 
 private:

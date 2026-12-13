@@ -373,8 +373,6 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
     const int n = std::sscanf(line, "%31s %31s %31s %31s %1s", verb, word, count, value, extra);
     LookOptions next = o;
     bool ok = false;
-    if (fork_option(n, verb, word, count, next, ok)) {   // (A's fork's words first: My Lights)
-    } else
     // A setting as the table types it (its words, then a switch's word or a number in its range); the others below.
     const LookSetting *row = nullptr;
     if (n == 2 || n == 3) {
@@ -382,7 +380,8 @@ bool look_apply_command(LookOptions &o, const char *line, bool rays) {
         for (const LookSetting &k : kLookSettings)
             if (k.command && !k.own_command && words == k.command) row = &k;
     }
-    if (row) {
+    if (fork_option(n, verb, word, count, next, ok)) {   // (A's fork's words first: My Lights)
+    } else if (row) {
         const char *arg = n == 2 ? word : count;
         ok = row->off ? flag(arg, row->off, row->on, next.*row->u) : setting_number(arg, *row, next.*row->f);
     } else if (n == 1) {
