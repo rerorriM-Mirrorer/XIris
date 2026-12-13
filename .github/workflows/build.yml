@@ -65,9 +65,10 @@ jobs:
           $from = "build/package/XIris-${{ steps.name.outputs.version }}"
           $pol = "build/ffxi/FFXI/SquareEnix/PlayOnlineViewer"
           $addon = "build/ffxi/FFXI/Windower/addons/xiris"
-          New-Item -ItemType Directory -Force $pol, $addon, "$pol/xiris/docs" | Out-Null
+          New-Item -ItemType Directory -Force $pol, $addon | Out-Null
           Copy-Item "$from/d3d8.dll" $pol
           Copy-Item "$from/xiris" $pol -Recurse
+          New-Item -ItemType Directory -Force "$pol/xiris/docs" | Out-Null
           Copy-Item "$from/windower/xiris/xiris.lua" $addon
           Copy-Item "$from/README.md", "$from/CHANGELOG.md" "$pol/xiris/docs"
           Copy-Item "$from/licenses" "$pol/xiris/docs" -Recurse
