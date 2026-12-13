@@ -610,6 +610,7 @@ namespace xi12::native
 	Texture8::Texture8(Device *d) : device(d) {}
 	Texture8::~Texture8()
 	{
+		if (device) note_texture_freed(device);   // (A's fork: log a burst, an add-on unloading)
 		for (Surface8 *s : surfaces)
 			if (s)
 			{

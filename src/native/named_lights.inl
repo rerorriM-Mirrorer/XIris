@@ -4,13 +4,13 @@
 // then its colour (a palette name below or #RRGGBB), intensity in percent, range in units and height over its feet in
 // units. Names match any letter case, and every one of that name around (everyone's Ifrit). Lines starting # are notes.
 //
-// Which: every kNamedScanEvery frames the game's roster (the player presence's entries, the same list the scene reads)
+// Which: every kNamedScanEvery seconds the game's roster (the player presence's entries, the same list the scene reads)
 // is walked; an entity counts while it is valid (its flags' valid bit), has a server id and is not invisible (the entity
 // layout's invisible word, bit 64, as scene_registry.cpp reads it). Its name: 0x7C into the entity (resources.cpp's
 // label layout). Its place: the entity's logical position (scene_registry.cpp's entity_layout.position: its feet). Of
 // those matching, the kNamedMost nearest within kNamedNear units of your character are lit; each eases in and out
 // (kNamedEase a frame) as it starts or stops being lit. Handed over as a spell's light (kind 3), like the fork's others.
-static constexpr uint64_t kNamedScanEvery = 15;   // frames between walks of the roster
+static constexpr double kNamedScanEvery = 0.5;   // seconds between walks of the roster (twice a second; was 15 frames)
 static constexpr size_t kNamedMost = 16;          // at most this many named lights at once, the nearest
 static constexpr float kNamedNear = 60.f;         // units from your character
 static constexpr float kNamedEase = 0.08f;        // share of the way to its new strength a frame
@@ -25,6 +25,58 @@ DirectX::XMFLOAT3 toward_eye(const DirectX::XMFLOAT3 &at,float by) const {
     const float move=(std::min)(by,0.9f*length);
     return {at.x+dx/length*move,at.y,at.z+dz/length*move};
 }
+// A's fork: facing. The Windower add-on sends your facing and your target's (look_facing, Windower's mob.facing, every
+// tenth of a second at most, in steps of about 3 degrees); each light eases toward its facing over kFacingEase seconds
+// (so a quick turn swings the light round, a little behind). Forward along the ground is (cos f, 0, s sin f): Windower's
+// angle against the renderer's axes; s starts at kFacingSign and is learned from your own walking (facing_learn: you
+// walk the way you face), once kFacingVotes steps more agree with the other sign than with this one.
+static constexpr float kFacingEase = 0.25f;     // seconds to most of the way round
+static constexpr int kFacingSign = -1, kFacingVotes = 12;
+static constexpr float kFacingStep = 0.4f;      // units walked between two of facing_learn's looks
+float facing_self_=0.f,facing_target_=0.f; bool facing_ok_=false,facing_self_set_=false,facing_target_set_=false; uint32_t facing_target_id_=0;
+int facing_sign_=kFacingSign,facing_votes_=0; DirectX::XMFLOAT3 facing_walk_{}; bool facing_walk_set_=false;
+static float ease_angle(float now,float want,float k) {
+    float d=std::fmod(want-now,6.2831853f);
+    if (d>3.14159265f) d-=6.2831853f; else if (d<-3.14159265f) d+=6.2831853f;
+    return now+d*k;
+}
+// Your facing and your target's, eased; false without the add-on's word. Snaps on a new target.
+bool facing_now(float &self,float &target,uint32_t target_id) {
+    float s=0,t=0;
+    if (!look_facing(s,t)) return false;
+    const float k=1.f-std::exp(-light_dt_/kFacingEase);
+    facing_self_=facing_self_set_ ? ease_angle(facing_self_,s,k) : s, facing_self_set_=true;
+    if (!facing_target_set_ || target_id!=facing_target_id_) facing_target_=t, facing_target_set_=true, facing_target_id_=target_id;
+    else facing_target_=ease_angle(facing_target_,t,k);
+    self=facing_self_, target=facing_target_;
+    return true;
+}
+DirectX::XMFLOAT3 facing_forward(float f) const { return {std::cos(f),0.f,float(facing_sign_)*std::sin(f)}; }
+// Learns the sign from your feet: each kFacingStep units walked, the step against forward by both signs; a vote for the
+// one that agrees better. (Walking backwards, rare, votes wrong; a dozen more for the other sign are needed to switch.)
+void facing_learn(const DirectX::XMFLOAT3 &feet) {
+    float s=0,t=0;
+    if (!look_facing(s,t)) return;
+    if (!facing_walk_set_) { facing_walk_=feet, facing_walk_set_=true; return; }
+    const float dx=feet.x-facing_walk_.x,dz=feet.z-facing_walk_.z,step=std::sqrt(dx*dx+dz*dz);
+    if (step<kFacingStep) return;
+    facing_walk_=feet;
+    if (step>5.f) return;   // (a warp, not a step)
+    const float along=(dx*std::cos(s)+dz*float(facing_sign_)*std::sin(s))/step;
+    const float other=(dx*std::cos(s)-dz*float(facing_sign_)*std::sin(s))/step;
+    if (other>along+0.5f) ++facing_votes_; else if (along>other+0.5f) facing_votes_=(std::max)(0,facing_votes_-1);
+    if (facing_votes_>=kFacingVotes) {
+        facing_sign_=-facing_sign_, facing_votes_=0;
+        log("native: facing: forward taken as (cos f, %d sin f) from your walking",facing_sign_);
+    }
+}
+// A light's place: `at` moved `by` units toward the camera (place 0), or along `facing` (place 1, in front; below 0
+// behind), at its own height. Facing unknown (no add-on word): toward the camera.
+DirectX::XMFLOAT3 light_place(const DirectX::XMFLOAT3 &at,float by,uint32_t place,bool faced,float facing) const {
+    if (place!=1 || !faced || by==0.f) return toward_eye(at,by);
+    const auto f=facing_forward(facing);
+    return {at.x+f.x*by,at.y,at.z+f.z*by};
+}
 struct NamedColour { const char *name; float rgb[3]; };
 static constexpr NamedColour kNamedPalette[] = {
     {"lantern", {1.00f, 0.72f, 0.42f}}, {"candle", {1.00f, 0.55f, 0.25f}}, {"white", {1.00f, 0.95f, 0.86f}},
@@ -38,7 +90,7 @@ struct NamedRule { std::string name; bool prefix=false; float colour[3]{}; float
 struct NamedLit { uintptr_t entity=0; uint32_t id=0; uint16_t rule=0; float gain=0.f; bool wanted=false; float at[3]{}; bool placed=false; };
 std::vector<NamedRule> named_rules_;
 std::vector<NamedLit> named_lit_;
-uint64_t named_scanned_=0;
+double named_scanned_=-1;
 ULONGLONG named_checked_=0;
 FILETIME named_written_{};
 bool named_said_=false;
@@ -178,8 +230,8 @@ void named_lights_slot(look::Slot &slot) {
     DirectX::XMFLOAT3 me{};
     const bool placed=self_at(me) || (light_centre_player_ && (me=light_centre_,true));
     const auto *entries=reinterpret_cast<const uintptr_t *>(p.entries);
-    if (!named_scanned_ || r_.frame>=named_scanned_+kNamedScanEvery) {
-        named_scanned_=r_.frame;
+    if (named_scanned_<0 || light_clock_>=named_scanned_+kNamedScanEvery || light_clock_<named_scanned_) {
+        named_scanned_=light_clock_;
         struct Found { uintptr_t entity; uint32_t id; uint16_t rule; float d; };
         std::vector<Found> found;
         for (uint32_t i=0; i<p.limit; ++i) {

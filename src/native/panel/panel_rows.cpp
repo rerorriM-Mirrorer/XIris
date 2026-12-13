@@ -94,6 +94,10 @@ const std::unordered_map<std::string, Form> &commands() {
             { "named", cmd_switch("lamps named") }, { "target_glide_speed", cmd_number("lamps targetglide") },
             { "seasons", cmd_switch("sun seasons") }, { "season_tilt", cmd_number("sun seasontilt") }, { "moon_phase", cmd_number("sun moonphase") }, { "small_soft", cmd_number("sun smallsoft") },
             { "personal_toward", cmd_number("lamps personaltoward") }, { "target_toward", cmd_number("lamps targettoward") },
+        { "personal_place", cmd_number("lamps personalplace") }, { "target_place", cmd_number("lamps targetplace") },
+        { "target2", cmd_switch("lamps target2") }, { "target2_place", cmd_number("lamps target2place") },
+        { "target2_strength", cmd_number("lamps target2strength") }, { "target2_reach", cmd_number("lamps target2reach") },
+        { "target2_height", cmd_number("lamps target2height") }, { "target2_toward", cmd_number("lamps target2toward") },
             { "cast_toward", cmd_number("lamps casttoward") },
             { "cast_light", cmd_number("lamps cast") }, { "cast_reach", cmd_number("lamps castreach") }, { "cast_self", cmd_switch("lamps castself") },
             { "cast_party", cmd_switch("lamps castparty") }, { "cast_others", cmd_switch("lamps castothers") },
@@ -615,11 +619,32 @@ std::vector<Row> mine(const C &c) {
             "0%: as the sun's size makes them.").indent(2).off(!c.on("sun_soft")),   // (A's fork)
         // Toward the camera: each light moved from where it is along the ground toward the camera (or away, below 0), at
         // the same height, so it lights the side of its character you see.
-        slider("personal_toward", "Personal Light Toward Camera", -4, 4, "%.2f units", 1, "Moves the light toward the camera "
-            "(or away from it, below 0) along the ground, at the same height, so it lights the side of your character you "
-            "see. 0: over your character.").indent(2).off(off || !c.on("personal")),
-        slider("target_toward", "Target Light Toward Camera", -4, 4, "%.2f units", 1, "Moves the light toward the camera "
-            "(or away, below 0), at the same height. 0: at your target's feet.").indent(2).off(off || !c.on("target")),
+        choice("personal_place", "Personal Light Offset From", { { 0, "Camera" }, { 1, "Facing" } }, "What the offset below "
+            "is measured from: toward the camera, or in front of your character the way you face (it swings round a "
+            "moment after you turn). Facing needs the Windower add-on of this build.").indent(2).off(off || !c.on("personal")),
+        slider("personal_toward", "Personal Light Offset", -4, 4, "%.2f units", 1, "Moves the light along the ground at the "
+            "same height: toward the camera, or in front of you with Facing. Below 0: away from the camera, or behind you. "
+            "0: over your character.").indent(2).off(off || !c.on("personal")),
+        choice("target_place", "Target Light Offset From", { { 0, "Camera" }, { 1, "Facing" } }, "What the offset below is "
+            "measured from: toward the camera, or in front of your target the way it faces.").indent(2).off(off || !c.on("target")),
+        slider("target_toward", "Target Light Offset", -4, 4, "%.2f units", 1, "Moves the light along the ground at the same "
+            "height: toward the camera, or in front of your target with Facing. Below 0: away, or behind. 0: at its feet.")
+            .indent(2).off(off || !c.on("target")),
+        toggle("target2", "Target Body Light", "A second light at your target, apart from the one at its feet, to light its "
+            "body: its own height, strength and place. It comes and goes, glides and takes its colour with the Target Light.")
+            .indent(1).off(off || !c.on("target")),
+        slider("target2_strength", "Body Light Intensity", 0, 300, PCT, 100, "How bright it is.")
+            .indent(2).off(off || !c.on("target") || !c.on("target2")),
+        slider("target2_reach", "Body Light Range", 2, 15, "%.1f units", 1, "How far its light carries.")
+            .indent(2).off(off || !c.on("target") || !c.on("target2")),
+        slider("target2_height", "Body Light Height", 0, 4, "%.2f units", 1, "How far above the target's feet it sits.")
+            .indent(2).off(off || !c.on("target") || !c.on("target2")),
+        choice("target2_place", "Body Light Offset From", { { 0, "Camera" }, { 1, "Facing" } }, "What the offset below is "
+            "measured from: toward the camera, or in front of your target the way it faces.")
+            .indent(2).off(off || !c.on("target") || !c.on("target2")),
+        slider("target2_toward", "Body Light Offset", -4, 4, "%.2f units", 1, "Moves it along the ground at its height: toward "
+            "the camera, or in front of your target with Facing. Below 0: away, or behind.")
+            .indent(2).off(off || !c.on("target") || !c.on("target2")),
         slider("cast_toward", "Casting Glow Toward Camera", -4, 4, "%.2f units", 1, "Moves each casting glow toward the camera "
             "(or away, below 0), at the same height, so it lights the caster's side you see. 0: at the caster.")
             .indent(2).off(off || c.num("cast_light") == 0),
@@ -946,11 +971,13 @@ const std::unordered_map<std::string, std::vector<Section>> &layouts() {
                           ">dlss5_automask", ">>dlss5_skin", ">dlss5_mix", ">>dlss5_keep", ">>dlss5_colors", ">>dlss5_brighten", ">>dlss5_darken",
                           ">>dlss5_characters", ">>dlss5_effects", ">>dlss5_sky", ">>dlss5_lights", ">dlss5_compare" }, nullptr } } },
         { "mylights", {   // (A's fork: its own tab; mine())
-            { "Personal Light", { "personal", ">personal_strength", ">personal_reach", ">personal_height", ">personal_toward",
+            { "Personal Light", { "personal", ">personal_strength", ">personal_reach", ">personal_height", ">personal_place", ">personal_toward",
                                   ">personal_colour", ">personal_when", ">personal_flicker" },
               "A lantern that follows you. Needs Ray-Traced Lamps (Light tab)." },
-            { "Target Light", { "target", ">target_strength", ">target_reach", ">target_height", ">target_toward", ">target_colour",
-                                ">target_glide", ">target_glide_speed" }, nullptr },
+            { "Target Light", { "target", ">target_strength", ">target_reach", ">target_height", ">target_place", ">target_toward",
+                                ">target_colour", ">target_glide", ">target_glide_speed" }, nullptr },
+            { "Target Body Light", { "target2", ">target2_strength", ">target2_reach", ">target2_height", ">target2_place",
+                                     ">target2_toward" }, "A second light at your target, to light its body." },
             { "Casting Glow", { "cast_light", ">cast_reach", ">cast_toward", ">cast_self", ">cast_party", ">cast_others",
                                 ">cast_mobs_ours", ">cast_mobs_others" }, nullptr },
             { "Spell Fade & Named Lights", { "spell_fade", "named" }, nullptr },
@@ -1199,7 +1226,8 @@ const std::vector<std::string> &order() {
         "craft_light", "weapon_light", "emote_light", "effect_mine", "effect_players", "effect_others", "spell_reach", "spell_most", "personal_strength", "personal_reach", "personal_height",
         "personal_colour", "personal_when", "personal", "target_strength", "target_reach", "target_height", "target_colour", "target_glide",
         "target", "spell_fade", "personal_flicker", "named", "target_glide_speed", "seasons", "season_tilt", "moon_phase",
-        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "small_soft", "personal_toward", "target_toward", "cast_toward", "paint_shade", "air_fog", "streaks", "halos", "mist",
+        "cast_light", "cast_reach", "cast_self", "cast_party", "cast_others", "cast_mobs_ours", "cast_mobs_others", "small_soft", "personal_toward", "target_toward", "cast_toward",
+        "personal_place", "target_place", "target2", "target2_strength", "target2_reach", "target2_height", "target2_place", "target2_toward", "paint_shade", "air_fog", "streaks", "halos", "mist",
         "traced_surfaces", "traced_screen", "traced_water", "traced_regen", "material_maps", "ao", "shaft_strength", "shafts",
         "glows_still", "glows", "lamp_halos", "sun_own",
         "sun_strength", "sun_darkness", "sun_characters_shade", "sun", "upscaler", "dlss", "vr_dlss", "vr_edge", "vr_spacewarp", "vr_ahead", "framegen_by",

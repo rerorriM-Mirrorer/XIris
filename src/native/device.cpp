@@ -4093,6 +4093,20 @@ namespace xi12::native
 			// Submit internally so API hooks do not observe an extra game draw.
 			draw_up(D3DPT_TRIANGLELIST, count * 2, ui_vertices_.data(), 28);
 		}
+		static constexpr uint32_t kFreedMany = 32;
+		uint64_t freed_frame_ = 0; uint32_t freed_count_ = 0;
+		void note_texture_freed()
+		{
+			if (freed_frame_ != r_.frame) {
+				if (freed_count_ >= kFreedMany)
+					log("native: textures freed: %u in frame %llu (an add-on unloading?), %u UI quads waiting",
+						freed_count_, static_cast<unsigned long long>(freed_frame_), ui_count_);
+				freed_frame_ = r_.frame, freed_count_ = 0;
+			}
+			if (++freed_count_ == kFreedMany)
+				log("native: textures freed: %u so far in frame %llu, UI quads waiting %u", freed_count_,
+					static_cast<unsigned long long>(r_.frame), ui_count_);
+		}
 		void flush_ui_image(Image *image)
 		{
 			replay_flush();   // (spells' haze steps held: distort_replay.inl)
@@ -6464,6 +6478,10 @@ namespace xi12::native
 	};
 
 	void flush_ui_image(Device *d, Image *image) { d->flush_ui_image(image); }
+	// A's fork: textures freed, counted by frame. A frame that frees kFreedMany or more (an add-on unloading: Windower
+	// frees its images; Trust's unload crashed Cioara's game with the lighting on) gets a log line when it starts and its
+	// total when the next frame frees one, so a crash record that follows shows what came just before.
+	void note_texture_freed(Device *d) { d->note_texture_freed(); }
 	bool read_surface_pixels(Device *d, Surface8 *surface, std::vector<uint8_t> &pixels)
 	{
 		UINT w = 0, h = 0;

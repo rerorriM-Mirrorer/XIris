@@ -684,6 +684,7 @@ namespace xi12::native
 
 	// ---- device (device.cpp) ---------------------------------------------------------------------------------
 	void flush_ui_image(Device *d, Image *image);
+	void note_texture_freed(Device *d);   // (A's fork: many at once logged: an add-on unloading)
 	// A 32-bit picture that lives on the graphics card only, as the game knows its size: four bytes a pixel, rows top down.
 	bool read_surface_pixels(Device *d, Surface8 *surface, std::vector<uint8_t> &pixels);
 	void look_forget_image(Device *d, Image *image);   // a Stage 1 image is being destroyed

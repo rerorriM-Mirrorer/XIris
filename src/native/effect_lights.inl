@@ -736,7 +736,12 @@ void personal_light_slot(look::Slot &slot) {
     if (want==0.f && personal_gain_<0.002f) personal_gain_=0.f;
     if (personal_gain_<=0.f || !lamps || !placed) return;
     const float *colour=kPersonalColours[look_used_.personal_colour<PersonalColours ? look_used_.personal_colour : 0];
-    const DirectX::XMFLOAT3 at=toward_eye({feet.x,feet.y-look_used_.personal_height,feet.z},look_used_.personal_toward);   // (+y is down)
+    // (facing: eased in target_light_slot each frame, which runs after this one: last frame's here)
+    const bool faced=self && facing_ok_;
+    const float face=facing_self_;
+    if (self) facing_learn(feet);
+    const DirectX::XMFLOAT3 at=light_place({feet.x,feet.y-look_used_.personal_height,feet.z},look_used_.personal_toward,
+                                           look_used_.personal_place,faced,face);   // (+y is down)
     // Flicker (personal_flicker 0 to 1): the strength wavers as a flame does, by three slow waves of unrelated speeds
     // (kFlickerSpeeds, a second's turns), down by at most the flicker's share; never up, so the set strength is the most.
     float flicker=1.f;
@@ -782,6 +787,8 @@ void target_light_slot(look::Slot &slot) {
     DirectX::XMFLOAT3 there=light_centre_;
     uint32_t who_self=0,who_index=0,who_target=0,who_target_index=0;
     const bool told=look_who(who_self,who_index,who_target,who_target_index);
+    float face_self=0,face=0;   // (A's fork: facings, eased once a frame here; the personal light reads facing_self_)
+    facing_ok_=facing_now(face_self,face,who_target);
     // The add-on's word comes a tenth to a third of a second after a new target; the game's character-light point jumps
     // there at once. So a jump of that point away from you starts the light toward it for up to kTargetAhead seconds,
     // until the add-on names a target there (or another), which it then follows. (Test 4, Live: the glide had grown slow.)
@@ -812,8 +819,18 @@ void target_light_slot(look::Slot &slot) {
     if (want==0.f && target_gain_<0.01f) target_gain_=0.f;
     if (target_gain_<=0.f || !lamps) return;
     const float *colour=kPersonalColours[look_used_.target_colour<PersonalColours ? look_used_.target_colour : 0];
-    const DirectX::XMFLOAT3 at=toward_eye({target_at_.x,target_at_.y-look_used_.target_height,target_at_.z},look_used_.target_toward);
+    // (facing: the target's own, or yours with the add-on's lead light ahead of its word; snaps with a new target)
+    const bool faced=facing_ok_ && who_target!=0;
+    const DirectX::XMFLOAT3 at=light_place({target_at_.x,target_at_.y-look_used_.target_height,target_at_.z},
+                                           look_used_.target_toward,look_used_.target_place,faced,face);
     put_light(slot,at,look_used_.target_reach,colour,3.f*look_used_.target_strength*target_gain_,kTargetSize);
+    // A's fork: the Target Body Light: a second light at the same target (its own height, place and strength), to light
+    // the body while the first lights the ground round its feet. Fades and glides with the first.
+    if (look_used_.target2 && look_used_.target2_strength>0) {
+        const DirectX::XMFLOAT3 body=light_place({target_at_.x,target_at_.y-look_used_.target2_height,target_at_.z},
+                                                 look_used_.target2_toward,look_used_.target2_place,faced,face);
+        put_light(slot,body,look_used_.target2_reach,colour,3.f*look_used_.target2_strength*target_gain_,kTargetSize);
+    }
     if (!target_said_) {
         target_said_=true;
         log("native: target light: lit from frame %llu at (%.2f %.2f %.2f), your feet at (%.2f %.2f %.2f), strength %.2f, reach %.1f, colour %u, %s",

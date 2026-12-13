@@ -323,6 +323,12 @@ struct LookOptions {
     // A's fork: each light moved along the ground toward the camera (below 0: away), at its height, in units (-4 to 4;
     // 0: where it was): the personal light, the target light, the casting glows (named_lights.inl's toward_eye).
     float personal_toward = 0.f, target_toward = 0.f, cast_toward = 0.f;
+    // A's fork: what each offset above is measured from: 0 the camera (toward it), 1 the character's facing (in front;
+    // below 0 behind), as the Windower add-on says it (effect_lights.inl's facing_forward).
+    uint32_t personal_place = 0, target_place = 0;
+    // A's fork: a second light at your target, apart from the one at its feet: to light the body (Target Body Light).
+    uint32_t target2 = 0, target2_place = 1;
+    float target2_strength = 0.6f, target2_reach = 4.f, target2_height = 1.4f, target2_toward = 1.f;
     // A's fork: a glow while someone casts (casting_lights_slot in named_lights.inl), from the Windower add-on's word on
     // each cast: coloured by the magic's type, at the caster. `cast_light` its strength (0 to 3; 0.4), `cast_reach` units
     // (2 to 10; 4); whose: you, your party and alliance, other players, monsters yours (claimed by your party or your
@@ -661,6 +667,14 @@ inline constexpr LookSetting kLookSettings[] = {
     look_number("personal_toward", nullptr, nullptr, &LookOptions::personal_toward, -4, 4),
     look_number("target_toward", nullptr, nullptr, &LookOptions::target_toward, -4, 4),
     look_number("cast_toward", nullptr, nullptr, &LookOptions::cast_toward, -4, 4),
+    look_choice("personal_place", &LookOptions::personal_place),
+    look_choice("target_place", &LookOptions::target_place),
+    look_switch("target2", nullptr, nullptr, &LookOptions::target2),
+    look_choice("target2_place", &LookOptions::target2_place),
+    look_number("target2_strength", nullptr, nullptr, &LookOptions::target2_strength, 0, 3),
+    look_number("target2_reach", nullptr, nullptr, &LookOptions::target2_reach, 2, 15),
+    look_number("target2_height", nullptr, nullptr, &LookOptions::target2_height, 0, 4),
+    look_number("target2_toward", nullptr, nullptr, &LookOptions::target2_toward, -4, 4),
 };
 // The same picture drawn: everything but the check view (a view change neither restarts motion nor splits a phase) and
 // the sun (its toggle splits a phase in the log but keeps the motion and DLSS's history, so on and off compare cleanly),
@@ -926,6 +940,9 @@ std::vector<LookCast> look_casts();
 // A's fork: the Windower add-on said this entity (your pet) was released or is gone, in the last 10 seconds ("gone <id>").
 bool look_gone(uint32_t id);
 bool look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index);
+// A's fork: your facing and your target's, in radians as Windower has them (mob.facing), from the same "who" line: false
+// until a line has carried them (an add-on from before sends none).
+bool look_facing(float &self, float &target);
 constexpr unsigned PersonalColours = 6;
 constexpr float kPersonalColours[PersonalColours][3] = {
     {1.00f, 0.72f, 0.42f}, {1.00f, 0.55f, 0.25f}, {1.00f, 0.95f, 0.86f}, {0.62f, 0.75f, 1.00f}, {0.45f, 0.90f, 1.00f}, {1.00f, 0.55f, 0.75f},

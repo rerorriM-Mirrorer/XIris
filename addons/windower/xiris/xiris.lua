@@ -112,7 +112,10 @@ local function follow_who()
     local pet_now = pet and pet.hpp > 0 and pet.id or nil
     if pet_id and pet_id ~= pet_now then send_fork('gone ' .. pet_id) end
     pet_id = pet_now
-    local line = ('who %d %d %d %d'):format(me.id, me.index, target and target.id or 0, target and target.index or 0)
+    -- (facings: Windower's mob.facing in milliradians, rounded to about 3 degrees so a still character sends nothing)
+    local function facing(mob) return mob and mob.facing and math.floor(mob.facing * 1000 / 50 + 0.5) * 50 or 0 end
+    local line = ('who %d %d %d %d %d %d'):format(me.id, me.index, target and target.id or 0, target and target.index or 0,
+        facing(me), facing(target))
     if line == who then return end
     who = line
     send_fork(line, '^who ')

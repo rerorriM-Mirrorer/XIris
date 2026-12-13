@@ -341,6 +341,21 @@ bool fork_option(int n, const char *verb, const char *word, const char *count, L
         ok = number(count, -4, 4, next.target_toward);
     } else if (n == 3 && is(verb, "lamps") && is(word, "casttoward")) {
         ok = number(count, -4, 4, next.cast_toward);
+    } else if (n == 3 && is(verb, "lamps") && (is(word, "personalplace") || is(word, "targetplace") || is(word, "target2place"))) {
+        uint32_t &place = is(word, "personalplace") ? next.personal_place : is(word, "targetplace") ? next.target_place : next.target2_place;
+        if (is(count, "camera")) place = 0, ok = true;   // ... the offset from the camera, or the facing
+        else if (is(count, "facing")) place = 1, ok = true;
+        else { float v = 0; ok = number(count, 0, 1, v); if (ok) place = v >= 0.5f; }
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target2")) {   // the target body light: on, off
+        ok = flag(count, "off", "on", next.target2);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target2strength")) {
+        ok = number(count, 0, 3, next.target2_strength);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target2reach")) {
+        ok = number(count, 2, 15, next.target2_reach);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target2height")) {
+        ok = number(count, 0, 4, next.target2_height);
+    } else if (n == 3 && is(verb, "lamps") && is(word, "target2toward")) {
+        ok = number(count, -4, 4, next.target2_toward);
     } else if (n == 3 && is(verb, "sun") && is(word, "moonphase")) {   // the moon's phases in its light, 0 to 1
         ok = number(count, 0, 1, next.moon_phase);
     } else if (n == 3 && is(verb, "lamps") && is(word, "cast")) {   // casting glows' strength, 0 to 3
@@ -922,7 +937,7 @@ namespace xi12::native { namespace { int (*panel_handler)(const char *) = nullpt
 // A's fork: who you are and what you target, as the Windower add-on says ("who <your id> <your index> <target id> <target
 // index>", 0 for none), for the personal and target lights (effect_lights.inl). Unknown until a first "who" arrives.
 namespace xi12::native { namespace { std::atomic<uint32_t> who_self{0}, who_self_index{0}, who_target{0}, who_target_index{0};
-    std::atomic<bool> who_known{false}; } }
+    std::atomic<bool> who_known{false}, who_facing_known{false}; std::atomic<int> who_self_facing{0}, who_target_facing{0}; } }
 namespace xi12::native { namespace { std::atomic<uint32_t> sky_moon{0}, sky_day{0}; std::atomic<bool> sky_known{false};
     std::mutex cast_mutex; std::vector<LookCast> casts; std::vector<std::pair<uint32_t, unsigned long long>> gone; } }
 bool xi12::native::look_sky(float &moon_percent, uint32_t &weekday) {
@@ -946,6 +961,11 @@ std::vector<xi12::native::LookCast> xi12::native::look_casts() {
 bool xi12::native::look_who(uint32_t &self, uint32_t &self_index, uint32_t &target, uint32_t &target_index) {
     if (!who_known.load(std::memory_order_acquire)) return false;
     self = who_self.load(), self_index = who_self_index.load(), target = who_target.load(), target_index = who_target_index.load();
+    return true;
+}
+bool xi12::native::look_facing(float &self, float &target) {
+    if (!who_facing_known.load(std::memory_order_acquire)) return false;
+    self = who_self_facing.load() / 1000.f, target = who_target_facing.load() / 1000.f;   // (milliradians on the line)
     return true;
 }
 void xi12::native::look_settings_panel(int (*handler)(const char *)) { panel_handler = handler; }
@@ -985,9 +1005,14 @@ int fork_line(const char *line) {
         return 1;
     }
     if (!std::strncmp(line, "who ", 4)) {   // (A's fork: look_who above)
-        unsigned a = 0, b = 0, c = 0, d = 0;
-        if (std::sscanf(line + 4, "%u %u %u %u", &a, &b, &c, &d) != 4) return 0;
+        unsigned a = 0, b = 0, c = 0, d = 0; int e = 0, f = 0;
+        const int got = std::sscanf(line + 4, "%u %u %u %u %d %d", &a, &b, &c, &d, &e, &f);
+        if (got < 4) return 0;
         who_self = a, who_self_index = b, who_target = c, who_target_index = d;
+        if (got == 6) {   // (facings in milliradians, from the add-on of A's fork's facing batch on)
+            who_self_facing = e, who_target_facing = f;
+            who_facing_known.store(true, std::memory_order_release);
+        }
         who_known.store(true, std::memory_order_release);
         return 1;
     }
