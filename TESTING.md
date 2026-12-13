@@ -1,6 +1,20 @@
 # TESTING.md
 
-## Current Development Status — 2026-12-09 (America/Chicago), lights batch 5
+## Current Development Status — 2026-12-13 (America/Chicago), dev/lights-5: upstream merged
+
+- Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-5` @ d3de427. CI 49093446250 green; package XIris-1.0.15-dev-lights-5-d3de427.
+- STACK: upstream main b695b06 (1.0.15 + 12-12 work) merged into dev/lights-4@2448ec6 → dev/lights-5.
+- installed_base: dev/lights-4 86e0c5c (a78fe54 delivered, maybe not installed).
+- Changes: upstream's Effect Lighting (Customize window, kinds, whose), weapon glows, crafting, HDR/DLSS 5 trials, xiris folder layout, settings table, helper with the game, memory/speed. Fork kept on My Lights: settings as kLookSettings rows (words in fork_option); Spell Light Fade rebuilt on Effect Lighting (kind bits, emote peak kept; faded lights have no own body); personal light falls back on upstream's local player reader (player_id_ gone); Row::step gone.
+- Found (Verified in code): Slot.small_soft sat after the bodies, but look_link.cpp copies a slot only up to its last body in use, so small shadows' softness never reached the helper (A: no change). Now before the lamps; protocol 59.
+- Checks: CI build + package (Verified). Nothing seen in game yet.
+- Pending: A's test — settings kept; My Lights tab; Effect Lighting with spell fade; casting glow beside the casting circle; pets arriving vs named lights; small softness (helper log line); personal light intensity.
+
+---
+
+## History
+
+### 2026-12-09 (America/Chicago), lights batch 5
 
 - Repo/branch: rerorriM-Mirrorer/XIris `dev/lights-4` @ a2ab844. CI 48354596513 green; package XIris-1.0.14-dev-lights-4-a2ab844 (named by the latest KraturLabs release; code is still upstream 6cce682 + A's lights).
 - STACK: main@6cce682 → dev/lights-3@e9daced → dev/lights-4@a2ab844.
@@ -13,10 +27,6 @@
 - 2026-12-10 10:18 A: daytime tree/foliage light jumps every few seconds in Escha Zi'Tah (not background FPS). xiris-2.log (main client, pid 17980; xiris.log was the other client with look off): night lines smooth (dark 0→0.23→0.67→0.90, 06:00 eased; Verified). In zone f_li (Inferred: Escha Zi'Tah) every arc call "passed through while smoothing was on" (smoothed count frozen, epochs 3/8/11; Verified) → sun steps each game minute (2.4 s). 69bf00f fork_clock smooths a clock with a steady distance from the stock value or the minute start (CI 48591385880 green); logs "sun and moon clock (fork): ...".
 - 2026-12-13 A logs (86e0c5c on 3 clients): Escha Zi'Tah (f_li) has a fixed time 2160000 (10:00) — "passed through: the zone has a fixed time" (Verified); zone light constant (-0.50,0.87,0) 0.83 grey all session. So the game's sun never moves there; XIris's night_clock_ followed the world clock (darker nights, moon, season tilt). a78fe54: fixed time kept for XIris's clock; command words 31 wide (personalstrength fix); small softness in the look line + helper log. Correction: characters and cut-outs ARE in the soft path when our own light is on (look_sun.hlsl `ours` branch, marked); the hard second path is only for pixels not ours. xiris-3 client: in use own 0 soft 0 (cause unknown). CI 49082747871 green.
 - Pending: A's test — My Lights tab shows all rows; each Toward Camera slider moves its light toward/away from the camera as the camera turns.
-
----
-
-## History
 
 ### 2026-12-08 (America/Chicago), lights batch 4
 
