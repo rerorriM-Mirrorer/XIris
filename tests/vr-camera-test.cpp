@@ -1,4 +1,5 @@
 #include "vr_camera_math.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -32,5 +33,16 @@ int main() {
         if(std::abs(XMVectorGetZ(up))>0.00001f) std::abort();
         ++checks;
     }
-    std::printf("VR camera: %u orbit/head/follow/optional-level checks passed\n",checks);
+    // Zoom: a point `ahead` in front of the game camera (FFXI looks along -z) is `zoom` times nearer to the moved eyes, so
+    // it looks `zoom` times bigger; no zoom, zooming out, or nothing ahead leaves the eyes at the game's camera.
+    using xi12::native::vr_zoom_forward;
+    for(float zoom : {1.25f,2.55f,4.f}) for(float ahead : {2.f,6.f,15.f}) {
+        const auto moved=XMMatrixTranslation(0,0,vr_zoom_forward(zoom,ahead));
+        const float z=XMVectorGetZ(XMVector3TransformCoord(XMVectorSet(0,.4f,-ahead,1),moved));
+        if(std::abs(-ahead/z-zoom)>0.0001f) std::abort();
+        ++checks;
+    }
+    for(float zoom : {1.f,.69f,0.f,-1.f,NAN,INFINITY}) { if(vr_zoom_forward(zoom,6)!=0) std::abort(); ++checks; }
+    for(float ahead : {0.f,-3.f,NAN}) { if(vr_zoom_forward(2.55f,ahead)!=0) std::abort(); ++checks; }
+    std::printf("VR camera: %u orbit/head/follow/optional-level/zoom checks passed\n",checks);
 }

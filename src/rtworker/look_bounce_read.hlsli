@@ -79,10 +79,14 @@ float4 bounce_read_grid(float3 p, float3 n, float3 face, int g, out float sky) {
     if (inside <= 0) return 0;
     float3 sum = 0;
     float weight = 0, open = 0;
-    // (A real loop, and the grids' below: written out 24 times over this text was 57 KB of every character shader and a
-    // third of a second in the compiler, a hitch each time a new kind of character draw came by. The samples name their
-    // level, so a loop may hold them.)
-    [loop] for (int i = 0; i < 8; ++i) {
+    // Let scenery issue the eight independent reads together. Keep the loop for path tracing (faster there)
+    // and character draws (unrolling added a third of a second compiling each new kind of draw).
+#ifdef XI12_OWN
+    [unroll]
+#else
+    [loop]
+#endif
+    for (int i = 0; i < 8; ++i) {
         const int3 corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
         const int3 cell = int3(low) + corner;
         const float3 meter = bounce_meter(cell, spacing);

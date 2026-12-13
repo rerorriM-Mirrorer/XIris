@@ -1,11 +1,13 @@
 // The scene ring's packing of a model (src/native/rt_pack.cpp), offline: offsets, pose blocks, records, texture dedupe,
-// the two no-texture rules and the refusals. No game, no GPU.
+// the two no-texture rules, the refusals and a texture's kept colour. No game, no GPU.
 #include "rt_pack.hpp"
+#include "native.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <new>
 using namespace xi12::native;
 namespace rt = xi12::rt;
 namespace xi12 { void log(const char *, ...) {} }   // the renderer's log, not needed here
@@ -210,6 +212,33 @@ int main() {
         const uint8_t dxt5[16] = {255, 0, 0, 0, 0, 0, 0, 0, 0x1F, 0x00, 0x1F, 0x00, 0, 0, 0, 0};
         CHECK(rt_texture_colour(fourcc("DXT5"), dxt5, 16, 4, 4, true) == 0x0000FF);
         CHECK(rt_texture_colour(fourcc("DXT5"), dxt5, 15, 4, 4, true) == 0x808080);
+    }
+    {   // A texture's colour kept on it (texture_colour): its smallest level of at least 16 texels a side, kept until its
+        // pixels are written; a texture made at a freed one's address has its own (code review finding 13).
+        alignas(Image) unsigned char place[sizeof(Image)];
+        const auto make = [&](uint32_t read) {   // 64 x 64 in four levels (A8R8G8B8): level 2 (16 x 16) `read`, the others black
+            Image *image = new (place) Image;
+            image->format = D3DFMT_A8R8G8B8, image->width = image->height = 64, image->levels = 4;
+            for (UINT l = 0; l < 4; ++l) {
+                const uint32_t colour = l == 2 ? read : 0xFF000000;
+                auto &level = image->shadow.emplace_back(size_t(image->level_width(l)) * image->level_height(l) * 4);
+                for (size_t i = 0; i < level.size(); i += 4) std::memcpy(level.data() + i, &colour, 4);
+            }
+            return image;
+        };
+        Image *first = make(0x80204060);
+        CHECK(texture_colour(*first, false, 1) == 0x204060 && texture_colour(*first, true, 1) == 0x204060);
+        std::fill(first->shadow[2].begin(), first->shadow[2].end(), uint8_t(0x10));
+        CHECK(texture_colour(*first, false, 1) == 0x204060);   // kept: worked out once
+        first->colour_known = 0;   // what a write to its pixels does (a lock, a copy, an update, a read back)
+        CHECK(texture_colour(*first, false, 1) == 0x101010 && texture_colour(*first, true, 1) == 0x101010);
+        first->~Image();
+        Image *second = make(0xFFA0C0E0);   // freed, and another made at its address
+        CHECK(second == first && texture_colour(*second, false, 1) == 0xA0C0E0);
+        second->shadow.resize(2);   // the level read has no CPU copy: the caller's colour, not kept
+        second->colour_known = 0;
+        CHECK(texture_colour(*second, true, 0x737373) == 0x737373 && !second->colour_known);
+        second->~Image();
     }
     std::printf("PASS %u checks\n", checks);
     return 0;

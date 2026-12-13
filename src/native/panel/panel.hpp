@@ -26,4 +26,7 @@ ImDrawData *frame(unsigned width, unsigned height);
 //   "fps"  the FPS counter    "character <name>"     the character logged in (their saved settings)
 //   "import <folder>"  the settings an older add-on saved there (settings.txt, characters\*.txt), where none are here yet
 int command(const char *words);
+// A character has logged in and what they saved has been sent to the renderer: from then the look in use is a
+// player's (before the first login it is XIris's start look).
+bool character_applied();
 }

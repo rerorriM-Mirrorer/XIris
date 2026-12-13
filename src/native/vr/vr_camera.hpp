@@ -20,6 +20,10 @@ public:
     const D3DMATRIX &flat_projection() const { return flat_projection_; }
     const D3DMATRIX &reference_view() const { return reference_view_; }
     const D3DMATRIX &reference_projection() const { return reference_projection_; }
+    // The game's Page Up/Page Down zoom: its focal length over its widest view's (1: not zoomed or not found), and the
+    // distance from its camera to the point it looks at (the middle of that zoom; 0 when not known).
+    float zoom() const;
+    float look_distance() const { return look_distance_; }
 private:
     bool resolve(uintptr_t module);
     using BuildView = D3DMATRIX *(__fastcall *)(uintptr_t);
@@ -32,7 +36,9 @@ private:
     void build_projection(D3DMATRIX &);
     uintptr_t sites_[2]{}, originals_[2]{};
     uintptr_t *camera_ = nullptr;
-    uint32_t force_offset_ = 0;
+    uint32_t force_offset_ = 0, focal_offset_ = 0;
+    float widest_focal_ = 0, look_distance_ = 0;
+    uint8_t eye_at_ = 0, target_at_ = 0;   // the camera's place and the point it looks at, in its controller
     BuildView view_ = nullptr;
     Controller controller_ = nullptr;
     Projection projection_ = nullptr;

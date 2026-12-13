@@ -13,9 +13,10 @@
 #include <windows.h>
 
 namespace xi12::look {
-constexpr uint32_t magic = 0x4B4F4F4C, version = 47;   // 32: the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 47: A's fork, small shadows' softness   // 'LOOK'; the parked ray role's block has its own magic
+constexpr uint32_t magic = 0x4B4F4F4C, version = 59;   // 32:the effects mask; 33: the true picture; 34: path tracing; 35: each area's fog; 36: the air, the painted colours' dial; 37: the sky's rings; 38: which surfaces mirror, lamp halos, still water; 39: path tracing and streaks in the eyes; 40: frame generation; 41: its answer on a fence of its own ("<mapping>-between"); 42: FSR; 43: FSR frame generation; 44: AMD's Ray Regeneration; 45: sun capabilities; 46: a cave's light; 48: no shared fences under Wine (cpu_fences, look_relay.hpp); 49: DLSS 5; 50: each lamp's own body (lamp_own); 51: the game's sky round the eye; 52: an HDR world (its sunlight and sky dials; NVIDIA's made frames in HDR10's form); 53: DLSS 5's model, its passes, its own skin mask's switch, its amount past 1 on every pixel; 54: the light's parts made at their first use (Generation::sun, bits 1 to 3; XI12_LIGHT_EARLY); 55: the fields nothing read taken out; 56: the plant self-pass (plant_pass), the meters' speed (bounce_speed) and path tracing's sky dial taken out (each was always the same); 57: the eyes that adapt (eye, eye_strength, eye_speed) taken out (never on); 58: each lamp's ceiling (lamp_peak); 59: A's fork's small shadows' softness (small_soft) after body   // 'LOOK'; the parked ray role's block has its own magic
 enum : LONG { Starting = 0, Ready = 1, Failed = 2, Stopped = 3 };
 constexpr DWORD exit_other_version = 4;   // the helper's exit code when this block is another XIris version's
+constexpr DWORD exit_dll_missing = 6;     // ... when one of its graphics DLLs could not be loaded (main.cpp; xiris-helper.log names it)
 enum : uint32_t { ModeOff = 0, ModeCopy = 1, ModeMark = 2 };
 // The state of each of the helper's parts (Control::sr_state for DLSS, sun_state, bounce_state, lamp_state).
 // PartStalled (DLSS): made for the current pictures, but NVIDIA refused the last evaluate; the helper's copy meanwhile,
@@ -34,13 +35,15 @@ static_assert(slot_count >= max_in_flight + 1, "a slot must not be overwritten b
 // One generation of shared textures, published by the renderer (read by the helper when `published` changes).
 struct alignas(8) Generation {
     uint64_t number;
-    uint32_t colour_format;              // DXGI_FORMAT of colour in (the world picture's own: B8G8R8A8 or B8G8R8X8 UNORM)
+    uint32_t colour_format;              // DXGI_FORMAT of colour in (the world picture's own: B8G8R8A8 or B8G8R8X8 UNORM; R16G16B16A16 FLOAT in an HDR world)
     uint32_t render_width, render_height;   // colour, motion and depth in
     uint32_t result_width, result_height;   // the result (render size for the copy; the window's from Stage 5)
     uint32_t result_format;              // R8G8B8A8_UNORM, unordered access
     uint32_t dlss;                       // DLSS made for this generation before it is acknowledged: 0 none, 1 DLAA
     uint32_t sun;                        // the sun pass's inputs exist: the sun term (RGBA8), our scenery's depth (R32F) and its
-                                         // surface (R32G32 uint: exact clip w, true face normal; for our own sun light)
+                                         // surface (R32G32 uint: exact clip w, true face normal; for our own sun light).
+                                         // Version 54: the helper opens its sun part (the scene, the sun's pipelines) for
+                                         // the first such generation before it acknowledges it, if it has not yet
     // VR (version 28): 1 (or 0) one picture, the flat view's; 2 the headset's two eyes, each with its own set of the
     // textures above ("<mapping>-g<n>-r-colour" ... for the right eye; the left eye's are the plain names), all at the
     // same sizes. Version 29: the sun pass's four inputs are one texture each with a slice per
@@ -53,14 +56,23 @@ struct alignas(8) Generation {
     // Bit 1: traced light is wanted on these pictures, so the helper makes Ray Reconstruction for them before it
     // acknowledges the generation (made inside a hand-off it took over a second, and the renderer gave the helper up);
     // bits 4 and 5: its model (0 NVIDIA's default, 1 D, 2 E, 3 F). Switching either publishes a new generation, as a
-    // DLSS mode does.
+    // DLSS mode does. Version 54: path tracing's pictures and program only with bit 1 (the program made for the first
+    // such generation, before it is acknowledged).
+    // Bit 2 (version 54): the link's bounce light pictures exist ("<mapping>-bouncelight", "-bouncereach"), so the helper
+    // opens bounce light (its memory, its pipelines) before it acknowledges the first such generation. Bit 3: the check
+    // views of bounce light and the true picture are wanted (their pipelines made the same way).
     // Bit 8 (version 40, flat only): frame generation on these pictures: the generation has "<mapping>-g<n>-between" (the
-    // result's format and size, unordered access) and the helper makes NVIDIA's frame generation for them before it
+    // result's size, between_format, unordered access) and the helper makes NVIDIA's frame generation for them before it
     // acknowledges the generation (Control::between_state says how that went).
     // Bits 9 and 10 (version 41): the frames it makes between two, less one (0: 2x; 1: 3x, with "between2"; 2: 4x, with
     // "between2" and "between3"), each a picture as "between" is.
     uint32_t before;
 };
+constexpr uint32_t GenerationBounce = 1u << 2, GenerationViews = 1u << 3;
+// What the helper opens at its start, before any generation asks (version 54; the environment's XI12_LIGHT_EARLY, a number
+// of these bits): the parts the look in use, or the last game's (helper_start_note.hpp), wants. A part not named there is
+// opened by the first generation that asks for it.
+enum : uint32_t { EarlySun = 1, EarlyBounce = 2, EarlyTraced = 4, EarlyAll = EarlySun | EarlyBounce | EarlyTraced };
 constexpr uint32_t GenerationBetween = 1u << 8;
 constexpr uint32_t GenerationBetweenShift = 9, GenerationBetweenMore = 3u << GenerationBetweenShift;
 // Bit 12 (version 42): `dlss`'s modes are made by AMD's FSR, not NVIDIA's DLSS (a change publishes new pictures, as a mode's
@@ -72,7 +84,44 @@ constexpr uint32_t GenerationBetweenFsr = 1u << 13;
 // Bit 14 (version 44, with bit 1 and bit 12): path tracing's grain is removed by AMD's FSR Ray Regeneration where AMD's
 // loader has it for this card (Control::regen_state says), else by our own grain remover (a change publishes new pictures).
 constexpr uint32_t GenerationRegen = 1u << 14;
+// Bit 15 (version 49, flat only): DLSS 5 (NVIDIA's neural rendering, a trial) is wanted on these pictures, so the helper
+// makes its feature for the result's size before it acknowledges the generation (Control::nr_state says how that went;
+// a change publishes new pictures). Each hand-off then says whether it runs (Slot::nr).
+constexpr uint32_t GenerationNr = 1u << 15;
+// Bits 16 and 17 (with bit 15): the size DLSS 5's model works at, 0 the result's own, 1 three quarters of it each way, 2 two
+// thirds, 3 a half (its change is then laid on our full-size picture; a change publishes new pictures).
+constexpr uint32_t GenerationNrSizeShift = 16, GenerationNrSize = 3u << GenerationNrSizeShift;
+inline void nr_model_size(const Generation &g, uint32_t &width, uint32_t &height) {
+    static const uint32_t parts[4][2] = {{1, 1}, {3, 4}, {2, 3}, {1, 2}};
+    const uint32_t *part = parts[(g.before & GenerationNrSize) >> GenerationNrSizeShift];
+    width = (g.result_width * part[0] / part[1] + 1) & ~1u, height = (g.result_height * part[0] / part[1] + 1) & ~1u;   // (even)
+}
+// Bits 19 to 22 (version 53, with bit 15): which of its models NVIDIA's file is asked for when DLSS 5 is made, 0 its
+// default, 1 A (the first), 2 B, and so on; one the file does not hold gives its default (a change publishes new pictures).
+constexpr uint32_t GenerationNrModelShift = 19, GenerationNrModel = 15u << GenerationNrModelShift;
+// Bits 23 and 24 (version 53, with bit 15): the passes its model makes, less one (0: one; to 3: four), each on the picture
+// the one before made, each a feature of its own with its own history (a change publishes new pictures).
+constexpr uint32_t GenerationNrPassesShift = 23, GenerationNrPasses = 3u << GenerationNrPassesShift;
+// Bit 18 (version 52, flat only): an HDR world: the result is R16G16B16A16_FLOAT and the light above white is kept in it
+// (the sun pass's picture float too, DLSS and FSR told the picture is HDR); the renderer sends it to an HDR screen.
+constexpr uint32_t GenerationHdr = 1u << 18;
+// Bit 25: ray tracing's reflections (surface shine, water's mirror) are wanted on these pictures, without path tracing:
+// the helper makes our own grain remover's pictures for their light (look_role.cpp's mirror_clean; a change publishes new
+// pictures).
+constexpr uint32_t GenerationMirrors = 1u << 25;
+// With bit 8 too: frame generation's made frames keep that light. AMD's maker takes the float result as it is; NVIDIA's
+// keeps nothing above white in float, so it gets the result in HDR10's own form, as an HDR game's screen picture is:
+// R10G10B10A2, PQ of the light at between_pq_white nits for 1 (the helper's copy), and its made frames ("between") come out
+// so; the renderer's window pass reads them back.
+inline bool between_pq(uint32_t before) {
+    return (before & GenerationHdr) && (before & GenerationBetween) && !(before & GenerationBetweenFsr);
+}
+constexpr float between_pq_white = 203.f;
+inline uint32_t between_format(const Generation &g) { return between_pq(g.before) ? 24u /* DXGI_FORMAT_R10G10B10A2_UNORM */ : g.result_format; }
 inline uint32_t generation_upscaler(const Generation &g) { return g.before & GenerationFsr ? UpscalerFsr : UpscalerDlss; }
+// The game's sky round the eye (version 51, path tracing's, with the paint: "sky"): six faces of this many pixels square,
+// a cube's in D3D's order, in the colour's format; Slot::traced_flags' TracedSkyRound says it holds this frame's sky.
+constexpr unsigned sky_face = 256;
 constexpr unsigned max_between = 3;   // made frames between two at most (4x)
 // Frame generation's "do not show the made frames" ("<mapping>-fgskip", version 41, a shared buffer made with the link):
 // the helper clears its first byte before each job's evaluates and NVIDIA sets it (OutputDisableInterpolation); then
@@ -158,16 +207,19 @@ enum : uint32_t { TracedBefore = 1,      // the generation's "before" picture is
                                          // own pixel, scenery with the game's effects over it (look_bounce.hlsl's truth_seen)
                   TracedSurfaces = 4,    // (38) surface shine by the surface: floors whole, walls a quarter, green ground none,
                                          // a dark surface more than a pale one; else every surface of our scenery alike
-                  // Bits 8 to 15 (35): the sky by direction for path tracing's rays, its dial in 255ths (0: one colour).
+                  // (Bits 8 to 15, 35 to 55: the dial on the sky by direction, now always whole.)
                   // Bits 16 to 31 (35): closed-in places as the renderer draws them this frame: the open sky's edge for
                   // bounce_closed in 100 000ths (0: none). There the game's own light stands; only lamps are traced.
-                  TracedSkyShift = 8, TracedClosedShift = 16 };
+                  TracedWaterDepth = 32,  // (47) XIris's own water: the alpha of each pixel's own colour (the generation's paint)
+                                          // says how deep under the zone's water our scenery lies there, 0 for dry, as
+                                          // the root of its 64th; the water's mirror (Slot::water) lies on it
+                  TracedSkyRound = 64,    // (48) the generation's "sky" holds the sky the game drew this frame, every way
+                  TracedClosedShift = 16 };
 enum : uint32_t { TracedBounce = 0,      // the dial on light that reaches a pixel by a bounce (bounce light's strength)
                   TracedBounces,         // 1: the first bounce ends in the light meters; 2, 3: that many bounces traced through
                   TracedView,            // a check view of the traced light (TracedViewOff ...), through the grain remover too
                   TracedCharacters,      // the dial on the light characters take (the game lights them brighter than the world)
                   TracedLamps,           // how many lamps a pixel picks at random (0: a ray to every lamp in reach)
-                  TracedPreset,          // Ray Reconstruction's model: 0 NVIDIA's default, 1 D, 2 E, 3 F
                   TracedShine,           // surface shine on our scenery (0: matte; to 1): a mirror ray, by this share
                   TracedRough,           // ... and its roughness (0.05 a mirror, 1 as matte)
                   TracedDials = 8 };
@@ -182,7 +234,7 @@ struct alignas(8) Slot {
     uint32_t mode;
     uint64_t n;
     uint64_t generation;
-    uint32_t render_width, render_height, output_width, output_height;
+    uint32_t render_width, render_height;
     float jitter[2];                     // the camera shift, render pixels, x right, y down
     uint32_t reset;                      // the motion starts fresh this frame (DLSS's reset)
     uint32_t motion_valid;               // motion and depth in were filled this frame
@@ -194,10 +246,10 @@ struct alignas(8) Slot {
     float depth_step;                    // one step of the world depth: 1/2^24 (24-bit) or 1/65535 (16-bit)
     float sun_strength;                  // how much of the sun's share a shadow takes off: 1 all, 0.5 half
     uint64_t scene_frame;                // the frame of the casters sent with this picture (rt::FrameSlot::frame)
-    // the bodies that cast in this picture (with the sun only): the pool's serial (0: none), how many are in `body`,
-    // and how many more the renderer left out over max_bodies (for the helper's log). Entries past `bodies` are stale.
+    // the bodies that cast in this picture (with the sun only): the pool's serial (0: none) and how many are in `body`.
+    // Entries past `bodies` are stale.
     uint64_t bodies_pool;
-    uint32_t bodies, bodies_left;
+    uint32_t bodies;
     // the sun check view (1: where the sun pass runs on this slot, its classes in place of the picture, and
     // no DLSS whatever `sr` asks, afresh after it; without the pass, the picture as usual;
     // 0 the picture). With our own sun light (`sun_own`) also 2, our sun alone ("sun only": on our scenery the term where
@@ -221,8 +273,8 @@ struct alignas(8) Slot {
     // units; `bounce_sun`: the sun's or moon's colour as the game lights with it (its direction is `sun_light`);
     // `bounce_sky`: the light of the open sky (the game's ambient colour, times the sky dial); `bounce_back`: how much of
     // the light a meter's spots get from the meters themselves is passed on (0: one bounce; 1: all further ones);
-    // `bounce_colour`: 0 grey to 1 the full colour of what a ray hit; `bounce_speed`: how far a meter moves toward its
-    // new light each time it is re-lit (0 to 1). `bounce_fill`: the game's own light made ours: how
+    // `bounce_colour`: 0 grey to 1 the full colour of what a ray hit (a meter moves half way toward its new light each
+    // time it is re-lit). `bounce_fill`: the game's own light made ours: how
     // much of each piece's game light (rt::Placement::fill) a closed-in surface the meters see takes as its own (0: none);
     // `bounce_fill_edge`: the share of open sky round such a surface at which it takes none any more.
     // `bounce_view`: BounceViewOff ... Before `body`, as `sun_view`.
@@ -230,15 +282,8 @@ struct alignas(8) Slot {
     float bounce_spacing;
     int32_t bounce_first[bounce_grids][3];
     float bounce_sun[3], bounce_sky[3];
-    float bounce_back, bounce_colour, bounce_speed, bounce_fill, bounce_fill_edge;
+    float bounce_back, bounce_colour, bounce_fill, bounce_fill_edge;
     uint32_t bounce_view;
-    // Eyes that adapt to brightness: the helper measures the picture's overall
-    // brightness each hand-off, lets a slow "eye" follow it, and scales the result by how far the two differ at the
-    // moment (to the power `eye_strength`, 0 to 1; half that into the dark), so stepping into bright light dazzles and
-    // settles, and a steady scene is left exactly as it is. `eye_speed`: the seconds the eye takes to follow (toward the dark, twice that). 0: off.
-    // Before `body`, as `sun_view`.
-    uint32_t eye;
-    float eye_strength, eye_speed;
     // Soft shadow edges, with our own sun and moon light: the light's size in
     // degrees (0: off, the hard shadow as before; the real sun and moon: 0.53). The sun pass then finds each pixel's
     // nearest blocker, and a filter widens the shadow's edge by that blocker's distance. Before `body`, as `sun_view`.
@@ -260,10 +305,6 @@ struct alignas(8) Slot {
     // spot loses; `ao_radius`: how far a blocker counts, in units; `ao_view`: bit 0 the shading alone (a check), bit 1 characters left out.
     float ao_strength, ao_radius;
     uint32_t ao_view;
-    // With our own sun light and trees casting: how much of a plant's shadow on its OWN cards is left out (0: none, as
-    // before; 1: all). A cut-out's own pixel then passes the cards of the placement it belongs to, toward the sun, the
-    // moon and our lamps (look_sun.hlsl's plant_at).
-    float plant_pass;
     // Light shafts: `shaft_strength` (0: off) and the sun's or moon's colour
     // as the air takes it (`shaft_colour`: the zone's light, faded at the horizon): the air along each view ray glows
     // where the light reaches it, most when looking toward the light.
@@ -285,7 +326,7 @@ struct alignas(8) Slot {
     } right;
     // Each lamp's kind, two bits a lamp (lamp i in word i / 16): 0 the game's light where the game has it, 1 the game's
     // light lit from the lamp you see, 2 a light of our own for a lamp the game gave none. `lamp_show` (not 0): a check,
-    // every lamp drawn as a ball of its colour, ringed by its kind (look_sun.hlsl's lamp_ball). `lamp_body` (not 0: the
+    // every lamp drawn as a ball of its colour, ringed by its kind (look_lamps.hlsli's lamp_ball). `lamp_body` (not 0: the
     // reach in units, as a float's bits): a surface within that reach of a lamp's light (its own body) takes that light
     // whichever way it faces, as a lantern's glass lit from the flame inside it. (Before `body`: the renderer hands a slot over only up
     // to its last body in use.)
@@ -344,6 +385,35 @@ struct alignas(8) Slot {
     // marker), 0 the sun and moon to 1, between while the weather blends one into the other. Every spot counts that much
     // closed in for the game's own light made ours (ounce_fill, Cave Brightness), whether the meters see sky or not.
     float cave;
+    // DLSS 5 (49; flat only, on a generation made for it): 1 runs it on the finished result, after the upscaler and the
+    // final pass, before frame generation reads it. `nr_amount`: how far from our picture toward its own, above 0 (NVIDIA's
+    // own amount stops at 1: past 1 our mix lays its change on again, on every pixel);
+    // `nr_tone`, `nr_detail`: how far it may change brightness and colour, and fine shading and surface detail (NVIDIA
+    // documents 0 to 1; its file takes any number, and the helper hands on what it is given);
+    // `nr_skin`: its detail on skin alone, where its own mask finds skin; `nr_look`: its look, 0, 1 or 2.
+    uint32_t nr;
+    float nr_amount, nr_tone, nr_detail, nr_skin;
+    uint32_t nr_look;
+    // ... and our own mix of its change onto our picture (look_role.cpp's kNrShader). `nr_colours`: how much of its colour
+    // change is taken, 0 (our colours at its brightness) to 1; `nr_brighten`, `nr_darken`: the most any spot may get
+    // brighter or darker, as a factor of ours (1: not at all; a large number: no limit); `nr_keep`: how much of its broad
+    // change of brightness is taken back out, 0 to 1 (our own shadows and lamp light kept, its fine detail left);
+    // `nr_characters`, `nr_effects`, `nr_sky`: the share of its change that characters, the game's effects and the sky
+    // take, 0 to 1; `nr_flags`: bit 0 near-white lights kept as ours, bit 1 the compare view (the left half ours), bit 2
+    // (53) NVIDIA's own skin mask off. With colours and the three shares 1, keep 0, both limits large and bit 0 clear, the
+    // mix gives NVIDIA's picture as it is (at the model's full size).
+    float nr_colours, nr_brighten, nr_darken, nr_keep, nr_characters, nr_effects, nr_sky;
+    uint32_t nr_flags;
+    // Each lamp's own body (50): the number of the body in `body` that does not block its light (255: none). An effect's
+    // light sits inside its caster or target, whose body would shadow everything round it (effect_lights.inl).
+    uint8_t lamp_own[max_lamps];
+    // An HDR world's dials (52; read only with GenerationHdr, 1 to 3, 1: as the game draws it): `hdr_sun` the sun's or
+    // moon's share on each lit surface (its shadow as before), `hdr_sky` the open sky (where nothing was drawn).
+    float hdr_sun, hdr_sky;
+    // Each lamp's ceiling (58): the most of its brightest colour a surface takes from it, in 255ths (0: 1, the usual). A
+    // job emote's light, a unit over the floor, lit it at its full colour, pure white or solid gold (effect_lights.inl).
+    uint8_t lamp_peak[max_lamps];
+    // (The renderer copies a slot only up to its last body in use: nothing follows the bodies.)
     Lamp lamp[max_lamps];
     Body body[max_bodies];
     // A's fork (after everything upstream's, so its layout stays theirs): small shadows' softness, with soft edges: a
@@ -354,8 +424,8 @@ struct alignas(8) Control {
     uint32_t magic_value, version_value, size_value, owner_pid;
     uint32_t adapter_low;
     int32_t adapter_high;
-    uint32_t helper_pid, debug;          // debug: 0 off, 1 the debug layer, 2 also GPU-based validation
-    volatile LONG state, heartbeat, stop, error;   // the helper writes state, heartbeat, error; the renderer writes stop
+    uint32_t debug;                      // 0 off, 1 the debug layer, 2 also GPU-based validation
+    volatile LONG state, stop, error;    // the helper writes state and error; the renderer writes stop
     volatile LONG debug_errors, debug_active, test_hold;   // test_hold: offline tests only (never set in play)
     volatile LONG generation_sequence;   // odd while the renderer rewrites `generation`
     volatile LONG sr_state, sr_result;   // DLSS in the helper: PartOff/PartReady/PartFailed/PartStalled, NVIDIA's last result
@@ -367,7 +437,6 @@ struct alignas(8) Control {
     volatile LONG64 published;           // its number (renderer, after filling `generation`)
     volatile LONG64 acknowledged;        // the generation the helper has opened and warmed up (helper)
     volatile LONG64 written;             // the last n written to a slot (renderer)
-    volatile LONG64 submitted;           // the last n the helper answered (helper)
     volatile LONG64 job_count, job_ticks, job_ticks_max, gpu_frequency;   // the helper's own GPU time per job (helper)
     // The sun passes counted so far, their rays and the alpha-tested candidates those rays met (helper; running totals,
     // a reader takes the difference over its own window; passes is written last).
@@ -387,10 +456,8 @@ struct alignas(8) Control {
     // from the light it shadowed, and the pixels facing the light by under 0.1 (at full weight near the camera), and of them
     // those shadowed (sun_turned_passes is written last).
     volatile LONG64 sun_turned_passes, sun_turned_shadowed, sun_partial, sun_partial_shadowed;
-    // Bounce light (helper): PartOff until its pass is made, PartReady, PartFailed (result says why); the hand-offs that re-lit
-    // meters so far.
+    // Bounce light (helper): PartOff until its pass is made, PartReady, PartFailed (result says why).
     volatile LONG bounce_state, bounce_result;
-    volatile LONG64 bounce_passes;
     // Lamps and torches as our own lights (helper): PartReady once its program is made; until then, and where it cannot
     // be (PartOff), the renderer leaves the game's lamp light in.
     // Bounce light (helper): the low 32 bits of the hand-off (Slot::n) after which every meter of the zone and spacing it
@@ -411,26 +478,37 @@ struct alignas(8) Control {
     volatile LONG between_most, regen_state;
     Slot slots[slot_count];
     volatile LONG sun_features;          // SunFeature bits published once the helper has opened its pipelines
+    // (version 48) 1: no fence is shared (under Wine, look_relay.hpp); set by the renderer before the helper starts. Then
+    // "<mapping>-tohelper" and "<mapping>-togame" are the relays' events, and these the fences' values carried across:
+    // inputs (renderer), done and fgdone (helper).
+    volatile LONG cpu_fences;
+    volatile LONG64 relay_inputs, relay_done, relay_between;
+    // DLSS 5 (helper, version 49): PartOff until asked for, PartReady (made for the current pictures, its last evaluate
+    // taken), PartStalled (made, NVIDIA refused the last evaluate: our picture meanwhile), PartFailed (nr_result says
+    // why: NVIDIA's result, or no memory).
+    volatile LONG nr_state, nr_result;
 };
 enum SunFeature : unsigned { SunRays = 1, SunMaps = 2, SunSoft = 4, RayShafts = 8, MapShafts = 16 };
 constexpr uint64_t bodies_refused_all = ~0ull;
 static_assert(sizeof(Generation) == 48, "the generation's layout is part of the ABI");
-static_assert(offsetof(Slot, sr) == 312 && offsetof(Slot, sun_strength) == 344 && offsetof(Slot, scene_frame) == 352 &&
-              sizeof(Body) == 24 && offsetof(Slot, bodies_pool) == 360 && offsetof(Slot, sun_view) == 376 &&
-              offsetof(Slot, sun_turned) == 380 && offsetof(Slot, sun_own) == 384 && offsetof(Slot, bounce) == 388 &&
-              offsetof(Slot, bounce_first) == 396 && offsetof(Slot, bounce_fill) == 468 && offsetof(Slot, bounce_view) == 476 && offsetof(Slot, eye) == 480 &&
-              offsetof(Slot, lamp_count) == 496 && offsetof(Slot, lamp_direct) == 504 && offsetof(Slot, ao_strength) == 512 && offsetof(Slot, shaft_strength) == 528 && offsetof(Slot, bounce_middle) == 544 && offsetof(Slot, right) == 560 && sizeof(Slot::Eye) == 296 &&
-              offsetof(Slot, lamp_kinds) == 856 && offsetof(Slot, edge) == 992 && offsetof(Slot, traced) == 1000 && offsetof(Slot, mist) == 1064 && offsetof(Slot, sky_rings) == 1080 && offsetof(Slot, halos) == 1216 && offsetof(Slot, water) == 1224 && offsetof(Slot, lamp) == 1556 &&
-              sizeof(Lamp) == 32 && offsetof(Slot, body) == 17940 && offsetof(Slot, small_soft) == 21012 && sizeof(Slot) == 21024,
+static_assert(offsetof(Slot, sr) == 304 && offsetof(Slot, sun_strength) == 336 && offsetof(Slot, scene_frame) == 344 &&
+              sizeof(Body) == 24 && offsetof(Slot, bodies_pool) == 352 && offsetof(Slot, sun_view) == 364 &&
+              offsetof(Slot, sun_turned) == 368 && offsetof(Slot, sun_own) == 372 && offsetof(Slot, bounce) == 376 &&
+              offsetof(Slot, bounce_first) == 384 && offsetof(Slot, bounce_fill) == 452 && offsetof(Slot, bounce_view) == 460 &&
+              offsetof(Slot, lamp_count) == 468 && offsetof(Slot, lamp_direct) == 476 && offsetof(Slot, ao_strength) == 484 && offsetof(Slot, shaft_strength) == 496 && offsetof(Slot, bounce_middle) == 512 && offsetof(Slot, right) == 528 && sizeof(Slot::Eye) == 296 &&
+              offsetof(Slot, lamp_kinds) == 824 && offsetof(Slot, edge) == 960 && offsetof(Slot, traced) == 968 && offsetof(Slot, mist) == 1032 && offsetof(Slot, sky_rings) == 1048 && offsetof(Slot, halos) == 1184 && offsetof(Slot, water) == 1192 && offsetof(Slot, nr) == 1524 && offsetof(Slot, nr_colours) == 1548 && offsetof(Slot, lamp_own) == 1580 && offsetof(Slot, hdr_sun) == 2092 && offsetof(Slot, lamp_peak) == 2100 && offsetof(Slot, lamp) == 2612 &&
+              sizeof(Lamp) == 32 && offsetof(Slot, body) == 18996 && offsetof(Slot, small_soft) == 22072 && sizeof(Slot) == 22080,
               "the slot's layout is part of the ABI");
-static_assert(offsetof(Control, sr_state) == 64 && offsetof(Control, link_serial) == 88 && offsetof(Control, generation) == 96 &&
-              offsetof(Control, published) == 144, "the control block's layout is part of the ABI");
-static_assert(offsetof(Control, sun_passes) == 208 && offsetof(Control, sun_body_rays) == 232 && offsetof(Control, body_count) == 264 &&
-              offsetof(Control, bodies_refused) == 272 && offsetof(Control, sun_view_passes) == 280 &&
-              offsetof(Control, sun_class) == 288 && offsetof(Control, sun_turned_passes) == 384 && offsetof(Control, bounce_state) == 416 &&
-              offsetof(Control, bounce_passes) == 424 && offsetof(Control, lamp_state) == 432 && offsetof(Control, traced_state) == 440 &&
-              offsetof(Control, between_state) == 448 && offsetof(Control, between_most) == 456 && offsetof(Control, slots) == 464 &&
-              offsetof(Control, sun_features) == 464 + slot_count * sizeof(Slot) && sizeof(Control) == 472 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
+static_assert(offsetof(Control, sr_state) == 56 && offsetof(Control, link_serial) == 80 && offsetof(Control, generation) == 88 &&
+              offsetof(Control, published) == 136, "the control block's layout is part of the ABI");
+static_assert(offsetof(Control, sun_passes) == 192 && offsetof(Control, sun_body_rays) == 216 && offsetof(Control, body_count) == 248 &&
+              offsetof(Control, bodies_refused) == 256 && offsetof(Control, sun_view_passes) == 264 &&
+              offsetof(Control, sun_class) == 272 && offsetof(Control, sun_turned_passes) == 368 && offsetof(Control, bounce_state) == 400 &&
+              offsetof(Control, lamp_state) == 408 && offsetof(Control, traced_state) == 416 &&
+              offsetof(Control, between_state) == 424 && offsetof(Control, between_most) == 432 && offsetof(Control, slots) == 440 &&
+              offsetof(Control, sun_features) == 440 + slot_count * sizeof(Slot) && offsetof(Control, cpu_fences) == 444 + slot_count * sizeof(Slot) &&
+              offsetof(Control, relay_inputs) == 448 + slot_count * sizeof(Slot) && offsetof(Control, nr_state) == 472 + slot_count * sizeof(Slot) &&
+              sizeof(Control) == 480 + slot_count * sizeof(Slot), "the control block's layout is part of the ABI");
 
 inline uint64_t read64(const volatile LONG64 &v) { return uint64_t(InterlockedCompareExchange64(const_cast<volatile LONG64 *>(&v), 0, 0)); }
 inline void write64(volatile LONG64 &v, uint64_t value) { InterlockedExchange64(&v, LONG64(value)); }

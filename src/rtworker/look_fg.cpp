@@ -12,12 +12,7 @@ NVSDK_NGX_Parameter *P(void *p) { return static_cast<NVSDK_NGX_Parameter *>(p); 
 
 bool Fg::fail(const char *what, unsigned result) {
     result_ = result;
-    snprintf(why_text_, sizeof why_text_, "%s (0x%08X)", what, result);
-    if (FILE *log = ngx_log()) {
-        fprintf(log, "fg: %s\n", why_text_);
-        fflush(log);
-    }
-    return false;
+    return ngx_failed("fg", what, result, why_text_);
 }
 
 bool Fg::start(Ngx &ngx) {
@@ -39,11 +34,9 @@ bool Fg::start(Ngx &ngx) {
     }
     if (!available)
         return fail("NGX says frame generation is not available (is nvngx_dlssg.dll beside nvngx_dlss.dll?)", unsigned(init_result));
-    NVSDK_NGX_Parameter *params = nullptr;
-    const NVSDK_NGX_Result r = NVSDK_NGX_D3D12_AllocateParameters(&params);
-    if (NVSDK_NGX_FAILED(r))
-        return fail("NGX gave no parameter block", unsigned(r));
-    params_ = params;
+    unsigned r = 0;
+    if (!ngx_params(params_, r))
+        return fail("NGX gave no parameter block", r);
     return true;
 }
 
@@ -56,8 +49,7 @@ bool Fg::create(ID3D12GraphicsCommandList *list, unsigned width, unsigned height
     NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_DLSSG_Parameter_ResourceNeverProvided_Flags,
                               NVSDK_NGX_DLSSG_ResourceFlags_HUDLess | NVSDK_NGX_DLSSG_ResourceFlags_UI | NVSDK_NGX_DLSSG_ResourceFlags_UIAlpha |
                                   NVSDK_NGX_DLSSG_ResourceFlags_BidirectionalDistortionField | NVSDK_NGX_DLSSG_ResourceFlags_OutputReal);
-    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled, 0);
-    NVSDK_NGX_DLSSG_Create_Params c{};
+    NVSDK_NGX_Parameter_SetUI(p, NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled, 0);    NVSDK_NGX_DLSSG_Create_Params c{};
     c.Width = width;
     c.Height = height;
     c.NativeBackbufferFormat = format;
@@ -71,6 +63,8 @@ bool Fg::create(ID3D12GraphicsCommandList *list, unsigned width, unsigned height
                     "NGX could not create frame generation", unsigned(r));
     handle_ = handle;
     width_ = width, height_ = height, render_w_ = render_w, render_h_ = render_h;
+    format_ = format;
+    hdr_ = format == DXGI_FORMAT_R10G10B10A2_UNORM;   // an HDR world's, in HDR10's form (look_protocol.hpp, between_pq)
     result_ = unsigned(r);
     return true;
 }
@@ -107,6 +101,7 @@ bool Fg::evaluate(ID3D12GraphicsCommandList *list, ID3D12Resource *picture, ID3D
     std::memcpy(o.cameraFwd, camera_.forward, 12);
     o.cameraNear = camera_.near_plane, o.cameraFar = camera_.far_plane;
     o.cameraFOV = camera_.fov, o.cameraAspectRatio = camera_.aspect;
+    o.colorBuffersHDR = hdr_;   // ("full HDR (rendering to an HDR monitor)": HDR10's form)
     o.depthInverted = false;
     o.cameraMotionIncluded = true;   // our motion has the camera's in it
     o.reset = reset;
@@ -127,9 +122,7 @@ void Fg::release() {
 
 void Fg::shutdown() {
     release();
-    if (params_)
-        NVSDK_NGX_D3D12_DestroyParameters(P(params_));
-    params_ = nullptr;
+    ngx_params_free(params_);
     ngx_ = nullptr;
 }
 }

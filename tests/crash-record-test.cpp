@@ -36,8 +36,24 @@ static std::string crash_copy(const char *how, int &code) {
     return output;
 }
 
+// The game's thread stuck in a loop of its own for `ms` (no frame shown meanwhile).
+__declspec(noinline) static void stuck_here(DWORD ms) {
+    const ULONGLONG end = GetTickCount64() + ms;
+    volatile unsigned spin = 0;
+    while (GetTickCount64() < end) ++spin;
+}
+
 int main(int argc, char **argv) {
     using xi12::native::crash_record::describe;
+    if (argc > 1 && !std::strcmp(argv[1], "--freeze")) {
+        // The freeze record in a copy: a frame, a freeze of 3.5 s (the watcher at 1 s must name this program), frames again.
+        xi12::native::crash_record::install();
+        xi12::native::crash_record::watch_frames(1);
+        xi12::native::crash_record::frame_shown();
+        stuck_here(3500);
+        for (int i = 0; i < 25; ++i) { xi12::native::crash_record::frame_shown(); Sleep(100); }
+        return 0;
+    }
     if (argc > 1 && (!std::strcmp(argv[1], "--crash") || !std::strcmp(argv[1], "--crash-thread"))) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);   // no Windows crash window for the copy
         xi12::native::crash_record::install();
@@ -96,6 +112,26 @@ int main(int argc, char **argv) {
     CHECK(output.find("(a thread that started in crash-record-tests.exe+0x") != std::string::npos);
     CHECK(output.find("access violation (c0000005) reading 00000000 in crash-record-tests.exe+0x") != std::string::npos);
     CHECK(unsigned(code) == 0xC0000005u);
+
+    // The freeze line (KraturLabs/XIris#237): the place, then the one call among the copied words.
+    xi12::native::crash_record::describe_stop(back, stack, 4, line, sizeof line);
+    std::printf("%s\n", line);
+    CHECK(std::strncmp(line, "in ", 3) == 0 && std::strncmp(line + 3, expected, std::strlen(expected)) == 0);
+    calls = std::strstr(line, "nearest first: ");
+    CHECK(calls && std::strcmp(calls + std::strlen("nearest first: "), expected) == 0);
+    xi12::native::crash_record::describe_stop(back, empty, 4, line, sizeof line);
+    CHECK(std::strstr(line, "nearest first: none found"));
+    // A real freeze in a copy: the line names this program as where the game's thread stands, and the end of the freeze.
+    output = crash_copy("--freeze", code);
+    CHECK(output.find("native: freeze record ready: 1 s") != std::string::npos);
+    CHECK(output.find("native: FROZEN: no frame for ") != std::string::npos);
+    // (in this program, or in the clock's call it makes, with this program among the calls on the stack)
+    const size_t frozen = output.find("native: FROZEN");
+    CHECK(frozen != std::string::npos && output.find(" stands in ", frozen) != std::string::npos &&
+          output.find("crash-record-tests.exe+0x", frozen) < output.find('\n', frozen));
+    CHECK(output.find("native: frames again after about ") != std::string::npos);
+    CHECK(output.find("native: FROZEN") == output.rfind("native: FROZEN"));   // once per freeze
+    CHECK(code == 0);
 
     std::printf(failed ? "%d failed\n" : "crash record: all passed\n", failed);
     return failed;

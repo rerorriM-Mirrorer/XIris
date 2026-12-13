@@ -1,5 +1,5 @@
 #pragma once
-// A command file beside the renderer, for scripted tests and the Windower panel: one line, claimed by renaming the file
+// A command file (in xiris\commands: file_layout.hpp), for scripted tests and the Windower panel: one line, claimed by renaming the file
 // to <file>.done (so a writer never races the reader), answered in <file>.result ("ok" or "rejected"), for the look's
 // file after every value is written to <file>.values. Polled by the render thread only.
 #include <windows.h>

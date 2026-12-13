@@ -2,6 +2,7 @@
 
 #include "d3d8to9.hpp"
 #include "log_trim.hpp"
+#include "file_layout.hpp"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -44,11 +45,14 @@ namespace xi12
 			std::to_string(HIWORD(f->dwProductVersionLS));
 	}
 
-	// The Windower panel's way to its own game's command file (look-command-<id>.txt beside d3d8.dll, look_settings.cpp):
+	// The Windower panel's way to its own game's command file (look-command-<id>.txt in xiris\commands, look_settings.cpp):
 	// Windower's Lua has no call for the process id or for where the game loaded d3d8.dll from (beside pol.exe, a server's
-	// loader, anywhere), but its os.getenv reads the environment, copied when Windower's Lua loads, after this.
+	// loader, anywhere), but its os.getenv reads the environment, copied when Windower's Lua loads, after this. XIRIS_DIR
+	// is the command files' folder, which the panels since 1.0.8 follow wherever it is (up to 1.0.14: d3d8.dll's own).
+	// XIRIS_LOG_DIR is d3d8.dll's folder, where the helper writes its log beside ours (look_role.cpp).
 	static const BOOL g_game_id = SetEnvironmentVariableW(L"XIRIS_GAME", std::to_wstring(GetCurrentProcessId()).c_str());
-	static const BOOL g_game_dir = SetEnvironmentVariableW(L"XIRIS_DIR", (dll_dir() + L"\\").c_str());
+	static const BOOL g_game_dir = SetEnvironmentVariableW(L"XIRIS_DIR", layout::folder(dll_dir(), L"commands").c_str());
+	static const BOOL g_log_dir = SetEnvironmentVariableW(L"XIRIS_LOG_DIR", (dll_dir() + L"\\").c_str());
 
 	static FILE *g_log = nullptr;
 	static wchar_t g_log_name[16];   // xiris, or xiris-2 ... (a plain array: ready before any constructor runs)
@@ -56,7 +60,7 @@ namespace xi12
 
 	// (g_log_mutex held) The first of xiris.log, xiris-2.log ... xiris-9.log that no other game is writing, opened so none can
 	// write into it (several games from one folder: multiboxing). Its number is passed on to the helper through XIRIS_LOG
-	// (inherited when the helper starts), so xiris-2.log goes with xiris-helper-2.log.
+	// (inherited when the helper starts, as XIRIS_LOG_DIR is), so xiris-2.log goes with xiris-helper-2.log.
 	static FILE *open_log(const std::wstring &dir)
 	{
 		for (int n = 1; n <= 9; ++n)
@@ -70,6 +74,19 @@ namespace xi12
 			}
 		}
 		return nullptr;
+	}
+
+	static bool g_trimming = false;   // (g_log_mutex held) a cut is queued or running
+
+	// A pool thread's: the cut (log_trim.hpp, about 10 ms) off the thread that wrote the line, usually the one that draws
+	// the game. Lines written meanwhile wait for the lock and follow the kept ones.
+	static void CALLBACK trim_aside(PTP_CALLBACK_INSTANCE, void *)
+	{
+		std::lock_guard<std::mutex> lock(g_log_mutex);
+		try {
+			trim_log(g_log, (dll_dir() + L"\\" + g_log_name + L".log").c_str());
+		} catch (...) {}   // (no memory for the name: tried again at the next line)
+		g_trimming = false;
 	}
 
 	// (g_log_mutex held) xiris.log starts fresh at each launch. Within a session it is capped (log_trim.hpp): past 10 MB
@@ -89,8 +106,8 @@ namespace xi12
 		vfprintf(g_log, fmt, ap);
 		fputc('\n', g_log);
 		fflush(g_log);
-		if (trim && ftell(g_log) >= log_cap)
-			trim_log(g_log, (dll_dir() + L"\\" + g_log_name + L".log").c_str());
+		if (trim && !g_trimming && ftell(g_log) >= log_cap)
+			g_trimming = TrySubmitThreadpoolCallback(trim_aside, nullptr, nullptr) != FALSE;
 	}
 
 	void log(const char *fmt, ...)
@@ -136,13 +153,15 @@ namespace xi12
 	// Keys that are no longer settings of the build you play. A package or document may still set them: each such line
 	// is named in the log, so none changes meaning silently. Switch gone: its fix is always on. Removed: the feature
 	// left the renderer (step 4). Inspection: a development switch only the inspection build reads. Moved: the feature
-	// is now switched by another key (`instead`), so the old line is never read.
+	// is now switched by another key (`instead`), so the old line is never read. Always: a look setting the lighting
+	// overrode every frame, now what it always does (look_always_on), whatever the line says.
 	struct SettingClass { const char *key; const char *what; int value; const char *instead = nullptr; };
 	static const SettingClass kNotSettings[] = {
 		{"native.scene_texture_completion", "gone", 1}, {"native.vr_actor_subarea_continuity", "gone", 1},
 		{"native.vr_eye_fog", "gone", 1}, {"native.vr_query_state_restore", "gone", 1}, {"native.scene_wind_group", "gone", 1},
 		{"native.actor_handoff", "removed", 0}, {"native.object_visibility", "removed", 0}, {"native.visibility_async", "removed", 0},
 		{"native.visibility_async_audit", "removed", 0}, {"native.effect_probe_reuse", "removed", 0}, {"native.vr_head_camera", "removed", 0},
+		{"native.vr_name_pass", "removed", 0}, {"native.vr_names_timing", "removed", 0},
 		{"native.effect_billboards", "inspection", 1}, {"native.effect_crossfade", "inspection", 1}, {"native.effect_depth", "inspection", 1},
 		{"native.effect_distortion", "inspection", 1}, {"native.effect_eye_batches", "inspection", 1},
 		{"native.effect_eye_texcoords", "inspection", 1}, {"native.effect_full_distortion", "inspection", 1},
@@ -152,12 +171,22 @@ namespace xi12
 		{"native.m1_actor_body", "inspection", 1}, {"native.m1_actor_consumers", "inspection", 1}, {"native.m1_actor_schedule", "inspection", 1},
 		{"native.m1_actor_shared_pose", "inspection", 1}, {"native.m1_moving_zones", "inspection", 1}, {"native.m1_view_select", "inspection", 1},
 		{"native.visibility_every_frame", "inspection", 1}, {"native.vr_door_visibility", "inspection", 1},
-		{"native.vr_glow_visibility", "inspection", 1}, {"native.vr_invisible_body", "inspection", 1}, {"native.vr_model_visibility", "inspection", 1},
+		{"native.vr_glow_visibility", "inspection", 1}, {"native.invisible_body", "inspection", 1}, {"native.vr_model_visibility", "inspection", 1},
+		{"native.vr_invisible_body", "moved", 0, "native.invisible_body = 0 | 1 (inspection builds; the flat view and the headset)"},
 		// The parked continuous celestial clock (and its first name) is the live smooth sun and moon now.
 		{"native.zone_continuous_time", "moved", 0, "native.rt_sun_smooth = on | off (default on, inside the look), live: /look sun smooth"},
 		{"native.sun_moon_continuous_time", "moved", 0, "native.rt_sun_smooth = on | off (default on, inside the look), live: /look sun smooth"},
 		// The sun shadow map d3d8.dll once drew itself (the helper lights the scene now: Sun & Moon Shadows in the panel).
 		{"native.sun_moon", "removed", 0},
+		{"native.rt_sun_cutouts", "always", 0}, {"native.rt_sun_characters", "always", 0}, {"native.rt_sun_layers", "always", 0},
+		{"native.rt_sun_layers_drawn", "always", 0}, {"native.rt_sun_all", "always", 0}, {"native.rt_sun_plantself", "always", 0},
+		{"native.rt_characters_pixel", "always", 0}, {"native.rt_ao_characters", "always", 0}, {"native.rt_bounce_lamps", "always", 0},
+		{"native.rt_bounce_speed", "always", 0}, {"native.rt_lamps_characters", "always", 0}, {"native.rt_lamps_place", "always", 0},
+		{"native.rt_lamps_add", "always", 0}, {"native.rt_lamps_single", "always", 0}, {"native.rt_lamps_models", "always", 0},
+		{"native.rt_traced_sky", "always", 0}, {"native.rt_traced_dome", "always", 0},
+		{"native.rt_sun_turned", "always", 0}, {"native.rt_sun_turned_gate", "always", 0},
+		{"native.rt_sun_path", "always", 0}, {"native.rt_sun_lowest", "always", 0}, {"native.rt_sun_hold", "removed", 0},
+		{"native.rt_lamp_keep", "gone", 1}, {"native.eyes", "removed", 0}, {"native.eyes_strength", "removed", 0}, {"native.eyes_speed", "removed", 0},
 	};
 	static void name_settings_that_changed_class()
 	{
@@ -173,7 +202,9 @@ namespace xi12
 				log(same ? "native: setting %s = %d is the built-in value; an inspection-build switch (line unnecessary)"
 					: "native: setting %s = %d IGNORED: an inspection-build switch; this build keeps %d", k.key, v, k.value);
 #endif
-			} else if (!strcmp(k.what, "moved"))
+			} else if (!strcmp(k.what, "always"))
+				log("native: setting %s = %s IGNORED: the lighting always has it (line unnecessary)", k.key, it->second.c_str());
+			else if (!strcmp(k.what, "moved"))
 				log("native: setting %s = %s IGNORED: moved; use %s", k.key, it->second.c_str(), k.instead);
 			else if (!strcmp(k.what, "gone"))
 				log(same ? "native: setting %s = %d: switch retired, its fix is always on (line unnecessary)"
@@ -243,7 +274,6 @@ namespace xi12
 		return def;
 #endif
 	}
-	float cfg_float(const char *key, float def) { const std::string v = cfg(key, ""); return v.empty() ? def : static_cast<float>(atof(v.c_str())); }
 	Backend backend() { load_config(); return g_backend; }
 
 	const char *backend_name()

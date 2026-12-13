@@ -23,8 +23,9 @@ class Upscaler {
     virtual ~Upscaler() = default;
     // The feature for `mode` (render size to output size), recorded on `list` where it needs one (an open direct list;
     // execute and finish it before the first evaluate; on a failure, release() without executing it).
+    // hdr: the picture's light may pass 1 (GenerationHdr).
     virtual bool create(ID3D12GraphicsCommandList *list, unsigned render_w, unsigned render_h, unsigned output_w,
-                        unsigned output_h, unsigned mode) = 0;
+                        unsigned output_h, unsigned mode, bool hdr) = 0;
     virtual bool evaluate(ID3D12GraphicsCommandList *list, const Inputs &in) = 0;
     virtual void release() = 0;                   // the feature, once the GPU is done with it
     virtual bool ready() const = 0;               // made
@@ -34,11 +35,12 @@ class Upscaler {
     // Made for these pictures: the upscaler, the mode and the sizes the generation names.
     bool fits(const Generation &g) const {
         return ready() && kind() == generation_upscaler(g) && mode_ == g.dlss && render_w_ == g.render_width && render_h_ == g.render_height &&
-               output_w_ == g.result_width && output_h_ == g.result_height;
+               output_w_ == g.result_width && output_h_ == g.result_height && hdr_ == ((g.before & GenerationHdr) != 0);
     }
     unsigned result() const { return result_; }   // the vendor's last code
 
   protected:
     unsigned mode_ = 0, render_w_ = 0, render_h_ = 0, output_w_ = 0, output_h_ = 0, result_ = 0;
+    bool hdr_ = false;
 };
 }

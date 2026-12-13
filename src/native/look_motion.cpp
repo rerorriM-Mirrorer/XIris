@@ -6,6 +6,8 @@
 #include "kMotionPsCamera.h"
 #include "kMotionVsReplay.h"
 #include "kMotionPsReplay.h"
+#include "kMotionVsRings.h"
+#include "kMotionPsRings.h"
 #include "kMotionPsView.h"
 #include "kMotionCsStats.h"
 #include <algorithm>
@@ -53,10 +55,11 @@ void MotionSink::moving(const XMFLOAT4X4 &now) {
     moving_now = now; moving_frame = frame;
 }
 void MotionSink::forget(const void *owner) {
-    draws.erase(std::remove_if(draws.begin(), draws.end(), [&](const MotionDraw &d) { return d.owner == owner; }), draws.end());
+    for (auto *list : {&draws, &rings})
+        list->erase(std::remove_if(list->begin(), list->end(), [&](const MotionDraw &d) { return d.owner == owner; }), list->end());
 }
 void MotionSink::begin(uint64_t f) {
-    frame = f; draws.clear();
+    frame = f; draws.clear(); rings.clear(); ring_pixels = 0; ring_samples = 0;
     bodies = bodies_moved = bodies_unseen = bodies_cpu = 0;
     if (f % 600 == 0)   // pieces not shown for a while hold nothing a later frame can use
         for (auto i = shown.begin(); i != shown.end();) i = i->second.frame + 2 < f ? shown.erase(i) : std::next(i);
@@ -121,12 +124,27 @@ bool LookMotion::init(Renderer &r) {
     p.InputLayout = {layout, 4};
     p.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;   // the depth copy stays the camera pass's
     ok = ok && SUCCEEDED(r.dev->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&replay_pso_)));
+    // The rings' mask: colour and the body's depth, the nearest outlined body kept (a depth test of its own).
+    p.VS = {kMotionVsRings, sizeof kMotionVsRings};
+    p.PS = {kMotionPsRings, sizeof kMotionPsRings};
+    p.NumRenderTargets = 2;
+    p.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    p.RTVFormats[1] = DXGI_FORMAT_R32G32_FLOAT;
+    p.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    p.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    p.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    p.DepthStencilState.DepthEnable = TRUE;
+    p.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    p.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    ok = ok && SUCCEEDED(r.dev->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&rings_pso_)));
+    p.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    p.DepthStencilState = {};
     p.VS = {kMotionVsFull, sizeof kMotionVsFull};
     p.PS = {kMotionPsView, sizeof kMotionPsView};
     p.InputLayout = {};
     p.NumRenderTargets = 1;
     p.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
-    p.RTVFormats[1] = p.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    p.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
     p.BlendState.IndependentBlendEnable = FALSE;
     ok = ok && SUCCEEDED(r.dev->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&view_pso_)));
     D3D12_COMPUTE_PIPELINE_STATE_DESC c{};
@@ -141,11 +159,11 @@ void LookMotion::shutdown() {
     if (!r_) return;
     release();
     const auto later = [&](auto &object) { if (object) r_->release_later(object.Detach()); };
-    later(camera_pso_); later(replay_pso_); later(view_pso_); later(stats_pso_); later(root_); later(stats_root_);
+    later(camera_pso_); later(replay_pso_); later(view_pso_); later(stats_pso_); later(rings_pso_); later(root_); later(stats_root_);
 }
 void LookMotion::release() {
     if (!r_) return;
-    drop(motion_); drop(kind_); drop(depth_); drop(view_); drop(kept_picture_); kept_ = false;
+    drop(motion_); drop(kind_); drop(depth_); drop(view_); drop(kept_picture_); release_rings(); kept_ = false;
     if (totals_) r_->release_later(totals_.Detach());
     for (auto &p : pending_) r_->release_later(p.readback.Detach());
     for (auto &s : spare_readbacks_) r_->release_later(s.Detach());
@@ -175,23 +193,13 @@ bool LookMotion::make(Picture &p, UINT w, UINT h, DXGI_FORMAT format, DXGI_FORMA
     return true;
 }
 void LookMotion::drop(Picture &p) {
+    // The helper's goes back as it was taken (flat lets one go after a frame that was not handed over, or that the
+    // outlines read after the hand-off, and may take the same one again).
+    if (p.shared) r_->transition(p.res.Get(), p.state, D3D12_RESOURCE_STATE_COMMON);
     if (p.res) r_->release_later(p.res.Detach());
     if (p.srv != UINT_MAX) r_->srv_cpu.release(p.srv);
     if (p.rtv != UINT_MAX) r_->rtv_cpu.release(p.rtv);
     p = {};
-}
-bool LookMotion::copy_out(ID3D12Resource *motion, ID3D12Resource *depth, UINT w, UINT h) {
-    if (!motion_.res || !depth_.res || motion_.width != w || motion_.height != h) return false;
-    r_->transition(motion_.res.Get(), motion_.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    r_->transition(depth_.res.Get(), depth_.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    D3D12_RESOURCE_STATES states[2]{D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON};
-    r_->transition(motion, states[0], D3D12_RESOURCE_STATE_COPY_DEST);
-    r_->transition(depth, states[1], D3D12_RESOURCE_STATE_COPY_DEST);
-    r_->list->CopyResource(motion, motion_.res.Get());
-    r_->list->CopyResource(depth, depth_.res.Get());
-    r_->transition(motion, states[0], D3D12_RESOURCE_STATE_COMMON);
-    r_->transition(depth, states[1], D3D12_RESOURCE_STATE_COMMON);
-    return true;
 }
 void LookMotion::read(Picture &p) {
     r_->transition(p.res.Get(), p.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -257,7 +265,7 @@ bool LookMotion::prepare(const MotionFrame &f, const std::vector<MotionDraw> &dr
     memset(up.cpu + 256 * (1 + blocks), 0, 256);
     no_attributes_ = {up.gpu + 256 * (1 + blocks), 256, 0};
     memcpy(up.cpu, &f, sizeof f);
-    frame_constants_ = up.gpu;
+    frame_constants_ = up.gpu; frame_ = f;
     draw_constants_.resize(draws.size());
     const auto clip_now = XMLoadFloat4x4(&vp), clip_before = XMLoadFloat4x4(&previous_vp);
     size_t at = 0;
@@ -316,6 +324,81 @@ size_t LookMotion::replay(const std::vector<MotionDraw> &draws) {
         l->DrawIndexedInstanced(d.count, 1, d.first, 0, 0);
     }
     return draws.size();
+}
+
+bool LookMotion::rings(const std::vector<MotionDraw> &draws, const XMFLOAT4X4 &vp, D3D12_CPU_DESCRIPTOR_HANDLE depth,
+                       UINT w, UINT h) {
+    if (draws.empty() || !rings_pso_ || !w || !h) return false;
+    if (!rings_.res || rings_.width != w || rings_.height != h) {
+        release_rings();
+        if (!make(rings_, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, true) ||
+            !make(rings_depth_, w, h, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, true)) { release_rings(); return false; }
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
+        d.Format = DXGI_FORMAT_D32_FLOAT; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        D3D12_CLEAR_VALUE cleared{}; cleared.Format = DXGI_FORMAT_D32_FLOAT; cleared.DepthStencil.Depth = 1;
+        if (FAILED(r_->dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_DEPTH_WRITE, &cleared, IID_PPV_ARGS(&rings_z_)))) {
+            log("native: outlines: the rings' depth %ux%u could not be made", w, h);
+            release_rings(); return false;
+        }
+        rings_dsv_ = r_->dsv_cpu.alloc();
+        r_->dev->CreateDepthStencilView(rings_z_.Get(), nullptr, r_->dsv_cpu.at(rings_dsv_));
+    }
+    // Uploads first (one may submit the list): this frame's constants with the window's size in jitter.zw (the kept
+    // picture's shift, which the rings do not read: look_motion.hlsl vs_rings), then a block per run of surfaces with the
+    // same body (its colour, bias and number: 1, 2, ... in draw order, so a ring is kept off its own body only).
+    const auto same = [&](size_t i) { return i && draws[i].owner == draws[i - 1].owner && draws[i].ring == draws[i - 1].ring && draws[i].bias == draws[i - 1].bias; };
+    size_t blocks = 0;
+    for (size_t i = 0; i < draws.size(); ++i) blocks += !same(i);
+    const auto up = r_->upload(256 * (1 + blocks), 256);
+    if (!up.cpu) return false;
+    MotionFrame f = frame_;
+    f.jitter[2] = float(w); f.jitter[3] = float(h);
+    memcpy(up.cpu, &f, sizeof f);
+    std::vector<D3D12_GPU_VIRTUAL_ADDRESS> constants(draws.size());
+    const auto clip = XMLoadFloat4x4(&vp);
+    for (size_t i = 0, at = 1; i < draws.size(); ++i) {
+        const auto &d = draws[i];
+        if (same(i)) { constants[i] = constants[i - 1]; continue; }
+        DrawConstants c{};
+        XMStoreFloat4x4(&c.clip, XMLoadFloat4x4(&d.world) * clip);
+        c.previous_clip = c.clip;
+        c.draw[0] = float(d.ring & 0xFFFFFF); c.draw[1] = d.bias; c.draw[2] = float(d.ring >> 24) / 255.f; c.draw[3] = float(at);   // (ps_rings)
+        memcpy(up.cpu + 256 * at, &c, sizeof c);
+        constants[i] = up.gpu + 256 * at++;
+    }
+    auto *l = r_->list;
+    r_->ensure_open();
+    for (Picture *p : {&rings_, &rings_depth_}) r_->transition(p->res.Get(), p->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_CPU_DESCRIPTOR_HANDLE targets[2]{r_->rtv_cpu.at(rings_.rtv), r_->rtv_cpu.at(rings_depth_.rtv)};
+    const D3D12_CPU_DESCRIPTOR_HANDLE z = r_->dsv_cpu.at(rings_dsv_);
+    const float none[4]{};
+    for (const auto &t : targets) l->ClearRenderTargetView(t, none, 0, nullptr);
+    l->ClearDepthStencilView(z, D3D12_CLEAR_FLAG_DEPTH, 1.f, 0, 0, nullptr);
+    l->OMSetRenderTargets(2, targets, FALSE, &z);
+    const D3D12_CPU_DESCRIPTOR_HANDLE table[5]{depth, r_->null_srv_2d, r_->null_srv_2d, r_->null_srv_2d, r_->null_srv_2d};
+    bind(up.gpu, table, w, h);
+    l->SetGraphicsRootDescriptorTable(3, no_texture_);
+    l->SetGraphicsRootDescriptorTable(4, cut_samplers_[0]);
+    l->SetPipelineState(rings_pso_.Get());
+    D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    D3D12_GPU_VIRTUAL_ADDRESS bound = 0;
+    for (size_t i = 0; i < draws.size(); ++i) {
+        const auto &d = draws[i];
+        if (constants[i] != bound) { bound = constants[i]; l->SetGraphicsRootConstantBufferView(1, bound); }
+        if (d.topology != topology) { topology = d.topology; l->IASetPrimitiveTopology(topology); }
+        const D3D12_VERTEX_BUFFER_VIEW streams[3]{d.current, d.current, no_attributes_};
+        l->IASetVertexBuffers(0, 3, streams);
+        l->IASetIndexBuffer(&d.indices);
+        l->DrawIndexedInstanced(d.count, 1, d.first, 0, 0);
+    }
+    return true;
+}
+void LookMotion::release_rings() {
+    drop(rings_); drop(rings_depth_);
+    if (rings_z_) r_->release_later(rings_z_.Detach());
+    if (rings_dsv_ != UINT_MAX) { r_->dsv_cpu.release(rings_dsv_); rings_dsv_ = UINT_MAX; }
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE LookMotion::view(const MotionFrame &f, D3D12_CPU_DESCRIPTOR_HANDLE world) {

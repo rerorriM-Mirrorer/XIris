@@ -15,7 +15,6 @@ namespace xi12
 	int cfg_int(const char *key, int def = 0);
 	// A development switch read only by the inspection build (XI12_SCENE_DEBUG); the build you play keeps `def`.
 	int cfg_inspection_int(const char *key, int def);
-	float cfg_float(const char *key, float def = 0.0f);
 	Backend backend();
 	const char *backend_name();
 	void log(const char *fmt, ...);

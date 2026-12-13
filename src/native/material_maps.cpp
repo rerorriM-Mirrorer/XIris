@@ -4,8 +4,8 @@
 #include "xi.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
-#include <fstream>
 
 namespace xi12::native {
 namespace {
@@ -16,28 +16,20 @@ struct Grid {
 constexpr Grid grids[] = {
 #include "material_grids.inc"
 };
-// Each kind's roughness on the pack's scale, which path tracing's shine reads (look_bounce.hlsl: 0.42, the pack's typical
-// texel, takes the dial whole): stone, the commonest kind, at 0.42, so labelled stone shines as unlabelled scenery does
-// (at 0.75 it took under half of it, and the ground went patchy where labelled and unlabelled pieces met). Sand, soil
-// and snow keep about two fifths of the shine; vegetation, fabric and paper none.
-static constexpr uint8_t roughness[] = {0, 107, 139, 34, 198, 198, 198, 255, 255, 255, 48, 82, 18};
-static_assert(std::size(grids) * 32 <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-constexpr uint64_t kBudget = 24ull << 20;   // map bytes read and sent in one frame (a zone's first frames spread over a few)
+// Each kind's roughness on the pack's scale, which path tracing's shine reads for how sharp and how strong it is
+// (look_bounce.hlsl: 0.42, the pack's typical texel, takes the dial whole): stone, the commonest kind, at 0.42; metal,
+// ice and ceramic sharper; wood (bare planks) about a quarter of the dial, near what real wood mirrors (at three fifths
+// the sky it showed outshone a dark deck's own colour in shade: lavender decks, Windurst Waters); snow about half;
+// leaves and grass a waxy third; sand and soil, dry and crumbly, a fifth; fabric and paper a faint sheen. Scenery with
+// no kind is matte (the shine's rule by surface). (look_bounce.hlsl's kCharacterRough is the same table.)
+static constexpr uint8_t roughness[] = {0, 107, 215, 34, 224, 230, 179, 235, 235, 204, 48, 82, 18};
+// The grids lie in columns of 512 (32 cells a side each; scenery_renderer.cpp's ps_sun_own finds grid t at column
+// t / 512, row t % 512): Direct3D 12's 16384 a side holds 512 columns of them.
+constexpr UINT kGridColumn = 512;
+constexpr UINT kGridColumns = UINT((std::size(grids) + kGridColumn - 1) / kGridColumn);
+static_assert(kGridColumns * 32 <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+constexpr uint64_t kBudget = 24ull << 20;   // map bytes sent to the GPU in one frame (a zone's first frames spread over a few)
 constexpr uint64_t kUnused = 3600;          // frames: a map no draw needed for that long is let go
-bool read_file(const std::wstring &path, std::vector<uint8_t> &out) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f)
-        return false;
-    const auto size = f.tellg();
-    if (size <= 0 || size > (64ll << 20))
-        return false;
-    try {
-        out.resize(size_t(size));
-    } catch (const std::bad_alloc &) {   // (the 32-bit game's address space)
-        return false;
-    }
-    return bool(f.seekg(0).read(reinterpret_cast<char *>(out.data()), size));
-}
 std::string narrow(const std::wstring &w) {
     std::string s;
     for (wchar_t c : w)
@@ -61,21 +53,39 @@ const std::wstring &material_pack_dir() {
     return dir;
 }
 
-MaterialLabel material_label(uint64_t identity, const char (&model)[17]) {
-    if (!identity) return {};
+static const MaterialIndex &material_labels() {
     static const MaterialIndex labels = [] {
         MaterialIndex index;
         std::vector<uint8_t> bytes;
-        if (read_file(dll_dir() + L"\\material-labels.bin", bytes))
+        // (the download's xiris folder; in a build, and an install whose xiris folder is from 1.0.14 or before: beside d3d8.dll)
+        if (material_read_file(dll_dir() + L"\\xiris\\material-labels.bin", bytes) || material_read_file(dll_dir() + L"\\material-labels.bin", bytes))
             index.read(bytes, "XMLB");
         log("native: %zu surface material labels", index.content.size());
         return index;
     }();
+    return labels;
+}
+
+MaterialLabel material_label(uint64_t identity, const char (&model)[17]) {
+    if (!identity) return {};
     // Unknown, stone, wood, metal, sand, soil, snow, fabric, paper, vegetation.
     // Ice, ceramic and water imagery follow vegetation.
     uint64_t kind;
-    if (!labels.find_surface(identity, model, kind) || kind >= sizeof roughness) return {};
+    if (!material_labels().find_surface(identity, model, kind) || kind >= sizeof roughness) return {};
     return {uint8_t(kind), roughness[kind]};
+}
+
+uint32_t material_character(Image &image) {
+    if (image.material_picture >= 0) return uint32_t(image.material_picture);
+    if (image.any_dirty || image.shadow.empty() || image.faces != 1) return 0;
+    const auto &top = image.shadow.front();
+    uint64_t key, kind = 0;
+    image.material_picture = 0;
+    if (material_key(uint32_t(image.format), top.data(), top.size(), image.width, image.height, key)) {
+        if (!material_labels().find(key, kind) || kind >= sizeof roughness) kind = 0;
+        image.material_picture = material_grid_tile(image) * 16 + int(kind);
+    }
+    return uint32_t(image.material_picture);
 }
 
 int material_grid_tile(Image &image) {
@@ -93,16 +103,28 @@ int material_grid_tile(Image &image) {
     return image.material_grid;
 }
 
+bool material_grid_has_metal(int tile) {
+    static const auto metal = [] {   // (once for all grids)
+        std::vector<bool> v;
+        for (const Grid &grid : grids) v.push_back(std::memchr(grid.cells, '0' + 3, 1024) != nullptr);
+        return v;
+    }();
+    return tile > 0 && size_t(tile) <= metal.size() && metal[size_t(tile) - 1];
+}
+
 void prepare_material_grids(Image &atlas, Device *device) {
     if (!atlas.res) {
-        if (!atlas.create(device, 32, UINT(std::size(grids)) * 32, 1, 1, 0, D3DFMT_A8L8, D3DPOOL_MANAGED, false))
+        const UINT rows = UINT(std::min<size_t>(std::size(grids), kGridColumn));
+        if (!atlas.create(device, kGridColumns * 32, rows * 32, 1, 1, 0, D3DFMT_A8L8, D3DPOOL_MANAGED, false))
             return;
-        auto *pixel = atlas.shadow.front().data();
-        for (const Grid &grid : grids)
+        auto *pixels = atlas.shadow.front().data();
+        for (size_t t = 0; t < std::size(grids); ++t)
             for (size_t i = 0; i < 1024; ++i) {
-                const unsigned kind = grid.cells[i] - '0';
-                *pixel++ = roughness[kind];
-                *pixel++ = uint8_t(kind);
+                const unsigned kind = grids[t].cells[i] - '0';
+                const size_t x = t / kGridColumn * 32 + i % 32, y = t % kGridColumn * 32 + i / 32;
+                uint8_t *pixel = pixels + (y * kGridColumns * 32 + x) * 2;
+                pixel[0] = roughness[kind];
+                pixel[1] = uint8_t(kind);
             }
     }
     atlas.upload_dirty(device);
@@ -116,12 +138,15 @@ void MaterialMaps::open(Renderer &r, const std::wstring &dir) {
     dir_ = dir;
     tried_ = true;
     std::vector<uint8_t> file;
-    if (!read_file(dir + L"\\index.bin", file) || !index_.read(file)) {
+    if (!material_read_file(dir + L"\\index.bin", file) || !index_.read(file)) {
         log("native: material maps: no pack in %s (index.bin missing or unreadable)", narrow(dir.substr(dir.find_last_of(L"\\/") + 1)).c_str());
         return;
     }
     log("native: material maps: %zu textures indexed in %s", index_.content.size(), narrow(dir.substr(dir.find_last_of(L"\\/") + 1)).c_str());
-    if (read_file(dir + L"\\xiris-names.bin", file) && names_.read(file, "XMNM"))
+    roughness_ = !material_read_file(dir + L"\\pack.ini", file) || material_pack_roughness(file);
+    if (!roughness_)
+        log("native: material maps: pack.ini says roughness = none: the pack's normals alone, our own roughness kept");
+    if (material_read_file(dir + L"\\xiris-names.bin", file) && names_.read(file, "XMNM"))
         log("native: material maps: %zu texture names (for HD packs' textures)", names_.content.size());
     else
         log("native: material maps: no names file (xiris-names.bin): textures an HD pack replaced find no maps");
@@ -132,15 +157,35 @@ std::string MaterialMaps::state() const {
         return "off";
     if (!ready())
         return "no pack found in " + narrow(dir_);
-    char s[200];
-    snprintf(s, sizeof s, "on, %u of our textures with maps (%u by their names), %u without%s%s", known_, by_name_, unknown_,
-             names_.content.empty() ? " (no names file for HD packs)" : "", failed_ ? " (some maps could not be read)" : "");
+    char s[256];
+    snprintf(s, sizeof s, "on, %u of our textures with maps (%u by their names), %u without%s%s%s", known_, by_name_, unknown_,
+             names_.content.empty() ? " (no names file for HD packs)" : "", failed_ ? " (some maps could not be read)" : "",
+             roughness_ ? "" : "; roughness from XIris (the pack has none)");
     return s;
 }
 
 void MaterialMaps::begin(Renderer &r) {
     spent_ = 0;
     frame_ = r.frame;
+    MaterialReader::Read got;
+    while (spent_ < kBudget && reader_.take(got)) {
+        asked_.erase(got.key);
+        MaterialFile mat;
+        Map m;
+        if (!got.ok || !mat.read(got.file)) {
+            bad_.insert(got.key);   // (the pack's file is missing or broken: textures that need it draw without)
+            if (!failed_++)
+                log("native: material maps: %s missing or unreadable (textures that need it draw without)", narrow(material_path(dir_, got.key)).c_str());
+        } else if (!maps_.count(got.key)) {
+            if (!upload(r, mat, m)) {
+                bad_.insert(got.key);
+                continue;
+            }
+            m.used = frame_;
+            maps_.emplace(got.key, m);
+            spent_ += got.file.size();
+        }
+    }
     if (frame_ < swept_ + 600)
         return;
     swept_ = frame_;
@@ -187,14 +232,11 @@ bool MaterialMaps::prepare(Renderer &r, Image &image, D3D12_CPU_DESCRIPTOR_HANDL
     }
     auto found = maps_.find(image.material_map);
     if (found == maps_.end()) {
-        if (!may_read || spent_ >= kBudget)
-            return false;
-        Map m;
-        if (!load(r, image.material_map, m)) {
-            image.material_state = 1;   // (the pack's file is broken: drawn without, logged once)
-            return false;
-        }
-        found = maps_.emplace(image.material_map, m).first;
+        if (bad_.count(image.material_map))
+            image.material_state = 1;   // (the pack's file is broken, or the GPU had no room: drawn without)
+        else if (may_read && asked_.insert(image.material_map).second)
+            reader_.ask(image.material_map, material_path(dir_, image.material_map));
+        return false;
     }
     found->second.used = frame_;
     views[0] = r.srv_cpu.at(found->second.srv[0]);
@@ -202,15 +244,7 @@ bool MaterialMaps::prepare(Renderer &r, Image &image, D3D12_CPU_DESCRIPTOR_HANDL
     return true;
 }
 
-bool MaterialMaps::load(Renderer &r, uint64_t key, Map &out) {
-    std::vector<uint8_t> file;
-    MaterialFile mat;
-    if (!read_file(material_path(dir_, key), file) || !mat.read(file)) {
-        if (!failed_++)
-            log("native: material maps: %s missing or unreadable (textures that need it draw without)", narrow(material_path(dir_, key)).c_str());
-        return false;
-    }
-    spent_ += file.size();
+bool MaterialMaps::upload(Renderer &r, const MaterialFile &mat, Map &out) {
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC desc{};
@@ -281,12 +315,15 @@ void MaterialMaps::drop(Renderer &r, Map &m) {
 }
 
 void MaterialMaps::close(Renderer &r) {
+    reader_.stop();
+    asked_.clear();
+    bad_.clear();
     for (auto &[key, m] : maps_)
         drop(r, m);
     maps_.clear();
     index_ = {};
     names_ = {};
-    tried_ = false;
+    tried_ = false, roughness_ = true;
     known_ = by_name_ = unknown_ = failed_ = logged_ = 0;
 }
 } // namespace xi12::native

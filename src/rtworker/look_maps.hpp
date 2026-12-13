@@ -66,6 +66,7 @@ class LookMaps {
     std::vector<float> reach_;   // per placement this job: its bounds in the light's space (x, y, toward the light, radius)
     // The bodies pool: the one opened (its serial), and the last serial that could not be opened (never tried again).
     ComPtr<ID3D12Resource> pool_;
+    ComPtr<ID3D12Resource> mirror_;   // under Wine, what was opened: pool_ is then our own copy of it (mirror.hpp)
     uint64_t serial_ = 0, failed_serial_ = 0;
     UINT64 pool_size_ = 0;
     std::vector<ComPtr<ID3D12Resource>> old_pools_;   // let go of once the helper closes (a pool changes with a new link)

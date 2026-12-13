@@ -33,7 +33,7 @@ bool eyes_check_view() const {
     const uint32_t v=look_used_.view;
     return (v==ViewMotion || v==ViewDepth || v==ViewKind) && eye_colour_srv_[0]!=UINT_MAX && eye_colour_srv_[1]!=UINT_MAX;
 }
-// Names and the target arrow in the eyes (draw_world_labels): while the look is drawn there, into a layer of their own per
+// Names and the target arrow in the eyes: while the look is drawn there, into a layer of their own per
 // eye (its depth a copy of the eye's), laid over the eye's lit picture at the cut, as flat's names after its copy: no
 // light, shadow or DLSS on them.
 Microsoft::WRL::ComPtr<IDirect3DTexture8> eye_names_[2];
@@ -124,6 +124,7 @@ void eyes_scenery_eye(SceneryRenderer &color,unsigned i,bool before) {
         look_used_.game_light!=0,1.f-look_used_.paint_shade,sun_all_on_,sun_fixed_kept_,sun_fixed_kept_ ? look_used_.cave_light : 1.f,sun_areas_);
     color.sun_shape(sun_fade_,sun_ray_shaped_ ? sun_ray_ : nullptr);
     color.sun_lamp_points(&frame_lamp_lookup_,lamps_marked_);
+    color.water_on(look_used_.water!=0);
     color.sun_paint(eye_sun_.paint(r_.frame) ? eye_sun_.paint_view(i) : D3D12_CPU_DESCRIPTOR_HANDLE{});   // (this eye's slice)
     if (eye_bounce_on_) color.bounce(&eye_bounce_);
 }
@@ -257,7 +258,7 @@ void eyes_drop_names() {
         eye_names_dsv_[i]=UINT_MAX; eye_names_depth_state_[i]=D3D12_RESOURCE_STATE_COMMON; eye_names_frame_[i]=UINT64_MAX;
     }
 }
-// In draw_world_labels, for eye `i`: its names layer as the target its name draws take, cleared and its depth copied
+// For eye `i`: its names layer as the target its name draws take, cleared and its depth copied
 // from the eye's at the frame's first call. False (the target untouched): names go into the eye as before, because the
 // look is not drawn there this frame.
 bool eyes_names_target(unsigned i,SceneryTarget &target) {
@@ -339,8 +340,11 @@ bool eyes_label_draw(D3DPRIMITIVETYPE type,UINT prims,const void *data,UINT stri
         (vs_ & D3DFVF_POSITION_MASK)!=D3DFVF_XYZRHW || !look_in_eyes() || !prepare_stereo_label()) return false;
     // The frame's first: what the eyes still have to draw comes before their depth is copied.
     if (eye_names_frame_[0]!=r_.frame || eye_names_frame_[1]!=r_.frame) { if (r_.eye_commands) r_.submit(); r_.ensure_open(); }
+    // Once both layers are ready this frame, the later labels skip the two checks (each asks whether the helper is still
+    // running: 2 to 3 us); eyes_label_flush checks again before they are drawn.
+    const bool ready=eye_names_frame_[0]==r_.frame && eye_names_frame_[1]==r_.frame && eyes_frame_==r_.frame && eyes_cut_frame_!=r_.frame;
     SceneryTarget target[2];
-    if (!eyes_names_target(0,target[0]) || !eyes_names_target(1,target[1])) return false;
+    if (!ready && (!eyes_names_target(0,target[0]) || !eyes_names_target(1,target[1]))) return false;
     label_flat_=true; draw_up(type,prims,data,stride); label_flat_=false;
     EyeLabel l;
     memcpy(l.rs,rs_,sizeof l.rs); memcpy(l.tss,tss_,sizeof l.tss);
@@ -438,7 +442,9 @@ void eyes_cut_look() {
             copied=stereo_.copy_eye(i,sets[i]->colour.Get(),colour,eye_depth_copy_[i].Get(),eye_depth_state_[i]);
             r_.transition(sets[i]->colour.Get(),colour,D3D12_RESOURCE_STATE_COMMON);
         }
-        if (copied) eyes_copy_before();   // path tracing, no effect this frame: the pictures before effects are these
+        // Path tracing, no effect this frame: no copies, the colours are the pictures (look::TracedBefore unset). One eye's
+        // taken alone (a glowing body's ring in that eye only): the other's too, so the pair is this frame's.
+        if (copied && (eye_before_frame_[0]==r_.frame || eye_before_frame_[1]==r_.frame)) eyes_copy_before();
         if (copied) eyes_effects_mask();  // DLSS's effects mask in each eye (clear without effects)
         if (!copied) why="the eyes could not be copied out";
         else {
@@ -503,12 +509,6 @@ void eyes_cut_look() {
                 bounce_ff_frame_=UINT64_MAX;
                 why="in use";
             } else {
-                slot.mode=look_used_.helper==HelperMark ? look::ModeMark : look::ModeCopy;
-                slot.sun_view=look_used_.view==ViewSun ? 1u : 0u;
-                slot.generation=helper_tex_.generation;
-                slot.render_width=w; slot.render_height=h; slot.output_width=helper_result_[0]; slot.output_height=helper_result_[1];
-                slot.sr=look_used_.dlss!=0;
-                slot.jitter[0]=eye_jitter_[0]; slot.jitter[1]=eye_jitter_[1];   // (both eyes the same)
                 const auto camera=[&](unsigned i,float *view,float *projection,float *previous_view,float *previous_projection) {
                     memcpy(view,&eye_now_[i].view,64); memcpy(projection,&eye_now_[i].projection,64);
                     const bool had=eye_before_[i].frame!=UINT64_MAX;
@@ -516,29 +516,13 @@ void eyes_cut_look() {
                     memcpy(previous_projection,had ? &eye_before_[i].projection : &eye_now_[i].projection,64);
                 };
                 camera(0,slot.view,slot.projection,slot.previous_view,slot.previous_projection);
-                slot.motion_valid=motion[0]; slot.reset=reset[0] || !motion[0] || helper_last_frame_+1!=r_.frame;
-                slot.sun=sun[0]; slot.sun_own=own[0]; slot.lamp_direct=lamps[0];
-                helper_slot_light(slot);
-                slot.sun_jitter[0]=eye_jitter_[0]; slot.sun_jitter[1]=eye_jitter_[1];
-                slot.depth_step=stereo_.depth_format()==DXGI_FORMAT_D16_UNORM ? 1.f/65535 : 1.f/16777216;
+                slot.motion_valid=motion[0]; slot.sun=sun[0]; slot.sun_own=own[0]; slot.lamp_direct=lamps[0];
+                helper_slot_fill(slot,w,h,eye_jitter_,stereo_.depth_format()==DXGI_FORMAT_D16_UNORM,reset[0],eye_sun_);   // (both eyes' shift the same)
                 auto &e=slot.right;
                 camera(1,e.view,e.projection,e.previous_view,e.previous_projection);
                 e.motion_valid=motion[1]; e.reset=reset[1] || !motion[1] || helper_last_frame_+1!=r_.frame;
                 e.sun=sun[1]; e.sun_own=own[1]; e.lamp_direct=lamps[1]; e.present=1;
                 memcpy(e.jitter,slot.jitter,sizeof e.jitter); memcpy(e.sun_jitter,slot.sun_jitter,sizeof e.sun_jitter);
-                // this frame's bodies cast too (our body is still drawn once into the game's own picture, its pose then
-                // the one the eyes show: the bodies' pool takes it from there, as in flat).
-                if (slot.sun && look_used_.sun_characters) look_bodies_frame(slot);
-                else sun_body_pool_.idle(r_.frame);
-                if (look_used_.sun && sun_light_frame_==r_.frame) {
-                    sun_frames_+=slot.sun;
-                    sun_state(slot.sun ? "active" : !helper_tex_.sun_term ? "waiting for its shared pictures" : !slot.motion_valid ?
-                              "no motion picture this frame" : !eye_sun_.written(r_.frame) ? "our scenery did not draw this frame" :
-                              "its pictures are another size");
-                }
-                bounce_ff_frame_=UINT64_MAX;
-                for (unsigned i=0;i<2;++i)
-                    if (bounce_pictures_[i]) r_.transition(bounce_pictures_[i].Get(),bounce_states_[i],D3D12_RESOURCE_STATE_COMMON);
                 const bool handed=r_.hand_off(slot);
                 r_.ensure_open();
                 if (handed) {
@@ -567,12 +551,14 @@ void eyes_cut_look() {
 }
 
 // Path tracing in the eyes, and DLSS's effects mask there: each eye's picture into its set's own "before" (look_link.cpp),
-// once a frame: at the game's first effect draw into the eyes (Device::prepare, as flat's look_effects_before; `effect`),
-// else at the cut. The helper lays what the effects added over its traced light, as in flat; the mask is where the
-// finished eye differs from it (eyes_effects_mask).
+// once a frame, at the game's first effect draw into the eyes (Device::prepare, as flat's look_effects_before; `effect`);
+// a frame without effects takes none (the cut only finishes a pair one eye of which was taken alone). The helper lays
+// what the effects added over its traced light, as in flat; the mask is where the finished eye differs from it
+// (eyes_effects_mask).
 // `only` (0 or 1): that eye alone, now, before a glowing body's ring goes into it (look_glow_before). Our scenery draws
 // the eyes' characters one eye after the other, before eyes_frame_ is marked, so a copy of both waited past the ring: the
 // ring was in the picture before effects, and path tracing took it off wherever it traced (all but the sky).
+// (Flat's twin: look_effects_before, look_helper.inl. A change to when the copy is taken goes into both.)
 uint64_t eye_before_frame_[2]{UINT64_MAX,UINT64_MAX};
 bool eyes_effects_wanted() const {
     return look_used_.dlss_effects && helper_tex_.effects && helper_tex_.right && helper_tex_.right->effects;
@@ -597,6 +583,7 @@ void eyes_copy_before(bool effect=false, unsigned only=2) {
 }
 // DLSS's effects mask in each eye (flat's effects_mask_pass): where the eye as finished (its colour copy, this frame's cut)
 // differs from it before the frame's first effect, DLSS follows this frame; no effect this frame, or the mask off: clear.
+// (Flat's twin: effects_mask_pass, look_helper.inl. A change to when the mask is drawn goes into both.)
 UINT eye_effects_before_srv_[2]{UINT_MAX,UINT_MAX}, eye_effects_rtv_[2]{UINT_MAX,UINT_MAX};
 uint64_t eye_effects_generation_=0;
 void eyes_effects_mask() {
@@ -624,7 +611,15 @@ void eyes_effects_mask() {
             D3D12_RESOURCE_STATES before=D3D12_RESOURCE_STATE_COMMON, colour=D3D12_RESOURCE_STATE_COMMON;
             r_.transition(sets[i]->before.Get(),before,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             r_.transition(sets[i]->colour.Get(),colour,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            drawn=look_passes_.mask(rtv,helper_size_[0],helper_size_[1],r_.srv_cpu.at(eye_colour_srv_[i]),r_.srv_cpu.at(eye_effects_before_srv_[i]),4.f);
+            // (the eye's own depth copy, taken with its colour: no mask on the sky)
+            const bool depth=eye_depth_copy_[i] && eye_depth_srv_[i]!=UINT_MAX;
+            D3D12_CPU_DESCRIPTOR_HANDLE depth_view{};
+            if (depth) {
+                r_.transition(eye_depth_copy_[i].Get(),eye_depth_state_[i],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                depth_view=r_.srv_cpu.at(eye_depth_srv_[i]);
+            }
+            drawn=look_passes_.mask(rtv,helper_size_[0],helper_size_[1],r_.srv_cpu.at(eye_colour_srv_[i]),r_.srv_cpu.at(eye_effects_before_srv_[i]),4.f,
+                depth ? &depth_view : nullptr,depth ? stereo_.width : 0,depth ? stereo_.height : 0);
             r_.transition(sets[i]->colour.Get(),colour,D3D12_RESOURCE_STATE_COMMON);
             r_.transition(sets[i]->before.Get(),before,D3D12_RESOURCE_STATE_COMMON);
         }
@@ -663,7 +658,8 @@ void eyes_resize_out() {
 }
 
 // At Present, in VR (helper_frame_end): the helper's pictures for both eyes at the eyes' size (a generation of two
-// views), remade when the eyes' size, format or DLSS's mode change.
+// views), remade when the eyes' size, format or DLSS's mode change. (Flat's twin: the end of helper_frame_end,
+// look_helper.inl. A change to DLSS's mode, the keys or the test for new pictures goes into both.)
 void eyes_publish(const LookOptions &want) {
     LookLink &link=r_.look_link;
     if (link.state()!=LookLink::Starting && link.state()!=LookLink::Ready) return;
@@ -687,18 +683,20 @@ void eyes_publish(const LookOptions &want) {
     }
     const UINT ow=stereo_.scaled() ? stereo_.out_width : w, oh=stereo_.scaled() ? stereo_.out_height : h;
     // Path tracing in the eyes (version 39): Ray Reconstruction for each eye is made with the pictures, as flat's.
-    const uint32_t traced_key=want.traced && mode ? 2u | (want.traced_preset&3u)<<4 |
-        (want.traced_regen && want.upscaler==UpscalerFsr ? look::GenerationRegen : 0u) : 0u;   // (AMD's Ray Regeneration: with FSR)
+    uint32_t sun=0;   // (the light's parts as flat's: look_helper.inl's helper_light_key)
+    const uint32_t traced_key=(want.traced && mode ? 2u | (want.traced_preset&3u)<<4 |
+        (want.traced_regen && want.upscaler==UpscalerFsr ? look::GenerationRegen : 0u) : 0u) | helper_light_key(want,sun) |   // (AMD's Ray Regeneration: with FSR)
+        (look_rt_mirrors_in(want) ? look::GenerationMirrors : 0u);   // (ray tracing's reflections: their grain remover's pictures)
     if (helper_tex_.generation && helper_tex_.right && helper_size_[0]==w && helper_size_[1]==h && helper_result_[0]==ow &&
         helper_result_[1]==oh && helper_format_==format && helper_sr_mode_==mode && !helper_sr_retry_ && helper_sr_published_==helper_sr_armed_ &&
-        helper_traced_key_==traced_key && helper_upscaler_==want.upscaler) return;
+        helper_traced_key_==traced_key && helper_upscaler_==want.upscaler && helper_sun_==sun) return;
     helper_drop();
     look::Generation g{};
     g.colour_format=format; g.render_width=w; g.render_height=h; g.result_width=ow; g.result_height=oh;
     g.result_format=DXGI_FORMAT_R8G8B8A8_UNORM;
-    g.dlss=mode; g.sun=1; g.views=2; g.before=traced_key | (want.upscaler==UpscalerFsr ? look::GenerationFsr : 0u);
+    g.dlss=mode; g.sun=sun; g.views=2; g.before=traced_key | (want.upscaler==UpscalerFsr ? look::GenerationFsr : 0u);
     if (!link.publish(g,helper_tex_) || !helper_tex_.right) return;
-    helper_traced_key_=traced_key; helper_upscaler_=want.upscaler;
+    helper_traced_key_=traced_key; helper_sun_=sun; helper_upscaler_=want.upscaler;
     helper_size_[0]=w; helper_size_[1]=h; helper_result_[0]=ow; helper_result_[1]=oh; helper_format_=format; helper_sr_mode_=mode;
     helper_sr_published_=helper_sr_armed_; helper_sr_retry_=false;
     D3D12_SHADER_RESOURCE_VIEW_DESC s{};

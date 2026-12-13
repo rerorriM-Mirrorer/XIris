@@ -3,11 +3,13 @@
 #include "scenery_assets.hpp"
 #include "zone_environment.hpp"
 #include "scene_view_query.hpp"
+#include "water_map.hpp"
 #include "actor_view_fade.hpp"
 #include <atomic>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <unordered_map>
 #include "owned_actor_animation.hpp"
 #include "owned_actor_assets.hpp"
@@ -55,7 +57,10 @@ struct SceneObject {
     uint16_t native_hide_word = 0; // the game's hidden word; every reader tests all of it
     bool empty_interaction = false;
     bool interaction_proxy = false;
-    mutable ActorViewFadeState view_fade;
+    // A character's alone, made by SceneRegistry::touch (null on every other record: a zone holds thousands of scenery
+    // pieces, and the two are 2,200 bytes).
+    std::unique_ptr<ActorViewFadeState> view_fade;
+    std::unique_ptr<OwnedActorMaterials> owned_materials;
     std::unique_ptr<OwnedActorAnimation> owned_animation;
     std::shared_ptr<scene::PoseData> owned_pose;
     std::shared_ptr<SharedActorPose> shared_pose;
@@ -67,7 +72,6 @@ struct SceneObject {
 #endif
     std::shared_ptr<OwnedActorAssets> owned_assets;
     std::shared_ptr<OwnedActorDeformation> owned_deformation;
-    OwnedActorMaterials owned_materials;
     uintptr_t native_ready_model = 0;
     bool native_ready = false;
     uintptr_t owned_pose_model = 0;
@@ -77,7 +81,6 @@ struct SceneObject {
     uintptr_t refused_assets_model = 0;
     uint64_t refused_assets_owner = 0, refused_assets_revision = 0, refused_assets_tick = 0;
     uint64_t owned_pose_frame = UINT64_MAX, owned_pose_tick = UINT64_MAX;
-    uint64_t lamp_caster_frame = UINT64_MAX; // the last frame a light asked for this body as a caster
     uint64_t actor_ticks = 0, last_native_scene_tick = 0, actorless_ticks = 0;
     uint64_t look_step_frame = UINT64_MAX; // the frame our pose last took the game's draw-step head-look inputs
     // Our copy moves on our own clock while the game cannot pose this body: it has unloaded the model, or it keeps
@@ -233,7 +236,7 @@ inline constexpr uint32_t scene_mount_id_bit = 0x40000000;
 // the glass of every lantern looked at (its own texture: the crystal, its box or panel), never the hood or housing beside
 // it (the next surface out: 0.24 to 0.45 units against the glass's 0.10 to 0.23).
 uint64_t lamp_glass_surfaces(const std::vector<std::vector<DirectX::XMFLOAT3>> &surfaces, const std::vector<DirectX::XMFLOAT3> &lamps);
-// Lamps the game leaves dark on copies of a lamp's model (look's lamps_models). A placed piece: its model's name, its
+// Lamps the game leaves dark on copies of a lamp's model. A placed piece: its model's name, its
 // matrix and its model's box (the model's own space).
 struct LampModelPiece { const char *model = nullptr; DirectX::XMFLOAT4X4 world{}; DirectX::XMFLOAT3 lo{}, hi{}; };
 struct ModelLamp { uint32_t piece = 0, twin = 0, from = 0; DirectX::XMFLOAT3 at{}; };
@@ -282,6 +285,23 @@ struct SceneRegistry {
     SceneryInputLayout input_layout{};
     SceneViewLayout view_layout{};
     SceneViewGrid view_grid{};
+    // The zone's water from above (water_map.hpp), made with each collision snapshot while something reads it
+    // (water_wanted: Device sets it with Water (Trial)); its generation tells a new one. Wanted in the middle of a zone,
+    // the snapshot is taken again for it at the next begin (its water faces are kept only as the map); no longer wanted,
+    // the map goes. In a large zone it is tens of megabytes and tens of milliseconds to make.
+    WaterMap water_map{}; uint64_t water_generation=0;
+    bool water_wanted=false, water_read=false;   // (water_read: this snapshot's faces were made into the map)
+    // ... and the sea the game draws past it (water_map.hpp's WaterSheets), from the sheets' draws as Device notes them;
+    // its generation tells a new one. Each sheet once (its box rounded to a tenth).
+    std::vector<WaterSheet> water_sheet_list; WaterSheets water_sheets{}; uint64_t water_sheets_generation=0;
+    std::unordered_set<uint64_t> water_sheet_keys;
+    bool note_water_sheet(const WaterSheet &sheet) {
+        const auto r=[](float v) { return uint64_t(int64_t(std::lround(v*10))&0xFFFF); };
+        const uint64_t key=r(sheet.height)|r(sheet.x0)<<16|r(sheet.z0)<<32|r(sheet.x1)<<48^r(sheet.z1)*0x9E3779B97F4A7C15ull;
+        if(water_sheet_list.size()>=4096 || !water_sheet_keys.insert(key).second) return false;
+        water_sheet_list.push_back(sheet); water_sheets=water_sheets_build(water_sheet_list); ++water_sheets_generation;
+        return true;
+    }
     bool view_requested=false, view_ready=false;
 #ifdef XI12_SCENE_DEBUG
     // outside-keep.flag beside the DLL (inspection build): a piece wholly outside a view is not counted as decided, so
@@ -338,7 +358,7 @@ struct SceneRegistry {
     uint32_t glass_log_stamp=0;
     DirectX::XMFLOAT3 glass_log_at{};
     uint64_t lamp_glass(const SceneObject &object, const SceneryAsset &asset) const;
-    // Lamps of ours where the game has no flame (lamps_models: a dark copy of a lantern), whose glass lamp_glass finds as
+    // Lamps of ours where the game has no flame (a dark copy of a lantern), whose glass lamp_glass finds as
     // a flame's. A changed list has each piece's glass found again as it is next drawn.
     void set_model_lamp_places(const std::vector<DirectX::XMFLOAT3> &places);
     std::vector<DirectX::XMFLOAT3> model_lamp_places;
@@ -385,17 +405,13 @@ struct SceneRegistry {
     bool actor_consumers = false, actor_eye_consumer = false;
     bool actor_gpu_skin = false;
     bool actor_background_consumer(const SceneObject &o) const;
-    // A light asks for a body as a shadow caster for this frame and the next (outside the game camera, eyes and sun
-    // off): it is then posed, deformed and published like any other background consumer. Nothing asks yet.
-    void request_lamp_caster(SceneObject &o) { o.lamp_caster_frame = frame; }
-#ifdef XI12_SCENE_DEBUG
-    uint32_t lamp_caster_test = 0; // inspection command lamp-caster: this entity is requested every frame
-#endif
     unsigned share_actor_pose = 0; // 0 off, 1 share, 2 independently audit native publication
-    bool invisible_eye_body = false;
-    // Publication eligibility only: logical hide state and main/shadow admission stay original.
+    // Our copies draw a body the game shows see-through for Invisible (issue 98), in the main view and the eyes, at the
+    // strength the game's own draw takes (owned_actor_alpha). Drawing only: it stays hidden to lighting and shadows.
+    bool invisible_body = false;
+    // Publication eligibility only: logical hide state and shadow admission stay original.
     bool actor_visual_hidden(const SceneObject &o) const {
-        return o.hidden && !(invisible_eye_body && o.invisible && !o.selection_hidden &&
+        return o.hidden && !(invisible_body && o.invisible && !o.selection_hidden &&
             !(o.native_hide_known ? o.native_hidden : o.base_hidden));
     }
     bool vr_keep_unloaded_characters = false;

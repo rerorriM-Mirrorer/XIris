@@ -170,6 +170,7 @@ struct CharacterEyeVisibility::State {
     bool force = false;
     uint64_t queries = 0, copies = 0, waits = 0, cpu_hidden = 0, unavailable = 0, audit_compared = 0, audit_request_diff = 0,
              audit_count_diff = 0;
+    unsigned failures_logged = 0;   // (the log's own limit: `unavailable` also counts every unsupported actor)
     bool audit = false;
     DWORD query_state = 0;
 #ifdef XI12_SCENE_DEBUG
@@ -466,9 +467,12 @@ struct CharacterEyeVisibility::State {
         r.condition[i] = s.captured ? CharacterEyeAnswer::Conditional
                          : empty    ? CharacterEyeAnswer::Hidden
                                     : CharacterEyeAnswer::Unavailable;
-        if (!s.captured && !empty && s.unavailable++ < 8)
-            log("native: eye query did not produce its result frame=%llu actor=%08x eye=%u answer=%u", s.frame,
-                unsigned(actor), i, answer);
+        if (!s.captured && !empty) {
+            ++s.unavailable;
+            if (s.failures_logged++ < 8)
+                log("native: eye query did not produce its result frame=%llu actor=%08x eye=%u answer=%u", s.frame,
+                    unsigned(actor), i, answer);
+        }
         r.tested[i] = s.frame;
         r.cached[i] = true;
         ++s.queries;

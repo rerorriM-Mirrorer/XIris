@@ -17,18 +17,18 @@ double num(const Values &v, const std::string &key);   // the value as a number,
 // A choice's or a view's entry: its value and label; a view's also its `view` word and, on the first of a group, the group's
 // name. `off`: shown, not to be picked (a lighting mode this card cannot run).
 struct Item { double value; std::string label, word, group; bool off = false; };
-// Fold: a section's fine-tune settings, folded away; the rows marked `fine` after it are in it.
-enum class Kind { Toggle, Slider, Choice, Heading, State, Modes, View, Button, Fold };
+enum class Kind { Toggle, Slider, Choice, Heading, State, Modes, View, Button };
 using Set = std::function<void(const std::string &key, const std::string &value)>;   // a change, as the player's (sent, saved)
 using Send = std::function<void(const std::string &line)>;                           // a renderer command, as it is
 struct Row {
     Kind kind = Kind::State;
     std::string key, label, help;
-    double lo = 0, hi = 0, scale = 1, step = 0;   // Slider: the value times scale, lo to hi, shown through fmt
+    double lo = 0, hi = 0, scale = 1;   // Slider: the value times scale, lo to hi, shown through fmt
     std::string fmt;
     std::vector<Item> items;   // Choice, View
     std::string none;          // Choice: shown when no item has the value (the preset's "Custom")
     std::string dlaa;          // Modes: mode 1's name when not DLAA (FSR's Native AA)
+    int first = 0;             // Modes: the first mode offered (1: no Off, while path tracing needs the upscaler)
     int indent = 0;            // under the row it needs
     bool off = false;          // greyed: what it needs is off (worked out in full by rows())
     std::string why;           // greyed while path tracing runs, and why
@@ -40,9 +40,9 @@ struct Row {
     bool rays = false;         // needs ray tracing: greyed while shadow maps stand in for it (rows() marks whole tabs too)
     bool any_card = false;     // works without ray tracing and our own light: never greyed for them by rows()
     std::string note;          // the line under it, worked out by rows()
-    bool fine = false;         // in the fold before it (Kind::Fold)
     bool pair = false;         // a switch drawn beside the one before it
     bool reset = false;        // changed from its default: the reset mark beside it (rows())
+    std::vector<std::string> resets;   // a row with settings under it: what its reset puts back (rows()); else only itself
     std::function<void(const Set &, const Send &)> act;   // Button
 };
 
@@ -61,12 +61,25 @@ int lighting(const Values &v);
 std::vector<std::pair<std::string, std::string>> lighting_keys(int mode);
 std::string lighting_name(int mode);
 bool changed(const Values &v, const std::string &key);   // a remembered setting away from its default (default_<key>)
+// The reset of a row with settings under it (its `resets`): each one changed, with its default (default_<key>), in the
+// panel's order. DLSS 5 Preset is not among them: it would move the dials under DLSS 5 again, and follows them back.
+std::vector<std::pair<std::string, std::string>> section_defaults(const Row &r, const Values &v);
 
 // The renderer command that sets a setting to a value (as the renderer reports it: "1", "0.500"); empty for a key without one.
 std::string command(const std::string &key, const std::string &value);
 const std::vector<std::string> &order();   // what is saved, in the order it is sent at start
 bool remembered(const std::string &key);   // in order()
 bool local(const std::string &key);        // kept by the panel, never sent to the renderer (show_fps, panel_size)
+// A settings code to post online: "XIris:format=3;key=value;..." with the look only, never this PC's own (frame rate,
+// upscaling, DLSS, frame generation, VR, the panel's). from_code gives its key=value lines (whitespace a post added
+// dropped), or "" when it is no code; only shared keys pass.
+bool shared(const std::string &key);
+std::string to_code(const std::unordered_map<std::string, std::string> &saved, int format);
+std::string from_code(const std::string &code);
+// Another's settings for a character (Copy From, a settings code, the shared file an older add-on kept): the look from
+// `theirs`, everything that is not shared from `mine`. So a multiboxer's alts never take the main's DLSS that way.
+std::unordered_map<std::string, std::string> look_from(std::unordered_map<std::string, std::string> theirs,
+                                                       const std::unordered_map<std::string, std::string> &mine);
 std::string local_start(const std::string &key);   // such a setting's start value
 // The headset's own settings (the renderer's VR settings, kept in its vr-settings.ini): their name there and whether they
 // take whole numbers; nullptr for any other key.

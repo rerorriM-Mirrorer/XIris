@@ -77,7 +77,7 @@ bool Fsr::start(ID3D12Device *dev, const wchar_t *folder, FILE *log) {
 }
 
 bool Fsr::create(ID3D12GraphicsCommandList *, unsigned render_w, unsigned render_h, unsigned output_w, unsigned output_h,
-                 unsigned mode) {
+                 unsigned mode, bool hdr) {
     if (!functions_)
         return fail("not started", result_);
     ffxCreateContextDescUpscaleVersion version{};
@@ -90,8 +90,9 @@ bool Fsr::create(ID3D12GraphicsCommandList *, unsigned render_w, unsigned render
     ffxCreateContextDescUpscale c{};
     c.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     c.header.pNext = &backend.header;
-    // The picture is 8-bit and gamma encoded (no HDR, non-linear), with no exposure of its own; depth near 0, far 1.
-    c.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+    // The picture is gamma encoded (non-linear), 8-bit or (an HDR world) float past 1, with no exposure of its own; depth
+    // near 0, far 1.
+    c.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | (hdr ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE : 0);
     c.maxRenderSize = {render_w, render_h};
     c.maxUpscaleSize = {output_w, output_h};
     c.fpMessage = message;
@@ -111,6 +112,7 @@ bool Fsr::create(ID3D12GraphicsCommandList *, unsigned render_w, unsigned render
     provider.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
     version_ = F(functions_).Query(&context_, &provider.header) == FFX_API_RETURN_OK && provider.versionName ? provider.versionName : "?";
     mode_ = mode;
+    hdr_ = hdr;
     render_w_ = render_w, render_h_ = render_h, output_w_ = output_w, output_h_ = output_h;
     result_ = r;
     last_.QuadPart = 0;
@@ -208,8 +210,11 @@ bool FsrFg::create(ID3D12GraphicsCommandList *, unsigned width, unsigned height,
     ffxCreateContextDescFrameGeneration c{};
     c.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
     c.header.pNext = &backend.header;
-    // Motion at the render size, unshifted; depth near 0, far 1; not HDR; on our own list (no async queue of AMD's).
-    c.flags = 0;
+    // Motion at the render size, unshifted; depth near 0, far 1; HDR with an HDR world's floats (gamma encoded, past 1); on
+    // our own list (no async queue of AMD's).
+    format_ = format;
+    hdr_ = format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    c.flags = hdr_ ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0;
     c.displaySize = {width, height};
     c.maxRenderSize = {render_w, render_h};
     c.backBufferFormat = ffxApiGetSurfaceFormatDX12(DXGI_FORMAT(format));
@@ -307,7 +312,7 @@ bool FsrFg::evaluate(ID3D12GraphicsCommandList *list, ID3D12Resource *picture, I
         d.outputs[0] = ffxApiGetResourceDX12(between, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
         d.numGeneratedFrames = 1;
         d.reset = reset;
-        d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;   // (our 8-bit picture, gamma encoded)
+        d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;   // (our picture is gamma encoded)
         d.frameID = id;   // (generationRect left empty: the whole picture)
         r = F(functions_).Dispatch(&context_, &d.header);
     }

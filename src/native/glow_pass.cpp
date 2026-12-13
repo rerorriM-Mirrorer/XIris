@@ -15,11 +15,7 @@ Texture2D<float4> shrunk : register(t1);
 Texture2DArray<float> depth : register(t2);   // the view's, the body in it (lens.y 0: none)
 Texture2D<float4> whole : register(t3);       // the body's picture with its thin holes filled (ps_fill)
 SamplerState lin : register(s0);
-float4 vs_main(uint id : SV_VertexID) : SV_Position {
-    float2 p = float2((id << 1) & 2, id & 2);
-    return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
-}
-// Every pixel of the body's picture weighed by its part under this one, the empty (black) picture beside it too: as in the
+)" XI12_HLSL_WHOLE_PICTURE R"(// Every pixel of the body's picture weighed by its part under this one, the empty (black) picture beside it too: as in the
 // game, an edge goes dark as it thins out, which keeps a copy's faint rim from lying as a bright haze around the body.
 float4 ps_shrink(float4 pos : SV_Position) : SV_Target {
     const float2 from = (pos.xy - 0.5) * ratio, to = from + ratio;

@@ -55,9 +55,10 @@ static void __cdecl effect_order_dispatch(uintptr_t element) {
     if(flare)self.begin_eye_flare();
     self.native_flare_drawing_=flare;
     ++self.effect_scope_;   // (DLSS's effects mask: an effect draws)
-    const uint32_t prior_light=self.effect_light_enter(element);   // (light from spells and abilities)
+    const auto prior_light=self.effect_light_enter(element);   // (light from spells and abilities)
     const int32_t prior_crystal=self.effect_crystal_enter(element);   // (a glowing crystal's colour, for its light)
     const int32_t prior_flame=self.effect_flame_enter(element);   // (a flame or lamp as the game draws it, for its light: lamps_flames)
+    const uintptr_t prior_sea=self.effect_sea_enter(element);   // (the sea the game draws past the water it marks)
     const bool prior_halo=self.lamp_halo_hidden_;
     self.lamp_halo_hidden_=self.lamp_halo_card(element);   // (a lamp's glow card, lamp_halos off: its draws are dropped in prepare)
     const auto *prior_copies=self.flame_copies_now_;   // (a lit lantern's flame: its draws drawn again in the lantern's dark copies)
@@ -68,8 +69,9 @@ static void __cdecl effect_order_dispatch(uintptr_t element) {
     self.flame_copies_now_=prior_copies;
     self.lamp_halo_hidden_=prior_halo;
     self.effect_flame_=prior_flame;
+    self.effect_sea_=prior_sea;
     self.effect_crystal_=prior_crystal;
-    self.effect_light_kind_=prior_light;
+    self.effect_light_leave(prior_light);
     --self.effect_scope_;
     self.native_flare_drawing_=false;
     if(flare)self.draw_eye_flare(element);
@@ -112,14 +114,13 @@ static void __fastcall effect_flash_draw(uintptr_t stream,void *,unsigned type,u
     auto &d=*active_scenery_device;
     const bool prior=d.screen_flash_scope_;d.screen_flash_scope_=d.screen_copy_patch_.site!=0;
     d.native_flash_drawing_=d.flare_frame_==d.r_.frame && d.flare_enabled();
+    d.look_flash_scope(true);
     reinterpret_cast<void(__thiscall *)(uintptr_t,unsigned,unsigned,const void *,unsigned)>(d.effect_flash_original_)(stream,type,count,vertices,stride);
+    d.look_flash_scope(false);
     d.native_flash_drawing_=false;
     d.screen_flash_scope_=prior;
 }
-void install_effect_flash(const ClientText &t) {
-    bool needed=screen_copy_patch_.site!=0;
-    needed=needed || flare_draw_;
-    if(!needed)return;
+void install_effect_flash(const ClientText &t) {   // (always: the flat view's look lays the screen flash over its light too)
     const auto flash=t.find("6A 14 68 ?? ?? ?? ?? 6A 02 6A 05 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0");
     const auto site=flash?flash+11:0,original=t.branch(site);
     bool valid=site && original && t.matches(original,"83 EC 08 8D 44 24 00 56 8B F1 8D 4C 24 08");

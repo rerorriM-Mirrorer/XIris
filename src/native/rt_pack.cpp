@@ -1,4 +1,5 @@
 #include "rt_pack.hpp"
+#include "native.hpp"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -204,5 +205,21 @@ uint32_t rt_texture_colour(uint32_t format, const uint8_t *pixels, size_t bytes,
     for (int k = 0; k < 3; ++k)
         out = out << 8 | uint32_t((std::min)(255.0, (std::max)(0.0, (weighed ? sum[k] / weight : plain[k] / texels) + 0.5)));
     return out;
+}
+
+uint32_t texture_colour(Image &image, bool cut_out, uint32_t unknown) {
+    const uint8_t bit = cut_out ? 2 : 1;
+    if (image.colour_known & bit)
+        return image.colour[cut_out];
+    UINT level = 0;
+    while (level + 1 < image.levels && (std::min)(image.level_width(level + 1), image.level_height(level + 1)) >= 16)
+        ++level;
+    const UINT sub = image.sub(0, level);
+    if (sub >= image.shadow.size())
+        return unknown;
+    image.colour[cut_out] = rt_texture_colour(uint32_t(image.format), image.shadow[sub].data(), image.shadow[sub].size(),
+                                              image.level_width(level), image.level_height(level), cut_out);
+    image.colour_known |= bit;
+    return image.colour[cut_out];
 }
 } // namespace xi12::native

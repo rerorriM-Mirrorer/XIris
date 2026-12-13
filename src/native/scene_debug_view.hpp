@@ -36,8 +36,6 @@ struct SceneDebugView {
     int effect_depth = -1, effect_distortion = -1, effect_texcoords = -1, effect_batches = -1, effect_full_distortion = -1, effect_history = -1, effect_viewspace = -1;
     int invisible_body = -1;
     int effect_crossfade = -1;
-    int name_pass = -1;
-    float name_scale = -1, cursor_scale = -1;
     bool original_color = false; // Main-view A/B only; never changes scene ownership.
     bool owned_color_ready = false;
     uint32_t dump_geometry_id_=0; // Explicit inspection request; no per-frame export.

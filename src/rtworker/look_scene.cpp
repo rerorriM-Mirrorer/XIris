@@ -1,6 +1,7 @@
 // Our scenery as the sun's rays see it (look_scene.hpp).
 #include "look_scene.hpp"
 #include "look_open.hpp"
+#include "mirror.hpp"
 #include "look_protocol.hpp"
 #include <algorithm>
 #include <cstdarg>
@@ -79,8 +80,6 @@ bool LookScene::open(const wchar_t *mapping, ID3D12Device *device, ID3D12Command
     queue_ = queue;
     fence_ = fence;
     fence_value_ = fence_value;
-    c_->worker_pid = GetCurrentProcessId();
-    InterlockedExchange(&c_->state, rt::Ready);
     why_ = "open, no scene yet";
     result_ = 0;
     return true;
@@ -148,6 +147,31 @@ LookScene::Views LookScene::take_views(uint32_t count) {
 void LookScene::give_back(const Views &v) {
     if (v.first != UINT32_MAX)
         retiring().views.push_back(v);
+}
+
+// Under Wine the renderer's bytes come as a texture (mirror.hpp): copied into a buffer of our own on our queue, ahead of
+// the build and of every job that draws the shape.
+HRESULT LookScene::unmirror(Pending &asset) {
+    ComPtr<ID3D12Resource> own;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList4> list;
+    HRESULT hr = buffer(mirror::bytes(asset.mirror.Get()), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, own);
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list));
+    if (SUCCEEDED(hr)) {
+        std::vector<bool> rows(asset.mirror->GetDesc().Height, true);
+        mirror::copy_rows(list.Get(), asset.mirror.Get(), own.Get(), rows, false);
+        hr = submit(list.Get());
+    }
+    retire(std::move(allocator));
+    retire(std::move(list));
+    retire(std::move(asset.mirror));
+    if (FAILED(hr))
+        return failed(hr, "shape %u's copy from its texture could not be made", asset.slot.serial);
+    asset.source = std::move(own);
+    return S_OK;
 }
 
 HRESULT LookScene::build_asset(Pending &asset) {
@@ -299,7 +323,8 @@ HRESULT LookScene::build_asset(Pending &asset) {
         return failed(hr, "shape %u's build could not be submitted", slot.serial);
     }
     shape.used = newest_frame_;
-    InterlockedIncrement(alpha ? &c_->alpha_built : &c_->opaque_built);
+    if (alpha)
+        InterlockedIncrement(&c_->alpha_built);
     shapes_[slot.serial] = std::move(shape);
     return S_OK;
 }
@@ -594,8 +619,11 @@ void LookScene::update(uint64_t completed) {
             wchar_t name[128];
             rt::asset_name(name, c_->owner_pid, slot.serial, L'b');
             open(name, p.source, "buffer");
+            if (SUCCEEDED(hr) && p.source->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+                p.mirror = std::move(p.source);   // (under Wine: mirror.hpp)
             rt::asset_name(name, c_->owner_pid, slot.serial, L'f');
-            open(name, p.upload, "upload fence");
+            if (!slot.ready_after)   // (else no fence is shared: the renderer's own fence's value, rt::Control::owner_done)
+                open(name, p.upload, "upload fence");
             p.textures.resize(slot.texture_count);   // (a cut-out's for its test; an opaque shape's for the mirror ray)
             for (uint32_t k = 0; k < p.textures.size(); ++k) {
                 rt::asset_texture_name(name, c_->owner_pid, slot.serial, k);
@@ -618,13 +646,17 @@ void LookScene::update(uint64_t completed) {
     for (int alpha = 0; alpha < 2; ++alpha)
         for (size_t i = 0; i < pending_.size() && spent < kBuildBudget;) {
             Pending &p = pending_[i];
-            if ((p.slot.alpha_test != 0) != (alpha != 0) || p.retry > newest_frame_ || p.upload->GetCompletedValue() < 1) {
+            const bool uploaded = p.slot.ready_after ? uint64_t(InterlockedCompareExchange64(&c_->owner_done, 0, 0)) >= p.slot.ready_after
+                                                     : p.upload->GetCompletedValue() >= 1;
+            if ((p.slot.alpha_test != 0) != (alpha != 0) || p.retry > newest_frame_ || !uploaded) {
                 ++i;
                 continue;
             }
             for (uint32_t g = 0; g < p.slot.geometry_count; ++g)
                 spent += uint64_t(p.slot.geometry[g].index_count / 3) * p.slot.pose_count;
-            const HRESULT hr = build_asset(p);
+            HRESULT hr = p.mirror ? unmirror(p) : S_OK;
+            if (SUCCEEDED(hr))
+                hr = build_asset(p);
             if (FAILED(hr)) {
                 why_ = "an asset could not be built";
                 result_ = unsigned(hr);
@@ -657,7 +689,6 @@ void LookScene::update(uint64_t completed) {
                 failed(hr, "frame %llu's scene could not be built", (unsigned long long)oldest->frame);
                 why_ = "the scene could not be built";
                 result_ = unsigned(hr);
-                InterlockedIncrement(&c_->tlas_failures);
             } else {
                 MapCasters maps = maps_wanted_ ? map_casters(*oldest) : nullptr;
                 if (!trace)
@@ -689,14 +720,11 @@ void LookScene::update(uint64_t completed) {
         retire(std::move(it->second));
         it = shapes_.erase(it);
     }
-    InterlockedIncrement(&c_->heartbeat);
 }
 
 void LookScene::close() {
-    if (c_) {
-        InterlockedExchange(&c_->state, rt::Stopped);
+    if (c_)
         UnmapViewOfFile(c_);
-    }
     if (mapping_)
         CloseHandle(mapping_);
     c_ = nullptr;

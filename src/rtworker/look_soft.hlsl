@@ -63,7 +63,8 @@ cbuffer job : register(b0) { Step job; };
 // The air (air_light): `air_fog` the game's fog colour, w ground mist's strength (0: none); `air_up` the world's up in the
 // view's space, w how thick the air is against the start (1); `air_sun` the sun's or moon's colour, w the screen
 // streaks' strength (0: none). `air` (path tracing) reads the result's size from mask.yz.
-cbuffer steps : register(b1) { Step sun_step, lamp_step, ao_step, shaft_step; uint4 mask; float4 air_fog, air_up, air_sun; };
+// `hdr`: an HDR world's dials (1: as the game draws it): x the sun's or moon's share on a lit surface, y the open sky.
+cbuffer steps : register(b1) { Step sun_step, lamp_step, ao_step, shaft_step; uint4 mask; float4 air_fog, air_up, air_sun, hdr; };
 #define SEARCH 12   // taps each way in the blocker search
 #define TENT 6      // taps each way in the filter
 float view_w(float d, Step s) { return s.depth_map.x / (d - s.depth_map.y); }
@@ -75,6 +76,9 @@ float3 q8(float3 v) {
     const uint3 k = (uint3(saturate(v) * 4096) * 255 + 2047) >> 12;
     return float3(kUnorm8[k.x], kUnorm8[k.y], kUnorm8[k.z]);
 }
+// An HDR world (mask.w bit 1): the picture is float, and nothing is clipped at white or rounded to 8 bits.
+float3 stored(float3 v) { return (mask.w & 2) ? max(v, 0) : q8(v); }
+float3 top(float3 v) { return (mask.w & 2) ? max(v, 0) : saturate(v); }
 
 [numthreads(8, 8, 1)]
 void tidy(uint3 id : SV_DispatchThreadID) { tiles_out[id.xy] = 0; }
@@ -211,16 +215,16 @@ float3 air_light(float2 rp, float3 c, Step s) {
         const float mean = abs(k * dh) > 1e-3 ? (exp(-k * h0) - exp(-k * h1)) / (k * dh) : exp(-k * h0);
         const float amount = 1 - exp(-0.012 * air_up.w * far * min(mean, 50.0));
         const float toward = 0.25 * (1 - 0.36) / pow(max(1.36 - 1.2 * cosine, 1e-4), 1.5);   // (Henyey-Greenstein, g 0.6)
-        c = lerp(c, saturate(air_fog.rgb + air_sun.rgb * (toward * mist_lit / weight)), saturate(amount * air_fog.w));
+        c = lerp(c, top(air_fog.rgb + air_sun.rgb * (toward * mist_lit / weight)), saturate(amount * air_fog.w));
     }
     // (1 toward the light, a fifth of that across it and behind.)
     const float lean = 0.2 + 0.8 * (1 - g) * (1 - g) * (1 - g) / pow(max(1 + g * g - 2 * g * cosine, 1e-4), 1.5);
     // The lit air's glow by its length: half of it within about 55 units, all of it by 300 (at the start's thickness).
     const float air = 1 - exp(-(sum / weight) * (300.0 / 80) * air_up.w);
-    c = saturate(c + s.pixel.rgb * (air * lean));
+    c = top(c + s.pixel.rgb * (air * lean));
     // The lamps' halos (the walk's second picture; mask.w's bit 0: there are some), more in thick air and in ground mist.
-    c = saturate(c + halo / weight * (air_up.w * (1 + 2 * air_fog.w)));
-    if (air_sun.w > 0 && tent > 0) c = saturate(c + air_sun.rgb * (air_sun.w * streak / tent));
+    c = top(c + halo / weight * (air_up.w * (1 + 2 * air_fog.w)));
+    if (air_sun.w > 0 && tent > 0) c = top(c + air_sun.rgb * (air_sun.w * streak / tent));
     return c;
 }
 
@@ -237,8 +241,10 @@ void compose(uint3 id : SV_DispatchThreadID) {
             float shadow = here.x;
             if (edges[id.xy >> 4])
                 shadow = soften(crossed, int2(id.xy), int2(0, 1), here, sun_step).x;
-            p.rgb = q8(saturate(c.rgb - sun_term[uint3(id.xy, 0)].rgb * (sun_step.soft.z * shadow)));
-        }
+            // (the share at the sun's dial, less the shadow's)
+            p.rgb = stored(c.rgb + sun_term[uint3(id.xy, 0)].rgb * (hdr.x - 1 - hdr.x * sun_step.soft.z * shadow));
+        } else if (hdr.y != 1 && depth[id.xy] >= 1)   // the open sky (nothing drawn there) at its dial
+            p.rgb = stored(c.rgb * hdr.y);
     }
     if (mask.x & 4) {   // the lamps': where no lamp lights, the picture as it is
         const float2 here = lamp_crossed[id.xy];
@@ -246,7 +252,7 @@ void compose(uint3 id : SV_DispatchThreadID) {
             float shadow = here.x;
             if (lamp_edges[id.xy >> 4])
                 shadow = soften(lamp_crossed, int2(id.xy), int2(0, 1), here, lamp_step).x;
-            p.rgb = q8(saturate(p.rgb + lamp_term[id.xy].rgb * (1 - lamp_step.soft.z * shadow)));
+            p.rgb = stored(p.rgb + lamp_term[id.xy].rgb * (1 - lamp_step.soft.z * shadow));
         }
     }
     if (mask.x & 8) {   // contact shading's: where no ray went, the picture as it is
@@ -258,7 +264,7 @@ void compose(uint3 id : SV_DispatchThreadID) {
                 p.rgb = q8(float3(1 - amount, 1 - amount, 1 - amount));
             else {
                 const float3 other = max(c.rgb - sun_term[uint3(id.xy, 0)].rgb, 0);
-                p.rgb = q8(max(p.rgb - other * amount, 0));
+                p.rgb = stored(p.rgb - other * amount);
             }
         }
     }
@@ -267,9 +273,9 @@ void compose(uint3 id : SV_DispatchThreadID) {
     lit[id.xy] = p;
 }
 
-// Path tracing: the air laid over the finished picture (`lit` here: Ray Reconstruction's, at the result's size,
-// mask.yz; the game's effects go on after it), since the sun pass and its `compose` do not run there. The walks and
-// the depth are at the size the world was drawn at (shaft_step.size).
+// Path tracing: the air laid over the picture before the upscaler (`lit` here: the traced picture, its effects in it,
+// before Ray Reconstruction, or our grain remover's before FSR; mask.yz its size, the render size), since the sun pass
+// and its `compose` do not run there. The walks and the depth are at that size too (shaft_step.size).
 [numthreads(8, 8, 1)]
 void air(uint3 id : SV_DispatchThreadID) {
     if (id.x >= mask.y || id.y >= mask.z) return;

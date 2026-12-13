@@ -18,13 +18,8 @@ NVSDK_NGX_PerfQuality_Value quality(unsigned mode) {
 
 bool Rr::fail(const char *what, unsigned result) {
     result_ = result;
-    snprintf(why_text_, sizeof why_text_, "%s (0x%08X)", what, result);
     why_ = why_text_;
-    if (FILE *log = ngx_log()) {
-        fprintf(log, "rr: %s\n", why_text_);
-        fflush(log);
-    }
-    return false;
+    return ngx_failed("rr", what, result, why_text_);
 }
 
 bool Rr::start(Ngx &ngx) {
@@ -41,13 +36,14 @@ bool Rr::start(Ngx &ngx) {
                 needs_driver, unsigned(init_result));
         fflush(log);
     }
+    wchar_t no_rr[4];   // XI12_NO_RR=1 at our start: as a PC without its DLL (tests; NVIDIA's driver may keep a copy of its own)
+    if (GetEnvironmentVariableW(L"XI12_NO_RR", no_rr, 4) == 1 && no_rr[0] == L'1')
+        available = 0;
     if (!available)
         return fail("NGX says Ray Reconstruction is not available (is nvngx_dlssd.dll beside nvngx_dlss.dll?)", unsigned(init_result));
-    NVSDK_NGX_Parameter *params = nullptr;
-    const NVSDK_NGX_Result r = NVSDK_NGX_D3D12_AllocateParameters(&params);
-    if (NVSDK_NGX_FAILED(r))
-        return fail("NGX gave no parameter block", unsigned(r));
-    params_ = params;
+    unsigned r = 0;
+    if (!ngx_params(params_, r))
+        return fail("NGX gave no parameter block", r);
     why_ = "started";
     return true;
 }
@@ -140,9 +136,7 @@ void Rr::release() {
 
 void Rr::shutdown() {
     release();
-    if (params_)
-        NVSDK_NGX_D3D12_DestroyParameters(P(params_));
-    params_ = nullptr;
+    ngx_params_free(params_);
     ngx_ = nullptr;
     why_ = "not started";
 }

@@ -46,6 +46,7 @@ public:
     static bool player_index(uint32_t index) {
         return !ranges_.players_end || (index >= ranges_.players && index < ranges_.players_end);
     }
+    static const EntityRanges &entity_ranges() { return ranges_; }   // (all 0: not found)
 private:
     void wait(double per_second);
     double cutscene_speed(uintptr_t entity, uint32_t setting, bool in_world);

@@ -1,5 +1,6 @@
 #include "scene_wind.hpp"
 #include "game.hpp"
+#include "guarded_read.hpp"
 #include "pipeline.hpp"
 #include "xi.hpp"
 #include <algorithm>
@@ -7,11 +8,6 @@
 
 namespace xi12::native {
 namespace {
-template <class T> T member(uintptr_t object, uint32_t offset) {
-    T value;
-    std::memcpy(&value, reinterpret_cast<const void *>(object + offset), sizeof value);
-    return value;
-}
 using WindUpdate = void(__thiscall *)(uintptr_t, uintptr_t);
 struct WindState { uint32_t timer, phase, curve; };
 static_assert(sizeof(WindState) == 12);
@@ -59,14 +55,14 @@ void SceneWind::stop() {
         return;
     for (const auto call : wind_.calls) {
         const uint32_t hooked = uint32_t(reinterpret_cast<uintptr_t>(&wind_at_draw) - call - 5);
-        if (member<uint32_t>(call, 1) != hooked)
+        if (rd<uint32_t>(call + 1) != hooked)
             continue;
         const uint32_t relative = uint32_t(wind_.update - call - 5);
         game::write_code(call + 1, &relative, sizeof relative);
     }
     if (initialize_) {
         const uint32_t hooked = uint32_t(reinterpret_cast<uintptr_t>(&wind_seed) - wind_.seed_call - 5);
-        if (member<uint32_t>(wind_.seed_call, 1) == hooked) {
+        if (rd<uint32_t>(wind_.seed_call + 1) == hooked) {
             const uint32_t relative = uint32_t(wind_.seed - wind_.seed_call - 5);
             game::write_code(wind_.seed_call + 1, &relative, sizeof relative);
         }
@@ -97,7 +93,7 @@ void SceneWind::prepare_scene(const ZoneLight &light) {
         prepared_.clear(); members_.clear(); groups_.clear(); frame_ = UINT64_MAX;
         for (const auto &pool : pools) for (unsigned i = 0; i < pool.count; ++i) {
             const auto p = pool.placements + uintptr_t(i) * layout_.placement_step;
-            if (member<int16_t>(p, layout_.placement_alpha_mode) == 1) scene_placements_.push_back(p);
+            if (rd<int16_t>(p + layout_.placement_alpha_mode) == 1) scene_placements_.push_back(p);
         }
     }
     prepare(light.renderer, scene_placements_);
@@ -120,15 +116,15 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
         groups_.clear();
         const auto update = reinterpret_cast<WindUpdate>(wind_.update);
         for (const auto placement : placements) {
-            const bool initialized = member<uint16_t>(placement, wind_.initialized) != 0;
-            if (member<uint8_t>(placement, layout_.placement_active) <= 1 || (!initialized && !initialize_))
+            const bool initialized = rd<uint16_t>(placement + wind_.initialized) != 0;
+            if (rd<uint8_t>(placement + layout_.placement_active) <= 1 || (!initialized && !initialize_))
                 continue;
-            const auto asset = member<uintptr_t>(placement, layout_.placement_lod);
-            if (!asset || member<uint32_t>(asset, layout_.cutout.asset_kind) != 2 || !member<uint32_t>(asset, wind_.asset_wind))
+            const auto asset = rd<uintptr_t>(placement + layout_.placement_lod);
+            if (!asset || rd<uint32_t>(asset + layout_.cutout.asset_kind) != 2 || !rd<uint32_t>(asset + wind_.asset_wind))
                 continue;
             if (!initialized) {
                 // The added off-camera initializations never call rand().
-                const auto world = member<D3DMATRIX>(placement, layout_.placement_world);
+                const auto world = rd<D3DMATRIX>(placement + layout_.placement_world);
                 seed_override_ = int(fnv1a(&world, sizeof world) & 0x7fff);
                 update(renderer, placement);
                 seed_override_ = -1;
@@ -150,7 +146,7 @@ void SceneWind::prepare(uintptr_t renderer, const std::vector<uintptr_t> &placem
 void SceneWind::build_groups() {
     members_ = prepared_;
     const auto key = [&](uintptr_t placement) {
-        const auto state = member<WindState>(placement, wind_.state);
+        const auto state = rd<WindState>(placement + wind_.state);
         return std::pair{state.timer, state.curve};
     };
     std::sort(members_.begin(), members_.end(), [&](auto a, auto b) { return key(a) < key(b); });
@@ -167,7 +163,7 @@ void SceneWind::advance_groups(uintptr_t renderer) {
         const auto leader = members_[first];
         update(renderer, leader);
         ++calls_;
-        const auto state = member<WindState>(leader, wind_.state);
+        const auto state = rd<WindState>(leader + wind_.state);
         for (auto i = first + 1; i < groups_[group]; ++i) {
             const auto placement = members_[i];
             std::memcpy(reinterpret_cast<void *>(placement + wind_.state), &state, sizeof state);

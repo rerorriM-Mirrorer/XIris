@@ -1,6 +1,6 @@
 -- Offline test of addons/windower/xiris/xiris.lua (no game, no Windower): luajit tests\xiris-windower-addon-test.lua
 -- A stand-in Windower (its events, paths, chat, player and clock) and a stand-in renderer behind the command file. Checks
--- where the add-on looks for the command file (beside d3d8.dll, by what the renderer puts in the environment: XIRIS_DIR and
+-- where the add-on looks for the command file (the folder and the game the renderer puts in the environment: XIRIS_DIR and
 -- XIRIS_GAME; without them Windower's own folder, as before 1.0.8), what it sends at load and at login, one line at a
 -- time, what it says in the chat when it gets no answer, and the mouse kept from the game over the panel.
 local root = (arg and arg[0] or ''):match('^(.*)[\\/]tests[\\/]') or '.'
@@ -10,7 +10,7 @@ local tmp = (os.getenv('TEMP') or '.') .. '\\xiris-windower-test-' .. os.time()
 os.execute('rmdir /s /q "' .. tmp .. '" >nul 2>nul')
 for _, d in ipairs({ '\\windower', '\\renderer' }) do os.execute('mkdir "' .. tmp .. d .. '" >nul 2>nul') end
 local WINDOWER = tmp .. '\\windower\\'   -- (Windower's own paths end in a backslash)
-local RENDERER = tmp .. '\\renderer\\'   -- d3d8.dll's folder (beside pol.exe, a server's loader): XIRIS_DIR
+local RENDERER = tmp .. '\\renderer\\'   -- the renderer's folder for command files (xiris\commands beside d3d8.dll): XIRIS_DIR
 local IMPORT = 'panel import ' .. WINDOWER .. 'addons\\xiris\\data'
 local function read(path) local f = io.open(path, 'r'); if not f then return nil end local s = f:read('*a'); f:close(); return s end
 local function write(path, s) local f = assert(io.open(path, 'w')); f:write(s); f:close() end
@@ -43,7 +43,7 @@ local function line(w, file, answer)
     for _ = 1, 17 do local l = frame(w, file, answer); if l then return l end end
 end
 
--- With XIris 1.0.8 or later in the game: its own command file beside d3d8.dll, never Windower's folder (issue 22).
+-- With XIris 1.0.8 or later in the game: its own command file in the renderer's folder, never Windower's folder (issue 22).
 local OWN = RENDERER .. 'look-command-4242.txt'
 local w = load_addon({ XIRIS_DIR = RENDERER, XIRIS_GAME = '4242' }, 'Zulu')
 check(frame(w, OWN) == IMPORT, 'the old settings are brought over first')
@@ -82,6 +82,14 @@ for _ = 1, 49 do frame(w, OWN, false) end
 check(#w.chat == 0, 'not said before three seconds')
 for _ = 1, 3 do frame(w, OWN, false) end
 check(#w.chat == 1 and w.chat[1] == 'XIris: this game is not running XIris.', 'said after three seconds')
+-- One frame longer than three seconds right after a line (a zone's load): the renderer answers in the frame after it.
+os.remove(OWN .. '.result')
+w = load_addon({ XIRIS_DIR = RENDERER, XIRIS_GAME = '4242' })
+check(frame(w, OWN, false) == IMPORT, 'a line, then a long frame')
+w.clock = w.clock + 3.5
+w.events.prerender()
+write(OWN .. '.result', 'ok\n')
+check(frame(w, OWN, false) == 'panel mouse-file' and #w.chat == 0, 'one long frame is not three seconds without an answer')
 
 -- Without the renderer's two variables (XIris 1.0.7 or before): Windower's own folder and the shared file; no mouse file.
 w = load_addon({})
@@ -90,7 +98,7 @@ write(WINDOWER .. 'look-command.txt.mouse', '1')
 check(not w.events.mouse(1), 'no mouse file without the game\'s number')
 -- A game number that is not a number: the shared file, in d3d8.dll's folder.
 w = load_addon({ XIRIS_DIR = RENDERER, XIRIS_GAME = '42x' })
-check(frame(w, RENDERER .. 'look-command.txt') == IMPORT, 'the shared file beside d3d8.dll')
+check(frame(w, RENDERER .. 'look-command.txt') == IMPORT, 'the shared file in the renderer\'s folder')
 
 os.execute('rmdir /s /q "' .. tmp .. '" >nul 2>nul')
 print(('Windower add-on: %d checks passed'):format(checks))

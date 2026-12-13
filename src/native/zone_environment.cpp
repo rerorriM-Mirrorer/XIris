@@ -1,5 +1,6 @@
 #include "zone_environment.hpp"
 #include "celestial_time.hpp"
+#include "game_time.hpp"
 #include "game.hpp"
 #include "xi.hpp"
 
@@ -340,22 +341,8 @@ HRESULT __fastcall ZoneEnvironment::projection_hook(uintptr_t wrapper, void *, D
     if (env.fresh_) {
         sample.ambient = *reinterpret_cast<const DWORD *>(renderer + env.hooks_.ambient_offset);
         sample.renderer = renderer;
-        if (env.player_.user_handle) {
-            const auto &p = env.player_;
-            for (const auto handle : {p.user_handle, p.control_handle}) {
-                const auto id = *reinterpret_cast<const uint32_t *>(handle + p.handle_id);
-                const auto index = *reinterpret_cast<const uint32_t *>(handle + p.handle_index);
-                if (id && index < p.limit) {
-                    const auto entity = reinterpret_cast<const uintptr_t *>(p.entries)[index];
-                    if (entity && *reinterpret_cast<const uint32_t *>(entity + p.entity_id) == id &&
-                        (*reinterpret_cast<const uint32_t *>(entity + p.entity_flags) & p.valid_bit)) {
-                        sample.player = *reinterpret_cast<const uintptr_t *>(entity + p.actor);
-                        if (sample.player)
-                            break;
-                    }
-                }
-            }
-        }
+        if (const auto entity = env.local_entity())
+            sample.player = *reinterpret_cast<const uintptr_t *>(entity + env.player_.actor);
         if (sample.player && env.position_slot_) {
             const auto table = *reinterpret_cast<const uintptr_t *>(sample.player);
             const auto getter = *reinterpret_cast<const uintptr_t *>(table + env.position_slot_);
@@ -385,6 +372,13 @@ HRESULT __fastcall ZoneEnvironment::projection_hook(uintptr_t wrapper, void *, D
         env.publish_(*env.device_, sample);
     }
     return hr;
+}
+
+uintptr_t ZoneEnvironment::local_entity(uint32_t *index) {
+    const auto entity = local_player(player_, GameTime::in_event(), &GameTime::player_index, local_id_, local_index_);
+    if (entity && index)
+        *index = local_index_;
+    return entity;
 }
 
 void ZoneEnvironment::end_frame() {

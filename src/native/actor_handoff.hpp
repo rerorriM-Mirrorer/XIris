@@ -77,7 +77,7 @@ struct ActorAura {
 // A partly transparent body (colour alpha below 0x80), or any body with an aura, drawn as the game draws it: opaque
 // into a cleared offscreen target that shares the view's depth, then laid over the view with the alpha, its glow behind it
 // (when `aura`: body_glow.hpp).
-bool draw_actor_faded(Device *device, const scene::Material &material, const std::vector<ActorPartDraw> &parts, ActorLightTint tint, uint32_t game_device, const ActorView &view, uint8_t alpha, const ActorEnvironment *environment = nullptr, const ActorAura *aura = nullptr, const ActorMaterialEffects *effects = nullptr);
+bool draw_actor_faded(Device *device, const scene::Material &material, const std::vector<ActorPartDraw> &parts, ActorLightTint tint, uint32_t game_device, const ActorView &view, uint8_t alpha, const ActorEnvironment *environment = nullptr, const ActorAura *aura = nullptr, const ActorMaterialEffects *effects = nullptr, bool over_light = false);
 Device *actor_device();
 bool actor_declaration(Device *device, DWORD handle);
 // The body observer: the game's two model-draw calls (owned bodies) and its actor destructor call sites.
@@ -119,7 +119,8 @@ public:
     static bool scene_draw(Device *device, const scene::Material &material,
         const std::vector<ActorPartDraw> &parts, const ActorView &view, uint8_t alpha = 128,
         const ActorEnvironment *environment = nullptr, // required when a pass carries an environment map
-        uint32_t actor = 0); // its aura outline, when it carries one
+        uint32_t actor = 0, // its aura outline, when it carries one
+        bool over_light = false); // laid over the finished light (an Invisible body, issue 98): Device::draw_actor_faded
     // The aura outline `actor` carries now ({} without one, while the game's aura setting is off, or when the client's
     // aura passes were not found).
     static ActorAura scene_aura(uint32_t actor);

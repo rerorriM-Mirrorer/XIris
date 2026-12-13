@@ -1,8 +1,11 @@
 #include "lamps.hpp"
+#include "memory_reader.hpp"
+#include "guarded_read.hpp"
 #include "client_discovery.hpp"
 #include "native.hpp"
 #include "game.hpp"
 #include "xi.hpp"
+#include "file_layout.hpp"
 #include <algorithm>
 #include <array>
 #include <unordered_map>
@@ -13,27 +16,13 @@
 
 namespace xi12::native {
 namespace {
-template<class T> T rd(uintptr_t p) { T v;memcpy(&v,reinterpret_cast<const void *>(p),sizeof v);return v; }
-void jump(uint8_t *out,uintptr_t at,uintptr_t target) { out[0]=0xe9;const auto rel=int32_t(target-at-5);memcpy(out+1,&rel,4); }
 bool finite(const DirectX::XMFLOAT3 &v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
-// Memory is asked about before a structure new to us is read from it; the regions already asked about answer for their
-// neighbours. Windows answers this game's process slowly (30 to 40 us a question), and a town part's new lamps asked
-// about a thousand times over a few frames: the lights of one file share their parents' regions. So the lights met in
-// one frame share a reader (frame_reader: forgotten at the next frame and whenever the game frees an object); a file
-// read whole has its own.
-struct Reader {
-    struct Region { uintptr_t base=0,end=0; } regions[32];
-    unsigned next=0;
-    bool operator()(uintptr_t p,size_t size) {
-        for(const Region &r:regions) if(p>=r.base && p+size<=r.end) return true;
-        MEMORY_BASIC_INFORMATION m{};
-        ++g_hitch.queries;
-        if(!p || !VirtualQuery(reinterpret_cast<const void *>(p),&m,sizeof m) || m.State!=MEM_COMMIT || (m.Protect&(PAGE_NOACCESS|PAGE_GUARD))) return false;
-        Region &r=regions[next++%32];
-        r.base=uintptr_t(m.BaseAddress);r.end=r.base+m.RegionSize;
-        return p+size<=r.end;
-    }
-};
+// Memory is asked about before a structure new to us is read from it; the stretches already asked about answer for
+// all that lies in them (memory_reader.hpp). Windows answers this game's process slowly, and a town part's new lamps
+// asked about a thousand times over a few frames: the lights of one file share their parents' memory. So the lights
+// met in one frame share a reader (frame_reader: forgotten at the next frame and whenever the game frees an object);
+// a file read whole has its own. The long-frame line counts the questions.
+struct Reader : MemoryReader { Reader() { asked=&g_hitch.queries; } };
 Reader g_frame_reader;
 uint64_t g_frame_reader_frame=~0ull;
 Reader &frame_reader(uint64_t frame) {
@@ -97,11 +86,10 @@ struct Placed { uint32_t tags[8]; unsigned levels; uint32_t shown; bool sheet; D
 // with the folder each is in: what a placed picture shows is looked up among them by its four-character name.
 constexpr uint8_t kTexture=0x20,kModel=0x2e;
 struct Painted { uintptr_t at; uint32_t tag; uint8_t kind; uintptr_t folder; };
-unsigned read_file(uintptr_t root,uint32_t stream,uintptr_t *generators,unsigned generator_room,unsigned &generator_count,
+unsigned read_file(Reader &readable,uintptr_t root,uint32_t stream,uintptr_t *generators,unsigned generator_room,unsigned &generator_count,
                    Placed *out,unsigned room,unsigned &resources,bool &sound,Painted *painted,unsigned painted_room,unsigned &painted_count) {
     unsigned count=0;generator_count=0;resources=0;sound=true;painted_count=0;
     __try {
-        Reader readable;
         for(uintptr_t p=root;p;) {
             if(++resources>400000 || !readable(p,0x30)) { sound=false;break; }
             const auto kind=uint8_t(rd<uint32_t>(p+kKind)&127);
@@ -130,9 +118,8 @@ unsigned read_file(uintptr_t root,uint32_t stream,uintptr_t *generators,unsigned
     return count;
 }
 // Copies `n` bytes the game holds; false where they cannot be read (no C++ objects in here).
-bool copy_out(uintptr_t from,void *to,size_t n) {
+bool copy_out(Reader &readable,uintptr_t from,void *to,size_t n) {
     __try {
-        Reader readable;
         if(!n || !readable(from,n)) return false;
         memcpy(to,reinterpret_cast<const void *>(from),n);
         return true;
@@ -142,20 +129,20 @@ using TextureName=std::array<char,16>;
 // What a resource named by a placed picture is painted as: a texture by its own name; a model by every name of the
 // file's textures its data holds (each 16 characters, on a four-byte boundary, as the zone's model data has them),
 // a plant before a crystal before a window. `named`: a name was read.
-LampGlow painted_as(const Painted &r,const std::vector<TextureName> &textures,bool &named) {
+LampGlow painted_as(Reader &readable,const Painted &r,const std::vector<TextureName> &textures,bool &named) {
     named=false;
     if(r.kind==kTexture) {
         char n[16];
-        if(!copy_out(r.at+0x31,n,16)) return GlowLamp;
+        if(!copy_out(readable,r.at+0x31,n,16)) return GlowLamp;
         named=true;
         return glow_of_texture(n);
     }
     uint32_t flags=0;
-    if(!copy_out(r.at+kKind,&flags,4)) return GlowLamp;
+    if(!copy_out(readable,r.at+kKind,&flags,4)) return GlowLamp;
     const size_t size=size_t((flags>>7)&0x7FFFF)*16;
     if(size<=16+16 || size>(1u<<22)) return GlowLamp;
     std::vector<char> data(size-16);
-    if(!copy_out(r.at+0x30,data.data(),data.size())) return GlowLamp;
+    if(!copy_out(readable,r.at+0x30,data.data(),data.size())) return GlowLamp;
     LampGlow best=GlowLamp;
     const auto rank=[](LampGlow g) { return g==GlowPlant ? 3 : g==GlowCrystal ? 2 : g==GlowWindow ? 1 : 0; };
     for(size_t at=0;at+16<=data.size();at+=4) {
@@ -272,17 +259,17 @@ static const char *discover_body_lights(ClientText text,uintptr_t pool,uintptr_t
 }
 bool LampRegistry::observe_bodies() {
     if(!installed_) return false;
-    if(body_hook_.target) return true;
+    if(body_hook_.installed) return true;
     const auto text=ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")));
     uintptr_t copier=0;
     if(const auto reason=discover_body_lights(text,layout_.pool,copier,body_slots_)) { log("native: no lamp identity on bodies (%s); game path kept",reason);return false; }
-    if(!install(body_hook_,copier,reinterpret_cast<void *>(&copy_body_lights))) { log("native: no lamp identity on bodies (hook refused)");return false; }
-    body_original_=body_hook_.trampoline;
+    if(!game::install(body_hook_,copier,reinterpret_cast<void *>(&copy_body_lights),6)) { log("native: no lamp identity on bodies (hook refused)");return false; }
+    body_original_=uintptr_t(body_hook_.trampoline);
     log("native: body lamp identity observer on the actor-light copier +0x%x (slots +0x%x); observer only",unsigned(copier-text.start),body_slots_);
     return true;
 }
 void __fastcall LampRegistry::copy_body_lights(uintptr_t actor,void *,const uintptr_t *lights) {
-    if(auto self=active_) if(self->body_hook_.target) {
+    if(auto self=active_) if(self->body_hook_.installed) {
         auto &keys=self->body_keys_[actor];
         for(unsigned k=0;k<4;++k) {
             const auto p=lights?lights[k]:0;keys[k]=0;
@@ -293,42 +280,29 @@ void __fastcall LampRegistry::copy_body_lights(uintptr_t actor,void *,const uint
     using Original=void(__thiscall *)(uintptr_t,const uintptr_t *);
     reinterpret_cast<Original>(body_original_)(actor,lights);
 }
-bool LampRegistry::install(Hook &h,uintptr_t target,void *callback) {
-    // Each verified six-byte prefix holds whole instructions and no relative operands.
-    auto memory=static_cast<uint8_t *>(VirtualAlloc(nullptr,32,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
-    if(!memory) return false;
-    memcpy(memory,reinterpret_cast<void *>(target),6);jump(memory+6,uintptr_t(memory)+6,target+6);
-    FlushInstructionCache(GetCurrentProcess(),memory,11);
-    h.target=target;h.trampoline=uintptr_t(memory);h.callback=callback;memcpy(h.saved,memory,6);
-    uint8_t patch[6];jump(patch,target,uintptr_t(callback));patch[5]=0x90;
-    return game::write_code(target,patch,6);
-}
-void LampRegistry::remove(Hook &h) {
-    if(h.target && game::is_jump_to(h.target,h.callback)) game::write_code(h.target,h.saved,6);
-    // Retain the tiny trampoline for any outer observer chain, as existing detours do.
-    h.target=0;
-}
 bool LampRegistry::init(Renderer &r) {
     if(active_) return false;
     const auto text=ClientText::loaded(uintptr_t(GetModuleHandleW(L"FFXiMain.dll")));
     if(const auto reason=discover_lamps(text,layout_)) { log("native: M2 lamps unavailable (%s)",reason);return false; }
     renderer_=&r;active_=this;eye_fade_=cfg_int("native.vr_lamp_fade",1)!=0;
-    if(!install(interpreter_hook_,layout_.interpreter,reinterpret_cast<void *>(&interpret))) { active_=nullptr;return false; }
-    interpreter_original_=interpreter_hook_.trampoline;
-    if(!install(retire_hook_,layout_.retire,reinterpret_cast<void *>(&retire))) { remove(interpreter_hook_);active_=nullptr;return false; }
-    retire_original_=retire_hook_.trampoline;installed_=true;
+    // Each hook's verified six-byte prefix holds whole instructions and no relative operands.
+    if(!game::install(interpreter_hook_,layout_.interpreter,reinterpret_cast<void *>(&interpret),6)) { active_=nullptr;return false; }
+    interpreter_original_=uintptr_t(interpreter_hook_.trampoline);
+    if(!game::install(retire_hook_,layout_.retire,reinterpret_cast<void *>(&retire),6)) { game::remove(interpreter_hook_);active_=nullptr;return false; }
+    retire_original_=uintptr_t(retire_hook_.trampoline);installed_=true;
     // A generator's own op stream, which makes its elements and stops making them while its box is out of the game's
     // view. Without it a lit lantern's flame copied into its dark copies stops being made while the lit lantern is off
     // the screen.
-    if(const auto run=discover_generator_run(text); run && install(generator_hook_,run,reinterpret_cast<void *>(&run_generator))) {
-        generator_original_=generator_hook_.trampoline;
+    if(const auto run=discover_generator_run(text); run && game::install(generator_hook_,run,reinterpret_cast<void *>(&run_generator),6)) {
+        generator_original_=uintptr_t(generator_hook_.trampoline);
         log("native: lamps: generators' own op stream hooked at +0x%x",unsigned(run-uintptr_t(GetModuleHandleW(L"FFXiMain.dll"))));
     } else log("native: lamps: generators' own op stream %s; a lantern's copied flame shows only while the lit lantern is in view",run ? "not hooked" : "not found");
     log("native: M2 authored lamp observer enabled; original scheduler/publication retained");return true;
 }
 void LampRegistry::shutdown() {
     if(!installed_) return;
-    remove(interpreter_hook_);remove(retire_hook_);remove(body_hook_);remove(generator_hook_);body_keys_.clear();active_=nullptr;installed_=false;
+    for(auto *h:{&interpreter_hook_,&retire_hook_,&body_hook_,&generator_hook_}) game::remove(*h);   // (a trampoline is kept: a call may be inside it)
+    body_keys_.clear();active_=nullptr;installed_=false;
     log("native: M2 lamps stopped; generations=%llu retirements=%llu snapshots=%llu",next_generation_,retirements_,snapshots_);
     sources_.clear();bound_.clear();resolved_={};
 }
@@ -439,11 +413,13 @@ void LampRegistry::new_scene() {
 // lamp-places.txt: a line for each flame of a zone's part, "zone-key shown sheet switched x y z" (the key and what it
 // shows in hexadecimal), and after them, where the game gives that lamp a light of its own, "reach power r g b always"
 // (always 1: a light with no schedule, lit by day as at night; lines from older versions have none: 0). A later line
-// for the same flame replaces an earlier one. Read once, at the first zone whose own file is read whole.
+// for the same flame replaces an earlier one. Read once, at the first zone whose own file is read whole. In xiris\cache
+// (file_layout.hpp, which also brings over the one an older version kept beside d3d8.dll).
+static std::wstring learned_file() { return layout::folder(dll_dir(),L"cache")+L"lamp-places.txt"; }
 void LampRegistry::read_learned() {
     if(learned_read_) return;
     learned_read_=true;
-    FILE *f=_wfopen((dll_dir()+L"\\lamp-places.txt").c_str(),L"r");
+    FILE *f=_wfopen(learned_file().c_str(),L"r");
     if(!f) return;
     char line[256];size_t flames=0,lines=0;
     while(fgets(line,sizeof line,f)) {
@@ -460,7 +436,7 @@ void LampRegistry::read_learned() {
     log("native: lamps you see: %zu flames of %zu zones' parts known from earlier sessions (lamp-places.txt)",flames,learned_.size());
     // The file only grows (a changed flame is appended): written anew, one line a flame, once it holds twice as many.
     if(lines<=2*flames+256) return;
-    const auto path=dll_dir()+L"\\lamp-places.txt", fresh=path+L".new";
+    const auto path=learned_file(), fresh=path+L".new";
     FILE *out=_wfopen(fresh.c_str(),L"w");
     if(!out) return;
     for(const auto &[key,known]:learned_) for(const Learned &l:known)
@@ -482,7 +458,7 @@ void LampRegistry::keep(const LampFlame &l) {
     Learned now;now.shown=l.shown;now.sheet=l.sheet;now.switched=l.switched;now.always=l.own_always;now.at=l.at;now.range=l.own_range;now.power=l.own_power;
     memcpy(now.colour,l.own_colour,sizeof now.colour);
     remember(zone_key_,now);
-    FILE *f=_wfopen((dll_dir()+L"\\lamp-places.txt").c_str(),L"a");
+    FILE *f=_wfopen(learned_file().c_str(),L"a");
     if(!f) return;
     fprintf(f,"%016llx %08x %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u\n",static_cast<unsigned long long>(zone_key_),l.shown,unsigned(l.sheet),
         unsigned(l.switched),l.at.x,l.at.y,l.at.z,l.own_range,l.own_power,l.own_colour[0],l.own_colour[1],l.own_colour[2],unsigned(l.own_always));
@@ -549,7 +525,10 @@ void LampRegistry::walk(File &file) {
     file.walked=true;
     std::vector<uintptr_t> generators(32768);std::vector<Placed> pictures(16384);std::vector<Painted> painted(32768);
     unsigned generator_count=0,resources=0,painted_count=0;bool sound=false;
-    const unsigned count=read_file(file.root,layout_.stream,generators.data(),unsigned(generators.size()),generator_count,
+    Reader readable;   // one for the whole walk: a file's resources lie in one stretch of the game's memory
+    const unsigned asked=g_hitch.queries;
+    LARGE_INTEGER started,ended,second;QueryPerformanceCounter(&started);
+    const unsigned count=read_file(readable,file.root,layout_.stream,generators.data(),unsigned(generators.size()),generator_count,
                                    pictures.data(),unsigned(pictures.size()),resources,sound,painted.data(),unsigned(painted.size()),painted_count);
     file.generators.insert(generators.begin(),generators.begin()+generator_count);
     unsigned lights=0,missed=0;
@@ -565,7 +544,7 @@ void LampRegistry::walk(File &file) {
     // What each kind of placed picture is painted as: the resource of the name it shows, of its kind (a sheet a texture, a
     // flat picture a model, else the other), in its own folder where there is one.
     std::vector<TextureName> textures;
-    for(unsigned i=0;i<painted_count;++i) if(painted[i].kind==kTexture) { TextureName n;if(copy_out(painted[i].at+0x31,n.data(),16)) textures.push_back(n); }
+    for(unsigned i=0;i<painted_count;++i) if(painted[i].kind==kTexture) { TextureName n;if(copy_out(readable,painted[i].at+0x31,n.data(),16)) textures.push_back(n); }
     std::sort(textures.begin(),textures.end());
     textures.erase(std::unique(textures.begin(),textures.end()),textures.end());
     std::unordered_map<uint64_t,uint8_t> glows;   // by what it shows, sheet or flat, and its folder
@@ -584,7 +563,7 @@ void LampRegistry::walk(File &file) {
                 if(score>best) { best=score;pick=&r; }
             }
             bool named=false;
-            if(pick) g->second=uint8_t(painted_as(*pick,textures,named));
+            if(pick) g->second=uint8_t(painted_as(readable,*pick,textures,named));
             named ? ++kinds_named : ++kinds_unnamed;
         }
         glow_of[i]=g->second;
@@ -594,8 +573,11 @@ void LampRegistry::walk(File &file) {
     log("native: lamps you see: what the file %s's placed pictures are painted as: %u plants or mushrooms, %u crystals, %u windows, %u lamps or "
         "other; %u kinds named by a texture or their model's data, %u not (%u textures, %u models and textures read)",a,by_glow[GlowPlant],
         by_glow[GlowCrystal],by_glow[GlowWindow],by_glow[GlowLamp],kinds_named,kinds_unnamed,unsigned(textures.size()),painted_count);
+    QueryPerformanceCounter(&ended);QueryPerformanceFrequency(&second);
     log("native: lamps you see: the data file %s read whole: %u resources, %u generators of its own, %u placed pictures of scenery "
-        "(%zu new to the list); its %u lights the game has run are all among them",a,resources,generator_count,listed,flames_.size()-before,lights);
+        "(%zu new to the list); its %u lights the game has run are all among them; read in %.1f ms with %u questions to Windows",a,resources,
+        generator_count,listed,flames_.size()-before,lights,double(ended.QuadPart-started.QuadPart)*1000.0/double(second.QuadPart),
+        g_hitch.queries-asked);
     // The zone's own file: one of its lights is referred to by the game's first scenery pool. With it read, what earlier
     // sessions learned of this zone's parts is recalled: those flames are listed now, wherever the character stands.
     for(const auto &[object,s]:sources_) if(s.root==file.root) if(const auto b=bound_.find(s.key);b!=bound_.end() && (b->second.pools&1)) file.zone=true;
@@ -765,21 +747,6 @@ bool LampRegistry::light(unsigned pool,uint32_t reference,D3DLIGHT8 &out,uint32_
     if(fade) *fade=eye_fade_ && b->source.camera_fade_only && b->source.fade_far>b->source.fade_near ? DirectX::XMFLOAT2{b->source.fade_near,b->source.fade_far} : DirectX::XMFLOAT2{};
     if(!disabled_.empty() && disabled_.count(b->key)) { out.Diffuse={};out.Ambient={};out.Theta=0;out.Attenuation2=1; }
     return true;
-}
-bool LampRegistry::shadow_light(uint32_t requested,uint32_t &key,uint64_t &generation,D3DLIGHT8 &out) const {
-    const Bound *chosen=nullptr;
-    if(requested) {
-        const auto found=bound_.find(requested);
-        if(found==bound_.end() || !found->second.ready || disabled_.count(requested)) return false;
-        chosen=&found->second;
-    }
-    else
-    for(const auto &[id,b]:bound_) {
-        if(!b.ready || disabled_.count(id)) continue;
-        if(!chosen || id<chosen->key) chosen=&b;
-    }
-    if(!chosen) return false;
-    key=chosen->key; generation=chosen->source.generation; out=chosen->light; return true;
 }
 void LampRegistry::disable(uint32_t key,bool disabled) { if(disabled) disabled_.insert(key);else disabled_.erase(key); }
 void LampRegistry::dump(FILE *f) const {

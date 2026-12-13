@@ -1,5 +1,7 @@
 #include "scene_view_query.hpp"
 #include "client_discovery.hpp"
+#include "guarded_read.hpp"
+#include "memory_reader.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -10,22 +12,8 @@
 namespace xi12::native {
 using namespace DirectX;
 namespace {
-template<class T> T rd(uintptr_t p) { T value; std::memcpy(&value,reinterpret_cast<const void *>(p),sizeof value); return value; }
 XMVECTOR load(const XMFLOAT3 &v) { return XMLoadFloat3(&v); }
 float dot(FXMVECTOR a, FXMVECTOR b) { return XMVectorGetX(XMVector3Dot(a,b)); }
-bool readable(uintptr_t address,size_t bytes) {
-    if (!address || bytes > UINTPTR_MAX-address) return false;
-    const auto end=address+bytes;
-    while(address<end) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (!VirtualQuery(reinterpret_cast<const void *>(address),&info,sizeof info) || info.State!=MEM_COMMIT ||
-            (info.Protect & (PAGE_NOACCESS|PAGE_GUARD))) return false;
-        const uintptr_t next=uintptr_t(info.BaseAddress)+uintptr_t(info.RegionSize);
-        if(next<=address) return false;
-        address=(std::min)(next,end);
-    }
-    return true;
-}
 // A snapshot touches tens of thousands of records in a few allocation
 // regions. Reuse VirtualQuery results only during that single snapshot;
 // the per-frame refresh reads under a structured exception guard instead.
@@ -171,7 +159,9 @@ const char *discover_scene_view_layout(ClientText text,SceneViewLayout &out) {
        l.pool_list_count_field+4!=rd<uint8_t>(list_init+8)) return "view distance / camera / pool field relationships unresolved";
     out=l; return nullptr;
 }
-bool scene_view_native_members(uintptr_t list,uintptr_t pool,uint32_t count,uint32_t stride,std::vector<uint8_t> &out) {
+namespace {
+// `readable`: the snapshot's own region cache, or the uncached question for the inspection build's one-off compare.
+template<class Readable> bool native_members(Readable &&readable,uintptr_t list,uintptr_t pool,uint32_t count,uint32_t stride,std::vector<uint8_t> &out) {
     if(!stride) return false;
     std::vector<uint8_t> members(count,list?0:1);
     if(list) {
@@ -185,6 +175,10 @@ bool scene_view_native_members(uintptr_t list,uintptr_t pool,uint32_t count,uint
         }
     }
     out=std::move(members);return true;
+}
+}
+bool scene_view_native_members(uintptr_t list,uintptr_t pool,uint32_t count,uint32_t stride,std::vector<uint8_t> &out) {
+    return native_members(readable,list,pool,count,stride,out);
 }
 bool scene_view_snapshot(uintptr_t owner,const SceneViewLayout &l,uintptr_t pool,uint32_t count,uint32_t stride,SceneViewGrid &out,const char **why) {
     const auto fail=[why](const char *reason) { if(why) *why=reason; return false; };
@@ -200,6 +194,13 @@ bool scene_view_snapshot(uintptr_t owner,const SceneViewLayout &l,uintptr_t pool
     const size_t cells=size_t(next.width)*next.height;
     next.cell_start.resize(cells+1);
     IndexMap lists,pairs,objects,geometries;
+    // The zone's water. The object record in memory is the zone file's (its flags word at +0xa4, the camera list in
+    // the word at +0xa8, the heights at +0xb4 and +0xb8, the sub-area at +0xbc): taken only where the fields the probe
+    // names stand that way round the flags word.
+    next.water_known=l.object_min_y>=0x10 && l.object_list+0xc==l.object_min_y && l.object_max_y==l.object_min_y+4 &&
+        l.object_subarea==l.object_min_y+8;
+    std::vector<float> levels;                 // each object's water level
+    std::vector<std::vector<uint16_t>> wet;    // each shape's faces of surface type 9
     for(size_t cell=0;cell<cells;++cell) {
         next.cell_start[cell]=uint32_t(next.entries.size());
         auto node=rd<uintptr_t>(next.source+cell*4);
@@ -227,11 +228,12 @@ bool scene_view_snapshot(uintptr_t owner,const SceneViewLayout &l,uintptr_t pool
                             const auto list_index=lists.insert(native_list,uint32_t(next.lists.size()+1));
                             if(list_index.second) {
                                 SceneViewList list;list.source=native_list;
-                                if(!scene_view_native_members(native_list,pool,count,stride,list.members)) return fail("a camera list outside the placement pool");
+                                if(!native_members([&](uintptr_t a,size_t n) { return memory.contains(a,n); },native_list,pool,count,stride,list.members)) return fail("a camera list outside the placement pool");
                                 next.lists.push_back(std::move(list));
                             }
                             c.list=list_index.first;
                         }
+                        levels.push_back(next.water_known ? scene_view_water_level(rd<uint32_t>(object+l.object_min_y-0x10)) : 0.f);
                         next.objects.push_back(std::move(c));
                     }
                     const auto geometry_index=geometries.insert(geom,uint32_t(next.geometries.size()));
@@ -247,15 +249,27 @@ bool scene_view_snapshot(uintptr_t owner,const SceneViewLayout &l,uintptr_t pool
                             max_normal=(std::max)(max_normal,uint32_t(rd<uint16_t>(t+6)&0x7fff));
                         }
                         if(triangle_count && (!memory.contains(vertices,size_t(max_vertex+1)*12) || !memory.contains(normals,size_t(max_normal+1)*12))) return fail("a collision shape unreadable");
-                        std::vector<SceneViewTriangle> owned;owned.reserve(triangle_count);
+                        std::vector<SceneViewTriangle> owned;owned.reserve(triangle_count); std::vector<uint16_t> faces;
                         for(int k=0;k<triangle_count;++k) {
                             const auto t=triangles+size_t(k)*8;
                             const auto a=rd<uint16_t>(t)&0x7fff,b=rd<uint16_t>(t+2)&0x3fff,d=rd<uint16_t>(t+4)&0x3fff,norm=rd<uint16_t>(t+6)&0x7fff;
                             owned.push_back({rd<XMFLOAT3>(vertices+size_t(a)*12),rd<XMFLOAT3>(vertices+size_t(b)*12),rd<XMFLOAT3>(vertices+size_t(d)*12),rd<XMFLOAT3>(normals+size_t(norm)*12)});
+                            const unsigned kind=(rd<uint16_t>(t)>>15)|(rd<uint16_t>(t+2)>>15)<<1|(rd<uint16_t>(t+4)>>15)<<2|(rd<uint16_t>(t+6)>>15)<<3;
+                            if(kind==9) faces.push_back(uint16_t(k));
                         }
-                        next.geometries.push_back(std::move(owned));
+                        next.geometries.push_back(std::move(owned)); wet.push_back(std::move(faces));
                     }
                     next.collisions.push_back({object_index.first,geometry_index.first});
+                    if(next.water_known && next.water.size()<(1u<<20)) {
+                        const auto world=XMLoadFloat4x4(&next.objects[object_index.first].world);
+                        for(const uint16_t k:wet[geometry_index.first]) {
+                            const auto &face=next.geometries[geometry_index.first][k];
+                            SceneViewWater w; w.level=levels[object_index.first];
+                            XMStoreFloat3(&w.a,XMVector3Transform(load(face.a),world)); XMStoreFloat3(&w.b,XMVector3Transform(load(face.b),world));
+                            XMStoreFloat3(&w.c,XMVector3Transform(load(face.c),world));
+                            next.water.push_back(w);
+                        }
+                    }
                 }
                 next.entries.push_back({pair.first,(head&0x800)!=0});
             }

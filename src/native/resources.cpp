@@ -130,17 +130,19 @@ namespace xi12::native
 		return true;
 	}
 
-	bool Image::reback(Device *d, UINT w, UINT h)
+	bool Image::reback(Device *d, UINT w, UINT h, bool as_float)
 	{
-		if (!res || levels != 1 || faces != 1 || !(rt || ds) || lockable || !shadow.empty() || !w || !h)
+		if (!res || levels != 1 || faces != 1 || !(rt || ds) || lockable || !shadow.empty() || !w || !h || (as_float && !rt))
 			return false;
-		if (w == real_width() && h == real_height())
+		if (w == real_width() && h == real_height() && as_float == wide())
 			return true;
 		Renderer &r = renderer_of(d);
 		D3D12_RESOURCE_DESC rd = res->GetDesc();
 		rd.Width = w;
 		rd.Height = h;
 		const FormatInfo &fi = format_info(format);
+		if (as_float != wide())
+			rd.Format = as_float ? DXGI_FORMAT_R16G16B16A16_FLOAT : fi.dxgi;
 		D3D12_CLEAR_VALUE depth_clear{};
 		if (ds) {
 			depth_clear.Format = dsv_format(fi.srv);
@@ -153,7 +155,7 @@ namespace xi12::native
 			ds ? &depth_clear : nullptr, IID_PPV_ARGS(&fresh));
 		if (FAILED(hr))
 		{
-			log("native: re-back %ux%u -> %ux%u format %u failed 0x%08X", width, height, w, h, format, hr);
+			log("native: re-back %ux%u -> %ux%u format %u (DXGI %u) failed 0x%08X", width, height, w, h, format, rd.Format, hr);
 			return false;
 		}
 		r.release_later(res);   // lists in flight keep the old resource until they finish
@@ -260,6 +262,7 @@ namespace xi12::native
 			if (s == 0) {
 				material_state = 0;   // its top level written anew: its material maps looked up again
 				material_grid = -1;
+				material_picture = -1;
 			}
 
 		}
@@ -333,6 +336,7 @@ namespace xi12::native
 	{
 		if (!res || s >= shadow.size())
 			return;
+		colour_known = 0;   // (its pixels from the card, or the visibility test's answer)
 		// The game's visibility test reading its 16 x 16 result: answered from an earlier frame's copy, no wait.
 		// Check 9's record is the answer the game goes on to use (here the earlier frame's result).
 		if (visibility_readback_begin(d, *this, s)) {
@@ -593,6 +597,7 @@ namespace xi12::native
 		{
 			img->dirty[s] = 1;
 			img->any_dirty = img->res != nullptr;
+			img->colour_known = 0;
 #ifdef XI12_SCENE_DEBUG
             if (img->m4_track_texture) ++img->m4_texture_revision;
 #endif
@@ -674,6 +679,7 @@ namespace xi12::native
 		{
 			img.dirty[level] = 1;
 			img.any_dirty = img.res != nullptr;
+			img.colour_known = 0;
 #ifdef XI12_SCENE_DEBUG
             if (img.m4_track_texture) ++img.m4_texture_revision;
 #endif

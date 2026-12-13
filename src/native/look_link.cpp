@@ -11,6 +11,13 @@ namespace xi12::native {
 namespace {
 // First-use driver compilation can take as long as opening a new set of pictures. The game can still draw while either is pending.
 constexpr ULONGLONG kSetupTimeoutMs = 60000;
+// The helper's clocks (its start, new pictures, the stall): milliseconds the PC was awake. GetTickCount64 counts a sleep,
+// so a hand-off owed as the PC went to sleep ended the helper at once on waking, and the lighting was off for a minute.
+ULONGLONG awake_ms() {
+    ULONGLONG t;   // (100 ns steps, without sleep or hibernation)
+    QueryUnbiasedInterruptTime(&t);
+    return t / 10000;
+}
 
 // (`slices`: an array of that many; `clear`: a render target's own clear value, its fast clear.)
 HRESULT make_shared(ID3D12Device *dev, DXGI_FORMAT format, UINT width, UINT height, D3D12_RESOURCE_FLAGS flags,
@@ -74,7 +81,7 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
         // The scene for the sun's rays, beside it: the renderer's RtAssets fills it, the helper serves it.
         step = "the scene ring";
         look::object_name(name, name_, L"scene");
-        // A new section is zero-filled, so the ring (about 16 MB) is not cleared here: that would make every page of it
+        // A new section is zero-filled, so the ring (about 12 MB) is not cleared here: that would make every page of it
         // resident in the game's process. A name already in use is refused rather than trusted to be zero.
         scene_mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(rt::Control), name);
         const bool reused = scene_mapping_ && GetLastError() == ERROR_ALREADY_EXISTS;
@@ -86,10 +93,7 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
             scene_->magic_value = rt::magic;
             scene_->version_value = rt::version;
             scene_->owner_pid = GetCurrentProcessId();
-            scene_->adapter_low = luid.LowPart;
-            scene_->adapter_high = luid.HighPart;
             InterlockedExchange64(&scene_->scene_epoch, -1);
-            InterlockedExchange64(&scene_->worker_epoch, -1);
         }
     }
     if (SUCCEEDED(hr)) {
@@ -101,22 +105,34 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
     }
     if (SUCCEEDED(hr)) {
         step = "the fences";
-        hr = dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&inputs_));
-        if (SUCCEEDED(hr)) {
-            look::object_name(name, name_, L"inputs");
-            hr = dev->CreateSharedHandle(inputs_.Get(), nullptr, GENERIC_ALL, name, &inputs_handle_);
+        // Under Wine none is shared: our own three, their values carried across by the relay (look_relay.hpp).
+        cpu_fences_ = look::cpu_fences_wanted();
+        const D3D12_FENCE_FLAGS flags = cpu_fences_ ? D3D12_FENCE_FLAG_NONE : D3D12_FENCE_FLAG_SHARED;
+        const struct { Microsoft::WRL::ComPtr<ID3D12Fence> &fence; HANDLE &handle; const wchar_t *kind; } fences[] = {
+            {inputs_, inputs_handle_, L"inputs"}, {done_, done_handle_, L"done"}, {between_, between_handle_, L"fgdone"}};
+        for (const auto &f : fences) {
+            if (SUCCEEDED(hr))
+                hr = dev->CreateFence(0, flags, IID_PPV_ARGS(&f.fence));
+            if (SUCCEEDED(hr) && !cpu_fences_) {
+                look::object_name(name, name_, f.kind);
+                hr = dev->CreateSharedHandle(f.fence.Get(), nullptr, GENERIC_ALL, name, &f.handle);
+            }
         }
-        if (SUCCEEDED(hr))
-            hr = dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&done_));
-        if (SUCCEEDED(hr)) {
-            look::object_name(name, name_, L"done");
-            hr = dev->CreateSharedHandle(done_.Get(), nullptr, GENERIC_ALL, name, &done_handle_);
-        }
-        if (SUCCEEDED(hr))
-            hr = dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&between_));
-        if (SUCCEEDED(hr)) {
-            look::object_name(name, name_, L"fgdone");
-            hr = dev->CreateSharedHandle(between_.Get(), nullptr, GENERIC_ALL, name, &between_handle_);
+        if (SUCCEEDED(hr) && cpu_fences_) {
+            step = "the fences' relay";
+            look::object_name(name, name_, L"tohelper");
+            to_helper_ = CreateEventW(nullptr, FALSE, FALSE, name);
+            look::object_name(name, name_, L"togame");
+            to_game_ = to_helper_ ? CreateEventW(nullptr, FALSE, FALSE, name) : nullptr;
+            control_->cpu_fences = 1;
+            if (!to_game_)
+                hr = HRESULT_FROM_WIN32(GetLastError());
+            else if (!relay_.start({{inputs_.Get(), &control_->relay_inputs}},
+                                   {{done_.Get(), &control_->relay_done}, {between_.Get(), &control_->relay_between}}, to_helper_, to_game_))
+                hr = E_OUTOFMEMORY;
+            else
+                log("native: look helper: no shared fences (%s): frames are handed over through the processor",
+                    GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") ? "Wine" : "XIRIS_HELPER_FENCES=cpu");
         }
     }
     if (SUCCEEDED(hr)) {
@@ -141,25 +157,9 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
             fg_skip_.Reset();
         }
     }
-    if (SUCCEEDED(hr)) {
-        // Bounce light's two pictures. Without them (no memory) the link works on and the helper reports bounce light
-        // unavailable.
-        look::object_name(name, name_, L"bouncelight");
-        HRESULT made = make_shared(dev, DXGI_FORMAT_R16G16B16A16_FLOAT, look::bounce_light_width, look::bounce_light_height,
-                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, bounce_light_, bounce_handles_[0]);
-        if (SUCCEEDED(made)) {
-            look::object_name(name, name_, L"bouncereach");
-            made = make_shared(dev, DXGI_FORMAT_R16G16_FLOAT, look::bounce_reach_width, look::bounce_reach_height,
-                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, bounce_reach_, bounce_handles_[1]);
-        }
-        if (FAILED(made)) {
-            log("native: look helper: bounce light's pictures could not be made (0x%08X)", unsigned(made));
-            bounce_light_.Reset();
-            bounce_reach_.Reset();
-            for (HANDLE &h : bounce_handles_)
-                close(h);
-        }
-    }
+    bounce_tried_ = false;
+    if (SUCCEEDED(hr) && (light_early_ & look::EarlyBounce))
+        make_bounce();   // (bounce light at the helper's start; else when it is first wanted)
     if (SUCCEEDED(hr)) {
         step = "the job object";
         job_ = CreateJobObjectW(nullptr, nullptr);
@@ -182,11 +182,17 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
         // The helper's alone: copied into its environment, then cleared (no later child of the game inherits it).
         SetEnvironmentVariableW(L"XI12_LOOK_TIMES", times_ ? L"1" : nullptr);
         SetEnvironmentVariableW(L"XI12_FSR_FG", fsr_framegen_.empty() ? nullptr : fsr_framegen_.c_str());
+        SetEnvironmentVariableW(L"XI12_NGX_EARLY", nvidia_early_ ? L"1" : nullptr);
+        wchar_t parts[12];
+        swprintf_s(parts, L"%u", light_early_);
+        SetEnvironmentVariableW(L"XI12_LIGHT_EARLY", parts);
         const BOOL created = CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                                             nullptr, nullptr, &startup, &process);
         const DWORD error = GetLastError();
         SetEnvironmentVariableW(L"XI12_LOOK_TIMES", nullptr);
         SetEnvironmentVariableW(L"XI12_FSR_FG", nullptr);
+        SetEnvironmentVariableW(L"XI12_NGX_EARLY", nullptr);
+        SetEnvironmentVariableW(L"XI12_LIGHT_EARLY", nullptr);
         if (!created) {
             hr = HRESULT_FROM_WIN32(error);
             missing_ = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
@@ -207,12 +213,42 @@ bool LookLink::start(ID3D12Device *dev, ID3D12Fence *own, const std::wstring &ex
         fail("could not start it (%s: 0x%08X)%s", step, unsigned(hr), missing_ ? ": xiris-helper.exe is not in the xiris folder beside d3d8.dll" : "");
         return false;
     }
-    control_->helper_pid = pid_;
     state_ = Starting;
     why_ = "starting";
-    started_ = GetTickCount64();
+    started_ = awake_ms();
     log("native: look helper starting pid=%lu", pid_);
     return true;
+}
+
+bool LookLink::make_bounce() {
+    if (bounce_light_ && bounce_reach_)
+        return true;
+    if (bounce_tried_ || !dev_ || !control_)
+        return false;
+    // Without them (no memory) the link works on, and bounce light is reported unavailable.
+    bounce_tried_ = true;
+    wchar_t name[128];
+    look::object_name(name, name_, L"bouncelight");
+    HRESULT made = make_shared(dev_, DXGI_FORMAT_R16G16B16A16_FLOAT, look::bounce_light_width, look::bounce_light_height,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, bounce_light_, bounce_handles_[0]);
+    if (SUCCEEDED(made)) {
+        look::object_name(name, name_, L"bouncereach");
+        made = make_shared(dev_, DXGI_FORMAT_R16G16_FLOAT, look::bounce_reach_width, look::bounce_reach_height,
+                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, name, bounce_reach_, bounce_handles_[1]);
+    }
+    if (FAILED(made)) {
+        log("native: look helper: bounce light's pictures could not be made (0x%08X)", unsigned(made));
+        drop_bounce();
+        return false;
+    }
+    return true;
+}
+
+void LookLink::drop_bounce() {
+    for (HANDLE &h : bounce_handles_)
+        close(h);
+    bounce_light_.Reset();
+    bounce_reach_.Reset();
 }
 
 void LookLink::poll() {
@@ -231,13 +267,16 @@ void LookLink::poll() {
             other_version_ = code == look::exit_other_version;
             fail("the helper ended at start (exit code %lu%s)", code, other_version_ ?
                  ": xiris-helper.exe and d3d8.dll are from different XIris versions; copy both from one download" :
+                 code == look::exit_dll_missing ? ": one of its graphics DLLs could not be loaded; xiris-helper.log names it" :
                  ": the last \"start:\" line in xiris-helper.log names the step it stopped in");
-        } else if (GetTickCount64() - started_ >= kSetupTimeoutMs) {
+        } else if (awake_ms() - started_ >= kSetupTimeoutMs) {
             fail("no Ready from the helper within 60 seconds");
         }
     } else if (state_ == Ready || record_) {
         check(own_->GetCompletedValue());
     }
+    if (cpu_fences_ && scene_)   // shapes' uploads go by it (rt::AssetSlot::ready_after)
+        InterlockedExchange64(&scene_->owner_done, LONG64(own_->GetCompletedValue()));
     if (control_) {
         const LONG errors = InterlockedCompareExchange(&control_->debug_errors, 0, 0);
         if (errors != logged_errors_) {
@@ -317,7 +356,7 @@ void LookLink::check(uint64_t own_done) {
     // owed; a helper stuck there (in NVIDIA's DLL, say) is ended after a minute without progress (each new generation
     // restarts the clock, so a window being dragged never counts), and a new try can start another.
     if (const uint64_t published = look::read64(control_->published); published != look::read64(control_->acknowledged)) {
-        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG now = awake_ms();
         if (opening_ != published) {
             opening_ = published;
             opening_since_ = now;
@@ -328,7 +367,7 @@ void LookLink::check(uint64_t own_done) {
     }
     // The stall clock counts only work the helper owes: inputs given, no answer yet. It resets whenever done moves.
     if (inputs_->GetCompletedValue() > done) {
-        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG now = awake_ms();
         if (!stall_since_ || done != stall_done_) {
             stall_since_ = now;
             stall_done_ = done;
@@ -355,6 +394,7 @@ void LookLink::fail(const char *fmt, ...) {
     }
     if (process_)
         WaitForSingleObject(process_, 2000);
+    relay_.stop();   // (no late value from the helper may lower what raise() sets)
     const char *release = "nothing was waiting";
     if (queued) {
         release = raise() ? "the wait released here" : "the wait was already released";
@@ -391,7 +431,7 @@ static HRESULT make_set(ID3D12Device *dev, const wchar_t *mapping, const look::G
     named(L"colour");
     HRESULT hr = make_shared(dev, DXGI_FORMAT(g.colour_format), g.render_width, g.render_height, D3D12_RESOURCE_FLAG_NONE,
                              name, t.colour, handles[0]);
-    // Motion and depth: render targets too, VR's eyes' motion passes drawing them in place (LookMotion::size).
+    // Motion and depth: render targets too, the motion passes (flat's and VR's eyes') drawing them in place (LookMotion::size).
     if (SUCCEEDED(hr)) {
         named(L"motion");
         hr = make_shared(dev, DXGI_FORMAT_R16G16_FLOAT, g.render_width, g.render_height, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, name,
@@ -487,17 +527,25 @@ bool LookLink::publish(const look::Generation &in, Textures &out) {
             t.paint.Reset();
         if (vr) t.right->paint = t.paint;
     }
+    // The game's sky round the eye (version 51), with the paint; handle 15, free in both kinds of generation.
+    if (SUCCEEDED(hr) && g.sun) {
+        look::object_name(name, name_, L"sky", g.number);
+        if (FAILED(make_shared(dev_, DXGI_FORMAT(g.colour_format), look::sky_face, look::sky_face, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                               name, t.sky, handles[15], 6)))
+            t.sky.Reset();
+        if (vr) t.right->sky = t.sky;
+    }
     // Frame generation's made frame (version 40, flat, when asked): as the result is; without the memory, none.
     if (SUCCEEDED(hr) && !vr && (g.before & look::GenerationBetween)) {
         look::object_name(name, name_, L"between", g.number);
-        if (FAILED(make_shared(dev_, DXGI_FORMAT(g.result_format), g.result_width, g.result_height, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        if (FAILED(make_shared(dev_, DXGI_FORMAT(look::between_format(g)), g.result_width, g.result_height, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                name, t.between, handles[11])))
             t.between.Reset();
         // ... and at 3x and 4x the others (handles 12 and 13, free in a flat generation); as many as could be made.
         const unsigned more = (g.before & look::GenerationBetweenMore) >> look::GenerationBetweenShift;
         for (unsigned i = 0; t.between && i < more && i < look::max_between - 1; ++i) {
             look::object_name(name, name_, i ? L"between3" : L"between2", g.number);
-            if (FAILED(make_shared(dev_, DXGI_FORMAT(g.result_format), g.result_width, g.result_height, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            if (FAILED(make_shared(dev_, DXGI_FORMAT(look::between_format(g)), g.result_width, g.result_height, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                    name, t.between_more[i], handles[12 + i]))) {
                 t.between_more[i].Reset();
                 break;
@@ -574,6 +622,16 @@ void LookLink::between_status(long &state, unsigned &result) const {
     result = control_ ? unsigned(InterlockedCompareExchange(&control_->between_result, 0, 0)) : 0;
 }
 
+void LookLink::nr_status(long &state, unsigned &result) const {
+    state = control_ ? InterlockedCompareExchange(&control_->nr_state, 0, 0) : look::PartOff;
+    result = control_ ? unsigned(InterlockedCompareExchange(&control_->nr_result, 0, 0)) : 0;
+}
+
+void LookLink::traced_status(long &state, unsigned &result) const {
+    state = control_ ? InterlockedCompareExchange(&control_->traced_state, 0, 0) : look::PartOff;
+    result = control_ ? unsigned(InterlockedCompareExchange(&control_->traced_result, 0, 0)) : 0;
+}
+
 void LookLink::sun_status(long &state, unsigned &result, unsigned &casters, unsigned &assets) const {
     state = control_ ? InterlockedCompareExchange(&control_->sun_state, 0, 0) : look::PartOff;
     result = control_ ? unsigned(InterlockedCompareExchange(&control_->sun_result, 0, 0)) : 0;
@@ -642,20 +700,23 @@ void LookLink::test_hold(bool hold) {
         InterlockedExchange(&control_->test_hold, hold ? 1 : 0);
 }
 
-void LookLink::stop() {
+void LookLink::stop(DWORD wait_ms) {
     if (state_ == Off)
         return;
     if (state_ != Dead && control_ && process_ && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
         InterlockedExchange(&control_->stop, 1);
         SetEvent(wake_);
         DWORD code = STILL_ACTIVE;
-        if (WaitForSingleObject(process_, 1000) == WAIT_OBJECT_0)
+        if (WaitForSingleObject(process_, wait_ms) == WAIT_OBJECT_0)
             GetExitCodeProcess(process_, &code);
         uint64_t jobs;
         double mean, max;
         job_stats(jobs, mean, max);
-        log("native: look helper stopped pid=%lu code=%lu, %llu jobs (GPU %.3f ms mean, %.3f max), debug errors %ld", pid_,
-            code, static_cast<unsigned long long>(jobs), mean, max, InterlockedCompareExchange(&control_->debug_errors, 0, 0));
+        if (code == STILL_ACTIVE && !wait_ms)
+            log("native: look helper let go pid=%lu, not waited for (%llu jobs)", pid_, static_cast<unsigned long long>(jobs));
+        else
+            log("native: look helper stopped pid=%lu code=%lu, %llu jobs (GPU %.3f ms mean, %.3f max), debug errors %ld", pid_,
+                code, static_cast<unsigned long long>(jobs), mean, max, InterlockedCompareExchange(&control_->debug_errors, 0, 0));
     }
     release();
 }
@@ -678,10 +739,14 @@ void LookLink::release() {
         TerminateJobObject(job_, 1);
         close(job_);
     }
+    relay_.stop();
     if (queued_)
         raise();   // nothing may stay blocked on a fence we are about to let go
     close(process_);
     close(wake_);
+    close(to_helper_);
+    close(to_game_);
+    cpu_fences_ = false;
     close(inputs_handle_);
     close(done_handle_);
     close(between_handle_);

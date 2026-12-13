@@ -36,6 +36,11 @@ struct SceneViewList {
     std::vector<uint8_t> members;
     uintptr_t source = 0;
 };
+// A face of the zone's water, in the world (+y is down): a collision face of surface type 9 (bit 15 of a triangle's
+// four words, as one number) with its object's water level (the object's flags word, bits 6 to 25, signed, in 256ths
+// of a unit). The game wades and splashes by them; XIris draws its water by them (water_map.hpp).
+struct SceneViewWater { DirectX::XMFLOAT3 a{}, b{}, c{}; float level = 0; };
+inline float scene_view_water_level(uint32_t flags) { return float(int32_t(flags << 6) >> 12) / 256.f; }
 struct SceneViewGrid {
     int width = 0, height = 0, radius = 1;
     float origin_x = 0, origin_z = 0;
@@ -48,6 +53,9 @@ struct SceneViewGrid {
     std::vector<SceneViewCollision> collisions;
     // List IDs are one-based, so zero retains the native no-list meaning.
     std::vector<SceneViewList> lists;
+    // The zone's water faces (empty where the object record is not laid out as the zone file's: water_known).
+    std::vector<SceneViewWater> water;
+    bool water_known = false;
     uintptr_t source = 0;
 };
 struct SceneViewResult { bool hit = false; uint32_t list = 0; };

@@ -13,7 +13,7 @@ class Sr final : public Upscaler {
     bool start(Ngx &ngx);
     // (Upscaler::create) The preset is set explicitly: K for DLAA, Quality and Balanced, M for Performance.
     bool create(ID3D12GraphicsCommandList *list, unsigned render_w, unsigned render_h, unsigned output_w, unsigned output_h,
-                unsigned mode) override;
+                unsigned mode, bool hdr) override;
     bool evaluate(ID3D12GraphicsCommandList *list, const Inputs &in) override;
     void release() override;
     void shutdown();                 // the feature and the parameter map (before NGX's own shutdown); start may follow

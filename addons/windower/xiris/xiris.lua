@@ -9,8 +9,9 @@ _addon.commands = { 'xiris' }
 -- preset too: docs/SETTINGS.md). The settings this add-on's own panel saved before (its data
 -- folder) come over once. Windower's Lua cannot call into d3d8.dll, so the lines go through the renderer's command file
 -- (src/native/command_file.hpp): one line in look-command-<game>.txt, "ok" or "rejected" in its .result. <game> is the
--- game's process id, which the renderer puts in XIRIS_GAME; the files sit beside d3d8.dll, whose folder it puts in
--- XIRIS_DIR (without them, from a renderer of 1.0.7 or before: Windower's own folder and the shared look-command.txt).
+-- game's process id, which the renderer puts in XIRIS_GAME; the files sit in the folder it puts in XIRIS_DIR
+-- (xiris\commands beside d3d8.dll; up to 1.0.14 beside d3d8.dll itself. Without them, from a renderer of 1.0.7 or
+-- before: Windower's own folder and the shared look-command.txt).
 local GAME = (os.getenv('XIRIS_GAME') or ''):match('^%d+$')
 local CMD = (os.getenv('XIRIS_DIR') or windower.windower_path) .. (GAME and 'look-command-' .. GAME .. '.txt' or 'look-command.txt')
 local RESULT = CMD .. '.result'
@@ -40,7 +41,9 @@ local function poll()
     if waiting then
         local f = io.open(RESULT, 'r')
         if not f then
-            if t - waiting.since > 3 then say('this game is not running XIris.'); waiting = nil end
+            -- 3 s and 20 looks without an answer: one long frame (a zone's load) is no silence of the renderer's
+            waiting.looks = waiting.looks + 1
+            if t - waiting.since > 3 and waiting.looks > 20 then say('this game is not running XIris.'); waiting = nil end
             return
         end
         local answer = f:read('*l')
@@ -56,7 +59,7 @@ local function poll()
     if not f then return end
     f:write(line)
     f:close()
-    waiting = { line = line, since = t }
+    waiting = { line = line, since = t, looks = 0 }
 end
 -- The character logged in, looked for twice a second.
 local function follow_character()

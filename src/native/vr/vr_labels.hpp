@@ -6,14 +6,13 @@ namespace xi12::native {
 class VrLabels {
 public:
     ~VrLabels() { shutdown(); }
-    // `per_eye`: VrNames draws the names itself (only damage numbers are ours then).
-    bool init(bool per_eye);
+    bool init();
     void names_pass(bool begin) { in_names_ = begin; active_ = false; }
     void shutdown();
     void frame(bool enabled) { enabled_ = enabled; active_ = false; }
     bool active() const { return active_; }
     bool damage() const { return active_ && damage_; }
-    // A name or damage number was projected (per-eye names own the project call and pass it on).
+    // A name or damage number was projected.
     static void projected(const float *world, const int *screen, bool visible);
     // Affine screen-pixel -> reference clip transform. The stereo VS can
     // multiply by eye_clip afterwards, sharing the original glyph geometry.
@@ -23,7 +22,7 @@ public:
     float scale = 1;
     uint64_t anchors = 0, scopes = 0, damage_scopes = 0;
 private:
-    bool resolve(uintptr_t, bool per_eye);
+    bool resolve(uintptr_t);
     static VrLabels *live_;
     using Project = uint8_t (__stdcall *)(const float *, int *);
     using Element = void (__fastcall *)(uintptr_t);

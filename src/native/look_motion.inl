@@ -7,14 +7,16 @@ struct MotionCamera { uint64_t frame=UINT64_MAX; D3DMATRIX view{}, projection{};
 MotionCamera motion_now_, motion_before_;      // this frame's main camera and the one before (zone-light frame entry)
 bool motion_recording_=false;                  // our main view is drawing a body into the world picture
 bool motion_tried_=false, motion_broken_=false;
+bool motion_in_place_=false;                   // as last logged: drawn into the helper's shared pair, not pictures of our own
 const char *motion_fresh_=nullptr;             // the next motion picture starts fresh, and why (settings, size, Reset)
 char motion_jump_[160]{};                      // the camera's jump, when that is why
-const char *motion_state_="off";               // what the motion picture is doing, for the report
 uint64_t motion_made_frame_=UINT64_MAX, motion_epoch_=UINT64_MAX;
 bool motion_fresh_now_=false;                  // this frame's motion is zero: what is drawn starts fresh (Stage 4: DLSS reset)
 double motion_step_[3]{};                      // last frame's camera step: turn (degrees), travel (units), field of view change
 D3D12_CPU_DESCRIPTOR_HANDLE motion_view_srv_{};   // this frame's check view, at the world picture's size
 uint64_t motion_kind_frame_=UINT64_MAX;
+uint64_t rings_frame_=UINT64_MAX;              // other programs' outlines: the frame the rings' mask was drawn in
+float ring_pixels_=0; uint32_t ring_samples_=0;   // and the largest ring asked for in it
 uint64_t motion_frames_=0, motion_fresh_frames_=0, motion_replayed_[MotionKinds]{};
 uint64_t motion_bodies_=0, motion_bodies_moved_=0, motion_bodies_unseen_=0, motion_bodies_cpu_=0;
 // "motion stats N": the next N frames measured; with them the camera's largest steps and the fresh frames.
@@ -72,23 +74,35 @@ static bool motion_projection(const D3DMATRIX &m) {
 // At the cut (the game's first final copy of the frame), before W is made: the motion picture of this frame, its check
 // view, its statistics, and this frame's world picture kept for the next frame's error.
 void motion_frame() {
+    replay_flush();   // (spells' haze steps held: distort_replay.inl)
     motion_view_srv_={}; motion_fresh_now_=false;
-    if (!motion_on()) { motion_state_="off"; return; }
-    if (!scenery_) { motion_state_="not available: our scenery is off (native.m1_scenery)"; return; }
+    if (!motion_on()) return;
+    if (!scenery_) return;   // (our scenery is off: native.m1_scenery)
     if (!motion_tried_) {
         motion_tried_=true; motion_broken_=!motion_.init(r_);
         log(motion_broken_ ? "native: motion: passes could not be built; no motion picture" : "native: motion: passes ready");
     }
-    if (motion_broken_) { motion_state_="not available: its passes could not be built (see the log)"; return; }
-    if (motion_now_.frame!=r_.frame) { motion_state_="waiting for the game's camera"; return; }
+    if (motion_broken_) return;
+    if (motion_now_.frame!=r_.frame) return;   // (waiting for the game's camera)
     const D3DMATRIX &P=motion_now_.projection, &Q=motion_before_.projection;
-    if (!motion_projection(P)) {
-        motion_state_="not made: the camera's projection is not one it can rebuild";
+    if (!motion_projection(P)) {   // (not a projection it can rebuild)
         motion_sink_.draws.clear(); return;
     }
     const UINT w=world_picture_->real_width(), h=world_picture_->real_height();
     bool made=false;
-    if (!motion_.size(w,h,made)) { motion_state_="not made: its pictures could not be made"; motion_sink_.draws.clear(); return; }
+    // Motion and depth are drawn straight into the helper's shared pair once it has pictures open at this size (its last
+    // job, and frame generation's evaluate, are behind our queue by then: the hand-off's wait, framegen_between_wait);
+    // until then, and without the helper, into pictures of our own. Every pixel is drawn each frame, so a change of
+    // pictures carries nothing over.
+    const bool shared=r_.look_link.opened(helper_tex_.generation) && helper_size_[0]==w && helper_size_[1]==h;
+    if (!motion_.size(w,h,made,shared ? helper_tex_.motion.Get() : nullptr,shared ? helper_tex_.depth.Get() : nullptr)) {
+        motion_sink_.draws.clear(); return;
+    }
+    if (motion_.in_place()!=motion_in_place_) {
+        motion_in_place_=!motion_in_place_;
+        log("native: motion: drawn into %s from frame %llu",motion_in_place_ ? "the helper's shared pictures" : "pictures of our own",
+            static_cast<unsigned long long>(r_.frame));
+    }
     // Start fresh: no usable last frame, or a cut. A cut is a jump: a step far beyond the camera's step the frame before
     // (a continuous fast turn, pan or zoom is not one: the previous camera is kept, so its vectors are right).
     double now[16],before[16],from_now[16],from_before[16],relative[16];
@@ -135,7 +149,7 @@ void motion_frame() {
     if (fresh) motion_sink_.draws.clear();
     flush_ui();
     if (!motion_.prepare(f,motion_sink_.draws,motion_now_.vp,motion_before_.vp,motion_sink_.cut_samplers)) {   // uploads first: one may submit the list
-        motion_state_="not made: no room for its constants"; motion_sink_.draws.clear(); return;
+        motion_sink_.draws.clear(); return;
     }
     r_.ensure_open();
     if (r_.frame_times) r_.frame_times->gpu_mark(r_.list,FrameTimes::MotionBegin);
@@ -148,6 +162,11 @@ void motion_frame() {
     for (const auto &d:motion_sink_.draws) ++replayed[d.kind];
     motion_.replay(motion_sink_.draws);
     motion_kind_frame_=r_.frame;   // (the kind picture is this frame's: the outlines read it)
+    // Other programs' outlines (actor_outlines.hpp): the bodies they asked for, into the rings' mask; W draws the rings.
+    if (motion_.rings(motion_sink_.rings,motion_now_.vp,r_.srv_cpu.at(world_depth_->srv),backbuffer_->width(),backbuffer_->height())) {
+        rings_frame_=r_.frame; ring_pixels_=motion_sink_.ring_pixels; ring_samples_=motion_sink_.ring_samples;
+    }
+    motion_sink_.rings.clear();
     for (unsigned k=0;k<MotionKinds;++k) motion_replayed_[k]+=replayed[k];
     const bool priming=motion_stats_left_ && !motion_stats_primed_ && !motion_.kept() && !fresh;   // nothing to compare with yet
     motion_stats_primed_=motion_stats_primed_ || priming;
@@ -162,7 +181,7 @@ void motion_frame() {
         for (int i=0;i<4;++i) motion_stats_bodies_[i]+=bodies[i];
     }
     if (look_used_.view && !look_helper_view(look_used_.view)) motion_view_srv_=motion_.view(f,world);   // the sun's are the helper's
-    if (look_used_.view==ViewError || motion_stats_left_) motion_.keep(world_picture_->res,world_picture_->state,format_info(world_picture_->format).srv,jitter_now_);
+    if (look_used_.view==ViewError || motion_stats_left_) motion_.keep(world_picture_->res,world_picture_->state,world_picture_->wide() ? DXGI_FORMAT_R16G16B16A16_FLOAT : format_info(world_picture_->format).srv,jitter_now_);
     else motion_.forget_kept();
     if (r_.frame_times) r_.frame_times->gpu_mark(r_.list,FrameTimes::MotionEnd);
     invalidate_owned_state();
@@ -177,8 +196,6 @@ void motion_frame() {
         ++motion_fresh_frames_;
     }
     motion_made_frame_=r_.frame; motion_epoch_=scenery_->registry.epoch;
-    motion_state_=look_used_.names_after ? "made every frame"
-        : "made every frame (names drawn in the world picture get the motion of their own depth)";
 }
 // "motion stats N": the error per kind over the next N frames, logged when the last one has been read back.
 void motion_stats_request(uint32_t frames) {
@@ -245,10 +262,8 @@ void motion_stats_report() {
 void motion_frame_end(const LookOptions &want) {
     if (!look_same_picture(want,look_used_)) motion_fresh_="the look changed";
     if (!(want.look && want.motion) && motion_now_.frame!=UINT64_MAX) {   // switched off: its pictures go
-        motion_.release(); motion_state_="off"; motion_now_=motion_before_={}; motion_sink_.shown.clear();
+        motion_.release(); motion_now_=motion_before_={}; motion_sink_.shown.clear();
     }
-    const uint64_t ended=r_.frame-1;   // Present has already counted the next frame
-    if (motion_now_.frame==ended && motion_made_frame_!=ended && motion_on()) motion_state_="waiting for the game's final copy";
     if (motion_stats_open_ && motion_stats_left_ && !(want.look && want.motion)) {
         log("native: motion stats: %u frames not measured: motion was switched off",motion_stats_left_);
         motion_stats_left_=0;

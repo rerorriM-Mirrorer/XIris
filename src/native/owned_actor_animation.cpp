@@ -115,12 +115,15 @@ bool OwnedActorAnimation::capture(uint32_t actor, uint32_t model, uint32_t manag
         if (handle && !raw) resident_motions = false;
         std::shared_ptr<const ClipData> clip;
         if (raw) {
+            // Kept while its own bytes are still at its address (a clip the game frees can be followed there by another):
+            // from its data at +0x30 on, as the game's bookkeeping before it changes (+0x18) while the clip stays.
             auto &cached = clips_[raw];
-            if (!cached) {
+            const auto *bytes = reinterpret_cast<const uint8_t *>(raw);
+            const uint32_t size = clip_size(raw);
+            if (!cached || cached->bytes.size() != size || std::memcmp(bytes + 0x30, cached->bytes.data() + 0x30, size - 0x30)) {
                 auto decoded = std::make_shared<ClipData>();
                 decoded->id = raw;
-                const auto *bytes = reinterpret_cast<const uint8_t *>(raw);
-                decoded->bytes.assign(bytes, bytes + clip_size(raw));
+                decoded->bytes.assign(bytes, bytes + size);
                 cached = std::move(decoded);
             }
             clip = cached;

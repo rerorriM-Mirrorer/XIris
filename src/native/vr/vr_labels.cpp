@@ -24,18 +24,16 @@ static uintptr_t data_slot(const ClientText &code, uintptr_t target) {
         if (*reinterpret_cast<const uintptr_t *>(p) == target) { if (slot) return 0; slot = p; }
     return slot;
 }
-bool VrLabels::resolve(uintptr_t base,bool per_eye) {
+bool VrLabels::resolve(uintptr_t base) {
     const auto code = ClientText::loaded(base);
     const auto project = code.find("53 50 8B F9 C7 06 00 00 80 3F E8 ?? ?? ?? ?? 84 C0 75");
     const auto name_calc = project - 0x13;   // the routine that holds the projection's call
-    if (!per_eye) {
-        const auto target = project ? code.branch(project + 10) : 0;
-        if (!target || !code.matches(target, "83 EC 50 56 8D 4C 24 14 E8 ?? ?? ?? ?? 8B 74 24 58") ||
-            !code.matches(target + 0x106, "C2 08 00")) {
-            log("native: VR name draw contract unresolved; keeping reference labels"); return false;
-        }
-        project_site_ = project + 10; project_ = reinterpret_cast<Project>(target);
+    const auto target = project ? code.branch(project + 10) : 0;
+    if (!target || !code.matches(target, "83 EC 50 56 8D 4C 24 14 E8 ?? ?? ?? ?? 8B 74 24 58") ||
+        !code.matches(target + 0x106, "C2 08 00")) {
+        log("native: VR name draw contract unresolved; keeping reference labels"); return false;
     }
+    project_site_ = project + 10; project_ = reinterpret_cast<Project>(target);
     // Damage numbers: the effect system's damage-number element takes its place from the same routine as a name (its
     // projection), then draws one screen-space glyph quad per character into the scene picture. One method table entry;
     // on no match the numbers stay flat-only and names are unaffected.
@@ -50,9 +48,9 @@ bool VrLabels::resolve(uintptr_t base,bool per_eye) {
     }
     return true;
 }
-bool VrLabels::init(bool per_eye) {
+bool VrLabels::init() {
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"FFXiMain.dll"));
-    if (!resolve(base,per_eye)) return false;
+    if (!resolve(base)) return false;
     live_ = this;
     const auto damage = reinterpret_cast<uintptr_t>(&damage_hook);
     if ((project_site_ && !label_redirect(project_site_, reinterpret_cast<uintptr_t>(&project_hook))) ||

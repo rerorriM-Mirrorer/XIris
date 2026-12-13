@@ -2,6 +2,7 @@
 
 #include "pipeline.hpp"
 #include "xi.hpp"
+#include "file_layout.hpp"
 #include "sm1.hpp"
 #include <sstream>
 #include <string_view>
@@ -57,7 +58,7 @@ cbuffer VSCommon : register(b3) {
 		const auto end = contract.find("};");
 		s << contract.substr(0, end)
 		  << "float3 shadow_pos : TEXCOORD9; float3 shade_diffuse : TEXCOORD10; float3 shade_specular : TEXCOORD11; "
-		  << (lamps ? "float4 lamp_unit : TEXCOORD12; float3 lamp_n : TEXCOORD13; " : "")
+		  << (lamps ? "float4 lamp_unit : TEXCOORD12; float4 lamp_n : TEXCOORD13;" : "")
 		  << (pixel ? "float4 pp_n : TEXCOORD14; float3 pp_p : TEXCOORD15; float4 pp_md : TEXCOORD16; float3 pp_ms : TEXCOORD17; " : "")
 		  << contract.substr(end);
 	}
@@ -176,15 +177,6 @@ cbuffer VSCommon : register(b3) {
 	}
 
 	// ---- shader compilation ---------------------------------------------------------------------------------------
-	// One entry of the shader cache pack: key, size, bytes.
-	static void append_entry(std::vector<uint8_t> &out, uint64_t key, const void *bytes, uint32_t size)
-	{
-		const auto *k = reinterpret_cast<const uint8_t *>(&key), *n = reinterpret_cast<const uint8_t *>(&size);
-		out.insert(out.end(), k, k + 8);
-		out.insert(out.end(), n, n + 4);
-		out.insert(out.end(), static_cast<const uint8_t *>(bytes), static_cast<const uint8_t *>(bytes) + size);
-	}
-
 	bool Pipeline::init(Renderer *r)
 	{
 		r_ = r;
@@ -193,44 +185,18 @@ cbuffer VSCommon : register(b3) {
 		d3dcompile_ = m ? reinterpret_cast<pD3DCompile>(GetProcAddress(m, "D3DCompile")) : nullptr;
 		create_blob_ = m ? reinterpret_cast<HRESULT(WINAPI *)(SIZE_T, ID3DBlob **)>(GetProcAddress(m, "D3DCreateBlob")) : nullptr;
 
-		// Shader cache pack: "XI12SC1\0", then (u64 key, u32 size, bytes) per compiled shader. The key hashes the
-		// full HLSL source, entry point and target, so a changed generator simply misses and appends.
-		const std::wstring path = dll_dir() + L"\\shader-cache.bin";
-		static const char kMagic[8] = { 'X', 'I', '1', '2', 'S', 'C', '1', 0 };
-		bool clean = true;   // the whole file parsed; otherwise (e.g. the game died mid-write) it is rewritten
-		if (FILE *f = _wfopen(path.c_str(), L"rb"))
-		{
-			char magic[8] = {};
-			clean = fread(magic, 1, 8, f) == 8 && memcmp(magic, kMagic, 8) == 0;
-			while (clean)
-			{
-				uint64_t key = 0;
-				uint32_t size = 0;
-				if (fread(&key, 8, 1, f) != 1)
-					break;   // end of file at an entry boundary
-				if (fread(&size, 4, 1, f) != 1 || size < 4 || size > (16u << 20))
-				{
-					clean = false;
-					break;
-				}
-				std::vector<uint8_t> bytes(size);
-				if (fread(bytes.data(), 1, size, f) != size || memcmp(bytes.data(), "DXBC", 4) != 0)
-				{
-					clean = false;
-					break;
-				}
-				disk_[key] = std::move(bytes);
-			}
-			fclose(f);
-		}
+		// Shader cache pack (xiris\cache\shader-cache.bin; its layout: file_layout.hpp). The key hashes the full HLSL
+		// source, entry point and target, so a changed generator simply misses and appends.
+		const std::wstring path = layout::folder(dll_dir(), L"cache") + L"shader-cache.bin";
+		const bool clean = layout::read_shaders(path, disk_);   // the whole file parsed; otherwise (e.g. the game died mid-write) it is rewritten
 		// Several games started from one folder (multiboxing) add to the same file: it is opened for appending only and each
 		// shader goes in with one write, which Windows puts whole at the end, so two games' shaders never interleave.
 		const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE;
 		if (disk_.empty() || !clean)
 		{
-			std::vector<uint8_t> all(kMagic, kMagic + 8);
+			std::vector<uint8_t> all(layout::kCacheMagic, layout::kCacheMagic + 8);
 			for (const auto &e : disk_)
-				append_entry(all, e.first, e.second.data(), static_cast<uint32_t>(e.second.size()));
+				layout::append_shader(all, e.first, e.second.data(), static_cast<uint32_t>(e.second.size()));
 			HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, share, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 			DWORD written = 0;
 			if (f != INVALID_HANDLE_VALUE)
@@ -310,7 +276,7 @@ cbuffer VSCommon : register(b3) {
 		auto it = blobs_.find(h);
 		if (it != blobs_.end())
 			return it->second;
-		// Compiled earlier (this run or a previous one): the shader cache pack beside the DLL.
+		// Compiled earlier (this run or a previous one): the shader cache pack.
 		auto dk = disk_.find(h);
 		if (dk != disk_.end() && create_blob_)
 		{
@@ -336,7 +302,7 @@ cbuffer VSCommon : register(b3) {
 		if (SUCCEEDED(hr) && code && pack_ != INVALID_HANDLE_VALUE)
 		{
 			std::vector<uint8_t> entry;
-			append_entry(entry, h, code->GetBufferPointer(), static_cast<uint32_t>(code->GetBufferSize()));
+			layout::append_shader(entry, h, code->GetBufferPointer(), static_cast<uint32_t>(code->GetBufferSize()));
 			DWORD written = 0;
 			WriteFile(pack_, entry.data(), static_cast<DWORD>(entry.size()), &written, nullptr);
 		}
@@ -470,6 +436,8 @@ cbuffer VSCommon : register(b3) {
 				s << " float3 ours = 0;\n";
 			if (pixel)
 				s << " float pp_inside = 0;\n";
+			if (lamp_surface)   // (the target flash under path tracing: how much brighter the game's flash makes this light)
+				s << " float flash_boost = 0;\n";
 			s << " int nl = (int)misc.y;\n"
 				 " [loop] for (int li = 0; li < nl; ++li) {\n"
 				 "  Light L = lights[li]; float att = 1; float3 ld;\n"
@@ -503,9 +471,11 @@ cbuffer VSCommon : register(b3) {
 				s << " { float3 wn = normalize(mul(float4(dot(N, N) > 0 ? normalize(N) : float3(0, 0, -1), 0), view_to_world).xyz);\n"
 				     "   float sky; float4 met = bounce_read(mul(float4(P, 1), view_to_world).xyz, wn, wn, sky);\n"
 				     "   float inside = closed.x > 0 ? bounce_closed(met, sky, closed.x) : 0;\n"
-				     "   float3 flat = met.a * global_ambient.rgb, game_amb = amb; amb += (lerp(max(max(met.rgb * bounce.y, least.rgb) * body.x * body.z, bounce.z * flat), flat, body.y) - flat) * (1 - inside);\n"
-				     "   amb = lerp(amb, game_amb, body.w);\n"   // (the target flash: the game's flashing flat light, by its strength)
-				  << (term ? "   dif -= inside * ours; sun_dif *= 1 - inside; sun_spe *= 1 - inside;\n" : "")
+				     "   float3 flat = met.a * global_ambient.rgb, peak = amb - global_ambient.rgb + min(1, 220.0 / 255 * body.x); amb += (lerp(max(max(met.rgb * bounce.y, least.rgb) * body.x * body.z, bounce.z * flat), flat, body.y) - flat) * (1 - inside);\n"
+				     // (the target flash, as the game pulls its flat light toward 220, times the body's light factor, by the flash's
+				     // strength; under path tracing (body.w negative) none: path tracing lights it, so mirrors never show it)
+				     "   amb = lerp(amb, peak, max(body.w, 0));\n"
+				  << (lamp_surface ? "   flash_boost = -min(body.w, 0) * max(dot(peak, 1) / max(dot(amb, 1), 1e-3) - 1, 0);\n" : "")				  << (term ? "   dif -= inside * ours; sun_dif *= 1 - inside; sun_spe *= 1 - inside;\n" : "")
 				  << (pixel ? "   pp_inside = inside;\n" : "") << " }\n";
 			if (pixel)   // the sums without the directional lights, unsaturated: the pixel shader adds them and saturates
 				s << " o.d0 = float4(me.rgb + ma.rgb * amb + md.rgb * dif, saturate(md.a));\n"
@@ -524,9 +494,10 @@ cbuffer VSCommon : register(b3) {
 			if (term)
 				s << " o.shadow_pos = 0;\n";
 			// (a body's own brightness factor, body.x, as the game gives its lights; w: the share of its light path tracing
-			// keeps as drawn: a glowing body's own light, body.y, or a target's flash, body.w)
+			// keeps as drawn, a glowing body's own light, body.y; lamp_n.w: a target's flash under path tracing, an eighth of how
+			// much brighter the game's flash makes this light, as GI shows it)
 			if (lamp_surface)
-				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * body.x, max(body.y, body.w)); o.lamp_n = N;\n";
+				s << " o.lamp_unit = float4(0.25 * md.rgb * misc.z * body.x, body.y); o.lamp_n = float4(N, flash_boost / 8);\n";
 		}
 		else
 		{
@@ -762,13 +733,26 @@ cbuffer VSCommon : register(b3) {
 		// alpha as its colour is; and its smooth normal (view space). The top byte: 255, a fading body's (FADED) 254, by
 		// which path tracing leaves its pixels as the picture has them (what is behind shows through it), and a glowing
 		// body's 128 + 125 times the share of its light that is its own (look_bounce.hlsl keeps that share of the picture's).
+		// In the lowest 4 bits of the normal's first half: the gear's shine here, the share the game adds its reflection
+		// picture by (Device's actor passes: stage 1 adds it by the alpha stage 0 leaves), in quarters (0 to 60 of 255: path
+		// tracing's shine is whole from 64), which path tracing takes as metal and mirrors, as its light cancels the game's
+		// picture (look_bounce.hlsl's truth_pixel); in the second half's: the picture's material there (its kind, 0 to 12).
+		// In the next 4 bits of each half: a target's flash under path tracing, how much brighter it makes the body, 0 to 8
+		// in 255ths (look_bounce.hlsl; the top byte stays as it was, which a pixel taken for a card reads as its fog share).
 		const bool lamp_surface = (k.stage_misc[0] & 128) != 0;
 		const bool over = k.blend && k.src == D3DBLEND_SRCALPHA && k.dst == D3DBLEND_INVSRCALPHA && k.op == D3DBLENDOP_ADD;
 		s << " return cur;\n}\n";
+		const bool gear_shine = lamp_surface && k.ff_ps[1][0] == D3DTOP_MODULATEALPHA_ADDCOLOR && k.ff_ps[1][1] == D3DTA_CURRENT;
+		if (gear_shine)
+		{
+			DrawKey first = k;
+			first.ff_ps[1][0] = D3DTOP_DISABLE;
+			s << "float ff_shine(VSOut i) {\n float4 cur = i.d0; float4 temp = 0; float4 tex;\n";
+			emit_stages(s, first);
+			s << " return cur.a;\n}\n";
+		}
 		if (lamp_surface)
-			s << "uint oct16(float3 n) {\n n /= abs(n.x) + abs(n.y) + abs(n.z);\n"
-				 " const float2 e = n.z >= 0 ? n.xy : (1 - abs(n.yx)) * float2(n.x >= 0 ? 1 : -1, n.y >= 0 ? 1 : -1);\n"
-				 " const int2 q = int2(round(clamp(e, -1, 1) * 32767));\n return (uint(q.x) & 0xFFFF) | (uint(q.y) << 16);\n}\n";
+			s << XI12_HLSL_OCT16;
 		s << "struct SunOut { float4 colour : SV_Target0; float4 term : SV_Target1; float depth : SV_Target2;"
 		  << (lamp_surface ? " uint2 lamps : SV_Target3;" : "") << " };\n"
 			 "SunOut ps_main(VSOut i) {\n";
@@ -808,11 +792,23 @@ cbuffer VSCommon : register(b3) {
 			 " o.depth = -saturate(i.pos.z);\n";
 		if (lamp_surface)
 			s << " const uint3 lq = uint3(unit * 255 + .5);\n"
-				 " const float3 ln = dot(i.lamp_n, i.lamp_n) > 0 ? normalize(i.lamp_n) : float3(0, 0, -1);\n"
-				 " o.lamps = uint2(lq.x | (lq.y << 8) | (lq.z << 16) | "
+				 " const uint fq = uint(round(saturate(i.lamp_n.w) * 255)), flash_q = ((fq & 15) << 4) | ((fq >> 4) << 20);\n"
+				 " const float3 ln = dot(i.lamp_n.xyz, i.lamp_n.xyz) > 0 ? normalize(i.lamp_n.xyz) : float3(0, 0, -1);\n"
+			  << (gear_shine ? " const uint gs = uint(round(saturate(ff_shine(i)) * 255));\n" : " const uint gs = 0;\n")
+			  // A character's picture's material (device.cpp's char_material_, in aref.z: its finish grid's one-based tile
+			  // times 16, plus its kind): the grid's cell at the texel (columns of 512 grids, as scenery_renderer.cpp's
+			  // ps_sun_own), else the picture's kind.
+			  << " uint ck = uint(aref.z + .5);\n"
+				 " [branch] if (ck >= 16) {\n"
+				 "  const int t = int(ck >> 4) - 1, left = (t >> 9) * 32, top = (t & 511) * 32;\n"
+				 "  const int2 at = min(int2(frac(i.t[0].xy) * 32), 31);\n"
+				 "  const uint cell = uint(tex2d3.Load(int3(at.x + left, at.y + top, 0)).a * 255 + .5);\n"
+				 "  ck = cell ? cell : ck & 15;\n"
+				 " } else ck &= 15;\n"
+			  << " o.lamps = uint2(lq.x | (lq.y << 8) | (lq.z << 16) | "
 			  << ((k.ff_vs & FFVS_SUN_TERM_FADED) ? "0xFE000000u"
 			      : "(i.lamp_unit.w > 0 ? (128u + uint(round(saturate(i.lamp_unit.w) * 125))) << 24 : 0xFF000000u)")
-			  << ", oct16(ln));\n";
+			  << ", (oct16(ln) & 0xFF00FF00u) | min(15u, (gs + 2) / 4) | (min(ck, 15u) << 16) | flash_q);\n";
 		s << " return o;\n}\n";
 	}
 
@@ -949,8 +945,7 @@ cbuffer VSCommon : register(b3) {
 
 	ID3D12PipelineState *Pipeline::get(const DrawKey &k, const VertexDecl &decl, ShaderObj *vs, ShaderObj *ps)
 	{
-		const uint64_t h = fnv1a(&k, sizeof(k));
-		auto it = psos_.find(h);
+		auto it = psos_.find(k);
 		if (it != psos_.end())
 			return it->second;
 
@@ -960,7 +955,7 @@ cbuffer VSCommon : register(b3) {
 			k.stereo ? "ps_6_1" : "ps_5_0", k.stereo ? L"ps_6_1" : nullptr);
 		if (!vsb || !psb)
 		{
-			psos_[h] = nullptr;
+			psos_[k] = nullptr;
 			return nullptr;
 		}
 		std::vector<D3D12_INPUT_ELEMENT_DESC> il;
@@ -1077,7 +1072,7 @@ cbuffer VSCommon : register(b3) {
 			if (logged++ < 20)
 				log("native: PSO failed 0x%08X (rtv %d dsv %d, %zu inputs, vs %s, ps %s, stereo %u)", hr, k.rtv, k.dsv, il.size(), vs ? "translated" : "ff", ps ? "translated" : "ff", k.stereo);
 		}
-		psos_[h] = pso;
+		psos_[k] = pso;
 		return pso;
 	}
 }

@@ -1,6 +1,18 @@
 #include "owned_actor_renderer.hpp"
+#include "actor_outlines.hpp"
 #include "look_motion.hpp"
 #include "xi.hpp"
+#include <atomic>
+
+// Other programs' outlines (xiris_outline_api.h; exported by d3d8.def). The first few lists and refusals are logged.
+extern "C" void __cdecl XIrisSetActorOutlinesV1(const char *source,const XIrisActorOutline *entries,uint32_t count) {
+    using xi12::native::ActorOutlines;
+    const auto result=xi12::native::actor_outlines().set(source,entries,count);
+    static std::atomic<unsigned> logged{0};
+    if((result==ActorOutlines::Result::First || result==ActorOutlines::Result::Refused) && logged++<16)
+        xi12::log(result==ActorOutlines::Result::First ? "native: outlines: %.64s sent a list of %u characters"
+            : "native: outlines: a list from %.64s refused (%u entries; no name, too long, or too many callers)",source ? source : "(no name)",count);
+}
 
 namespace xi12::native {
 namespace {
@@ -118,14 +130,14 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
         deformation_=o.owned_deformation; assets_=o.owned_assets; passes_ready_=false;
     }
     // A retained (released) publication has no tick; "not built yet" must not share that value.
-    if (!passes_ready_ || material_tick_!=o.owned_materials.tick) {
-        auto passes=owned_actor_passes(*assets_,o.owned_materials);
+    if (!passes_ready_ || material_tick_!=o.owned_materials->tick) {
+        auto passes=owned_actor_passes(*assets_,*o.owned_materials);
         triangle_count_=0;
         for (size_t p=0;p<parts_.size();++p) {
             parts_[p].passes=std::move(passes[p]);
             for(const auto &pass:parts_[p].passes)triangle_count_+=pass.type==D3DPT_TRIANGLESTRIP?(pass.count>2?pass.count-2:0):pass.count/3;
         }
-        material_tick_=o.owned_materials.tick; passes_ready_=true;
+        material_tick_=o.owned_materials->tick; passes_ready_=true;
 #ifdef XI12_SCENE_DEBUG
         {
             // Which parts draw a reflection pass, and how many recipes ask for the sky one (word 10) in all.
@@ -142,7 +154,7 @@ const SceneObject *OwnedActorRenderer::prepare(const SceneRegistry &scene,bool m
             if(summary!=logged_sky_ && (sky||normal||asked)) {
                 logged_sky_=summary;
                 log("native: body reflection id=%u sky=%u normal=%u sky_recipes=%u sky_map=%p sky_ready=%u parts=%s",
-                    entity_,sky,normal,asked,static_cast<void *>(o.owned_materials.sky.Get()),unsigned(o.owned_materials.sky_transform_ready),parts);
+                    entity_,sky,normal,asked,static_cast<void *>(o.owned_materials->sky.Get()),unsigned(o.owned_materials->sky_transform_ready),parts);
             }
         }
 #endif
@@ -173,7 +185,7 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &
         o->owned_assets_revision!=ActorHandoff::actor_parts_signature(uint32_t(o->actor))) ++ledger_.eyes_stale;
 #endif
     uint32_t lamp_lights=0;   // the material's lights that came from lamps (L4a: never the body's sun)
-    for(unsigned i=0;i<o->owned_materials.light_keys.size();++i) if(o->owned_materials.light_keys[i]) lamp_lights|=1u<<i;
+    for(unsigned i=0;i<o->owned_materials->light_keys.size();++i) if(o->owned_materials->light_keys[i]) lamp_lights|=1u<<i;
     const ActorView actor_view{target,view,projection,lamp_lights};
 #ifdef XI12_SCENE_DEBUG
     static const bool trace_visibility=cfg_int("native.vr_visibility_trace",0)!=0;
@@ -196,8 +208,9 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &
     // A fading body, or one with an aura outline, is drawn the game's way (offscreen, the outline from that picture,
     // then one blended quad); at alpha 0 the game draws nothing.
     const auto alpha=(target.view_id==1 || target.view_id==2)?actor_view_fade_alpha(scene,*o):owned_actor_alpha(o->actor);
-    ActorEnvironment environment{o->owned_materials.environment_transform,o->owned_materials.sky_transform};
-    if (alpha && !ActorHandoff::scene_draw(device_,o->owned_materials.material,parts_,actor_view,alpha,&environment,uint32_t(o->actor))) return false;
+    ActorEnvironment environment{o->owned_materials->environment_transform,o->owned_materials->sky_transform};
+    if (alpha && !ActorHandoff::scene_draw(device_,o->owned_materials->material,parts_,actor_view,alpha,&environment,uint32_t(o->actor),
+        o->invisible && target.view_id==0)) return false;
     if (target.view_id==0) {
         main_frame_=scene.frame;main_actor_=o->actor;main_key_=o->key;main_generation_=o->generation;
         main_pose_tick_=o->owned_pose_tick;main_material_tick_=material_tick_;main_model_=uint32_t(o->owned_assets_model);
@@ -207,8 +220,9 @@ bool OwnedActorRenderer::render(const SceneRegistry &scene,const SceneryTarget &
         main_streams_=deformation_->gpu_pose && gpu_output_.buffer ? gpu_output_.buffer->GetGPUVirtualAddress() : streams_.gpu;
         if(auto *sink=alpha?motion_sink(device_):nullptr) {
             unsigned bias=0;   // the material's D3D8 depth bias (ZBIAS), as the body's draws use it
-            for(unsigned i=0;i<scene::RenderCount;++i) if(scene::render_states[i]==D3DRS_ZBIAS) bias=o->owned_materials.material.state[i]&0x1F;
+            for(unsigned i=0;i<scene::RenderCount;++i) if(scene::render_states[i]==D3DRS_ZBIAS) bias=o->owned_materials->material.state[i]&0x1F;
             record_motion(*sink,scene,bias);
+            if(const auto ring=actor_outlines().find(uint32_t(o->actor),o->entity_id); ring.actor) record_ring(*sink,ring,bias);
         }
     }
     if (target.view_id<views_.size()) {
@@ -243,6 +257,24 @@ void OwnedActorRenderer::record_motion(MotionSink &sink,const SceneRegistry &sce
         }
     }
     shown_buffer_=current; shown_frame_=scene.frame;
+}
+// A body another program asked to outline (actor_outlines.hpp): its surfaces as the main view drew them, for the rings'
+// mask at the cut.
+void OwnedActorRenderer::record_ring(MotionSink &sink,const XIrisActorOutline &ring,unsigned bias) {
+    for(const auto &part:parts_) {
+        if(part.passes.empty()) continue;
+        const D3D12_INDEX_BUFFER_VIEW indices{part.indices->buf.gpu_address(device_),part.indices->buf.size,
+            part.indices->format==D3DFMT_INDEX16?DXGI_FORMAT_R16_UINT:DXGI_FORMAT_R32_UINT};
+        for(const auto &pass:part.passes) {
+            if(pass.type!=D3DPT_TRIANGLELIST && pass.type!=D3DPT_TRIANGLESTRIP) continue;
+            const auto now=part.streams[pass.mirror][0];
+            MotionDraw d{now,now,indices,pass.type==D3DPT_TRIANGLESTRIP?D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP:D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                pass.first,pass.count,identity,identity,MotionCharacter,float(bias),this};
+            d.ring=ring.argb;
+            sink.rings.push_back(d);
+        }
+    }
+    sink.ring_pixels=(std::max)(sink.ring_pixels,ring.pixels); sink.ring_samples=(std::max)(sink.ring_samples,ring.samples);
 }
 bool OwnedActorRenderer::render(const SceneRegistry &scene,Image &color,Image &depth,
     const DirectX::XMFLOAT4X4 &view,const DirectX::XMFLOAT4X4 &projection,unsigned view_id,const LookShift &shift) {
@@ -295,7 +327,7 @@ bool OwnedActorRenderer::covers_main(const SceneRegistry &scene,uintptr_t actor)
     return o.generation==main_generation_ && o.actor==actor && owned_actor_current(scene,o) &&
         o.owned_assets==assets_ && o.owned_deformation==deformation_ && o.owned_pose_tick==main_pose_tick_ &&
         o.owned_assets_model==main_model_ && o.owned_assets_owner==main_assets_owner_ && o.owned_assets_revision==main_assets_revision_ &&
-        o.owned_materials.tick==main_material_tick_;
+        o.owned_materials->tick==main_material_tick_;
 }
 bool OwnedActorRenderer::body_coverage(const SceneRegistry &scene,uintptr_t actor,bool main_displayed,bool eyes) {
     if(all_) {
@@ -322,8 +354,9 @@ unsigned OwnedActorRenderer::sun_casters(const SceneRegistry &scene,std::vector<
     if(deformation_.get()!=main_deformation_ || base!=main_streams_ || (!gpu && !streams_.res)) { ++reposed; return 0; }
     const auto found=scene.objects.find(main_key_);
     if(found==scene.objects.end() || found->second.generation!=main_generation_) return 0;
+    if(found->second.invisible) return 0;   // an Invisible body casts no shadow, as in the game
     SunBodySource s;
-    s.key=main_key_; s.generation=main_generation_;
+    s.key=main_key_; s.generation=main_generation_; s.actor=found->second.actor;
     s.position={found->second.world._41,found->second.world._42,found->second.world._43};
     s.alpha=main_alpha_;
     if(gpu) { s.buffer=gpu_output_.buffer.Get(); s.state=&gpu_output_.state; s.bytes=gpu_output_.mesh->bytes; }

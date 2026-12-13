@@ -1,6 +1,7 @@
 // The bodies that cast in a hand-off's picture (look_bodies.hpp).
 #include "look_bodies.hpp"
 #include "look_open.hpp"
+#include "mirror.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -111,6 +112,7 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::build(ID3D12GraphicsCommandList4 *list, co
                                             FILE *log) {
     if (!dev_ || r >= kRing)
         return 0;
+    std::memset(numbers_, 255, sizeof numbers_);
     const D3D12_GPU_VIRTUAL_ADDRESS top = record(list, slot, r, mapping, log);
     if (slot.bodies_pool && ++jobs_ % kLogJobs == 0 && log) {   // (only jobs whose hand-off names a pool: the switch on)
         // The builds timed so far (their times come in once each job has run), since the last line.
@@ -143,9 +145,12 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
             return 0;
         wchar_t name[128];
         object_name(name, mapping, L"bodies", slot.bodies_pool);
-        ComPtr<ID3D12Resource> opened;
+        ComPtr<ID3D12Resource> opened, own;
         HRESULT hr = open_shared_name(dev_.Get(), name, IID_PPV_ARGS(&opened));
-        if (SUCCEEDED(hr) && opened->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+        const bool mirrored = SUCCEEDED(hr) && opened->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;   // (Wine)
+        if (mirrored)
+            hr = buffer(mirror::bytes(opened.Get()), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, own);
+        else if (SUCCEEDED(hr) && opened->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
             hr = E_INVALIDARG;
         if (FAILED(hr)) {   // the pool open so far stays (its serial may still come); the renderer is told
             failed_serial_ = slot.bodies_pool;
@@ -156,13 +161,17 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
             return 0;
         }
         retire_later(std::move(pool_));
-        pool_ = std::move(opened);
+        retire_later(std::move(mirror_));
+        pool_ = mirrored ? std::move(own) : std::move(opened);
+        mirror_ = mirrored ? std::move(opened) : nullptr;
         serial_ = slot.bodies_pool;
         pool_size_ = pool_->GetDesc().Width;
         if (log)
             fprintf(log, "sun: bodies: pool %llu open (%.1f MB)\n", static_cast<unsigned long long>(serial_), double(pool_size_) / 1048576.0),
                 fflush(log);
     }
+    if (mirror_)   // this job's bodies' rows from the mirror, ahead of the build
+        mirror::copy_bodies(list, mirror_.Get(), pool_.Get(), slot);
     // One geometry per body that casts: solid, or a candidate the pass keeps by its fade; each inside the pool.
     geometry_.clear();
     const D3D12_GPU_VIRTUAL_ADDRESS base = pool_->GetGPUVirtualAddress();
@@ -187,6 +196,7 @@ D3D12_GPU_VIRTUAL_ADDRESS LookBodies::record(ID3D12GraphicsCommandList4 *list, c
         g.Triangles.IndexBuffer = base + b.indices;
         g.Triangles.IndexCount = b.index_count;
         g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+        numbers_[i] = uint8_t(geometry_.size());
         fades[geometry_.size()] = fade;
         fades[max_bodies + geometry_.size()] = b.fade >> 8;
         geometry_.push_back(g);
@@ -276,6 +286,7 @@ void LookBodies::close() {
     // The helper waits for its queue before it closes this (look_role.cpp), so nothing here is still in use.
     retired_.clear();
     pool_.Reset();
+    mirror_.Reset();
     serial_ = failed_serial_ = 0;
     pool_size_ = 0;
     blas_.Reset();

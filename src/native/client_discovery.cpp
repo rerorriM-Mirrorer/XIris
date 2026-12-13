@@ -1,5 +1,6 @@
 #include "client_discovery.hpp"
 #include "game.hpp"
+#include "guarded_read.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -27,11 +28,6 @@ ClientText ClientText::loaded(uintptr_t base) {
     return text;
 }
 
-static uint32_t word(uintptr_t address) {
-    uint32_t result;
-    std::memcpy(&result, reinterpret_cast<const void *>(address), sizeof result);
-    return result;
-}
 
 uintptr_t ClientText::find(const char *pattern) const {
     return game::find_unique(start, size, pattern);
@@ -263,6 +259,18 @@ const char *discover_model_view(ClientText text, uintptr_t &site, uintptr_t &tes
     return nullptr;
 }
 
+float discover_widest_focal(ClientText text, uintptr_t camera_slot, uint32_t focal_offset) {
+    // Page Down: the focal length read, minus 6 times the step, compared with the widest and, below it, set to it, then
+    // handed on (the first of the two such steps; the other ends differently).
+    const auto down = text.find("E8 ?? ?? ?? ?? D9 5C 24 ?? E8 ?? ?? ?? ?? D8 0D ?? ?? ?? ?? D8 6C 24 ?? D9 54 24 ?? "
+        "D8 1D ?? ?? ?? ?? DF E0 F6 C4 05 7A ?? C7 44 24 ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 54 24 ?? 52 E9");
+    const auto read = down ? text.branch(down) : 0, compared_at = down ? text.data_operand(down + 30, sizeof(float)) : 0;
+    if (!compared_at || !camera_slot || !text.matches(read, "A1 ?? ?? ?? ?? D9 80 ?? ?? ?? ?? C3") ||
+        text.data_operand(read + 1) != camera_slot || word(read + 7) != focal_offset)
+        return 0;
+    const float compared = rd<float>(compared_at), written = rd<float>(down + 45);
+    return compared == written && std::isfinite(written) && written > 0 ? written : 0;
+}
 float discover_card_push(ClientText text, uintptr_t builder) {
     // The centre's copy into the matrix (+0x30..+0x38), the push (|depth| under the cutoff, not 0: depth to -cutoff, x, y,
     // width and height times cutoff/depth, y turned over) and the turn-over for flags 4 and 8 the other way.

@@ -1,4 +1,5 @@
 #pragma once
+#include "game.hpp"
 #include "scenery_assets.hpp"
 #include "flame_table.hpp"
 #include <cstdio>
@@ -89,16 +90,14 @@ public:
     bool light(unsigned pool,uint32_t reference,D3DLIGHT8 &out,uint32_t *source_key=nullptr,DirectX::XMFLOAT2 *fade=nullptr) const;
     // The game's op 0x2e rule: gain x1 nearer than `near`, linear to 0 at `far`, 0 beyond (and at distance 0).
     static float camera_fade(float distance,float near_distance,float far_distance);
-    bool shadow_light(uint32_t requested,uint32_t &key,uint64_t &generation,D3DLIGHT8 &out) const;
     void disable(uint32_t key,bool disabled);
     void dump(FILE *file) const;
-    const std::unordered_map<uintptr_t,LampSource> &sources() const { return sources_; }
     static bool make_light(const LampSource &source,float rgb_scale,D3DLIGHT8 &out);
     // Bodies: the game copies up to four floor lights into an actor's light slots 1..4 (its actor-light copier,
     // after a floor probe). This observer records each copied light's lamp key, in slot order. Identity only; it
     // is installed on request (the inspection switch or a consumer), never by default.
     bool observe_bodies();
-    bool observing_bodies() const { return body_hook_.target!=0; }
+    bool observing_bodies() const { return body_hook_.installed; }
     const std::array<uint32_t,4> *body_keys(uintptr_t actor) const { const auto i=body_keys_.find(actor);return i==body_keys_.end()?nullptr:&i->second; }
     uint32_t body_slots() const { return body_slots_; } // actor offset of copied light slot 1 (stride 0x68)
     // True while the game runs the op stream of a lamp's flame or glow of a scenery data file (a listed flame), an
@@ -115,11 +114,10 @@ public:
     static int32_t flame_of(uintptr_t generator);
 private:
     static inline int32_t running_flame_=-1;
-    struct Hook { uintptr_t target=0,trampoline=0; void *callback=nullptr; uint8_t saved[6]{}; };
     struct Bound { uint32_t key=0; unsigned sources=0; uint8_t pools=0; LampSource source{}; D3DLIGHT8 light{}; bool ready=false; };
     Renderer *renderer_=nullptr;
     LampLayout layout_{};
-    Hook interpreter_hook_{},retire_hook_{},body_hook_{},generator_hook_{};
+    game::Detour interpreter_hook_,retire_hook_,body_hook_,generator_hook_;
     std::unordered_map<uintptr_t,std::array<uint32_t,4>> body_keys_;
     uint32_t body_slots_=0;
     static uintptr_t body_original_;
@@ -159,7 +157,7 @@ private:
     uint32_t flames_version_=0,next_flame_=0;
     uint64_t restarts_=0;
     unsigned setup_checked_=0,setup_odd_=0;
-    // What earlier sessions learned of each zone's parts (lamp-places.txt beside the DLL): a part's data file is loaded
+    // What earlier sessions learned of each zone's parts (lamp-places.txt in xiris\cache): a part's data file is loaded
     // only at the part's line, so in a first visit its lamps are known only from there on. By the zone's own data file
     // (its name and what was read of it: `zone_key_`, 0 until that file is read whole).
     struct Learned { uint32_t shown=0; bool sheet=false,switched=false,always=false; DirectX::XMFLOAT3 at{}; float range=0,power=0,colour[3]{}; };
@@ -183,8 +181,6 @@ private:
     // and listed where it is a placed picture or picture sheet of a scenery data file. Marks nothing as run or seen.
     int32_t listed_flame(uintptr_t generator);
     void meet(uintptr_t generator);
-    static bool install(Hook &hook,uintptr_t target,void *callback);
-    static void remove(Hook &hook);
     LampSource &touch(uintptr_t object,uintptr_t generator);
     void capture(LampSource &source);
 };

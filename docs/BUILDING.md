@@ -13,7 +13,8 @@ XIris builds without DLSS, and without AMD's SDK without FSR. NVIDIA's `nvngx_dl
 `third_party\dlss\lib\Windows_x86_64\rel`, AMD's DLLs (`amd_fidelityfx_*_dx12.dll`: the loader, the upscaler, frame
 generation and Ray Regeneration) in `third_party\fidelityfx\Kits\FidelityFX\signedbin`; Build.ps1 copies them beside the helper.
 The renderer starts the helper from an `xiris` folder beside `d3d8.dll` (the download's layout, made by
-`scripts\Package.ps1`), or, without one, from beside `d3d8.dll` itself (the build's layout).
+`scripts\Package.ps1`), or, without one, from beside `d3d8.dll` itself (the build's layout). It reads the material
+tables (`material-labels.bin`) the same way: from the `xiris` folder, else from beside `d3d8.dll`.
 An SDK copy fetched before Ray Regeneration was added builds without it; `git -C third_party\fidelityfx sparse-checkout add
 /Kits/FidelityFX/denoisers/include/ /Kits/FidelityFX/signedbin/amd_fidelityfx_denoiser_dx12.dll` adds it.
 
@@ -23,16 +24,20 @@ may run at the same time; two builds of one folder share its `build` folder and 
 ## Packaging
 
 ```powershell
-scripts\Package.ps1 -Version 1.0.13 -ShaderCache <folder>\shader-cache.bin
+scripts\Package.ps1 -Version 1.0.15 -ShaderCache <folder>\shader-cache.bin
 ```
 
 This makes the download in `build\package` from the last build and a clean checkout. It needs the DLSS SDK and AMD's SDK.
 
-`-ShaderCache` is the `shader-cache.bin` the download carries beside `d3d8.dll`. The renderer writes that file beside
-`d3d8.dll` as it compiles each shader for the first time, which holds the game for a moment, and reads it at every later
-start. Fill it with this build: copy the build into a game folder with no `shader-cache.bin`, play a few zones with the
-Lighting at Off and then at Ray Tracing with the Quality Preset at High, and close the game. Shaders it did not meet still compile once on a player's PC,
-as before.
+`-ShaderCache` is the `shader-cache.bin` the download carries in `xiris\cache`. The renderer writes that file, in
+`xiris\cache` beside `d3d8.dll`, as it compiles each shader for the first time, which holds the game for a moment, and
+reads it at every later start. Fill it with this build: copy the build into a game folder with no `shader-cache.bin`
+(none in `xiris\cache`, and none beside `d3d8.dll` from 1.0.14 or before, which would be brought over), and play a town, open
+fields, a harbour and a zone with open water (Bibiki Bay). Do it with the Lighting at Off, at Ray Tracing with each
+Quality Preset, and at Path Tracing, then close the game. The more of this the fill meets, the fewer shaders a player's
+first start compiles inside frames: a fill at Off and High alone left a start with Path Tracing in Bibiki Bay compiling
+6 of them (160 ms of held frames), the fuller one 2 (8 ms). Shaders it did not meet still compile once on a player's
+PC, as before.
 
 ## Tests
 
@@ -56,7 +61,7 @@ failed, so the shader translator's and the Windower add-on's tests run on every 
 | Path | What |
 |---|---|
 | `src/d3d8` | The DLL's entry points and `IDirect3D8`, from d3d8to9 |
-| `src/front` | Settings file, log, and patching the game's code |
+| `src/front` | Settings file, log, where XIris keeps its files (`file_layout.hpp`), and patching the game's code |
 | `src/native` | The renderer: Direct3D 8 on Direct3D 12 |
 | `src/native/vr` | Drawing for a headset, used by XIris VR. Off unless XIris VR turns it on |
 | `src/rtworker` | The 64-bit helper: ray-traced lighting, DLSS and FSR |

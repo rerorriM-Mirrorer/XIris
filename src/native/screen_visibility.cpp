@@ -5,6 +5,7 @@
 #endif
 #include "native.hpp"
 #include "game.hpp"
+#include "guarded_read.hpp"
 #include "xi.hpp"
 #include <intrin.h>
 #include <wrl/client.h>
@@ -356,12 +357,6 @@ void poll_true_box() {
         set_true_box_logged(on);
 }
 
-template<typename T>
-T read(uintptr_t address) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void *>(address), sizeof v);
-    return v;
-}
 
 // The game's count (its readback, checked by discovery): bit 7 of the first byte of every second pixel of every second
 // row, 4 for each, 0 to 256.
@@ -427,17 +422,17 @@ bool same_view(const Camera &a, const Camera &b) {
 constexpr uintptr_t frame_slot_offset = 0x100, forced_offset = 0x108, entity_offset = 0x880, event_offset = 0x120;
 constexpr uint32_t event_bits = 0x180;
 int32_t game_value(uintptr_t object, uint8_t offset) {
-    const auto o = read<uintptr_t>(object);
-    return o ? read<int32_t>(o + offset) : 0;
+    const auto o = rd<uintptr_t>(object);
+    return o ? rd<int32_t>(o + offset) : 0;
 }
 int32_t game_counter() { return game_value(hooks.counter_object, hooks.counter_offset); }
 // Whether the unchanged game tests this character in this frame (its gate, in the same order of checks).
 bool original_tests(const Entry &entry, uintptr_t self) {
     if (entry.forced == frame || game_value(hooks.mode_object, hooks.mode_offset))
         return true;
-    if (const auto entity = read<uintptr_t>(self - entity_offset); entity && (read<uint32_t>(entity + event_offset) & event_bits))
+    if (const auto entity = rd<uintptr_t>(self - entity_offset); entity && (rd<uint32_t>(entity + event_offset) & event_bits))
         return true;
-    return game_counter() % 4 == read<int32_t>(self + frame_slot_offset);   // signed remainder, as the game's
+    return game_counter() % 4 == rd<int32_t>(self + frame_slot_offset);   // signed remainder, as the game's
 }
 const Copy *copy_at(const Entry &e, uint64_t f) {
     const Copy &c = e.copies[f % 4];
@@ -1095,7 +1090,7 @@ uint32_t __fastcall test(void *self, void *, const float *rect, uint32_t z, uint
                 usable ? int(before) : -1, unsigned(usable), unsigned(ctx.served), unsigned(gate_patched),
                 unsigned(answer_ours), unsigned(original_now), unsigned(phase && usable), age,
                 hooks.counter_object ? game_counter() : -1,
-                kind == Character ? read<int32_t>(reinterpret_cast<uintptr_t>(self) + frame_slot_offset) : -1,
+                kind == Character ? rd<int32_t>(reinterpret_cast<uintptr_t>(self) + frame_slot_offset) : -1,
                 last_camera.position[0],
                 last_camera.position[1], last_camera.position[2], e8[0], e8[1], e8[2], e8[3], e8[4], e8[5], e8[6], e8[7]);
         }
@@ -1147,7 +1142,7 @@ bool set_true_box(bool on) {
     if (on == true_box_on)
         return true;
     for (unsigned k = 0; k < 4; ++k)
-        if (read<uint32_t>(hooks.box_start[k]) != values[!on][k])
+        if (rd<uint32_t>(hooks.box_start[k]) != values[!on][k])
             return false;
     for (unsigned k = 0; k < 4; ++k)
         if (!game::write_code(hooks.box_start[k], &values[on][k], 4))

@@ -128,16 +128,12 @@ bool full_distortion_consumer(D3DPRIMITIVETYPE type,UINT start,UINT prims,const 
         return false;
     }
     if(data)return stride==36;
-    if(!streams_[0].vb || streams_[0].stride!=36)return false;
-    const auto &b=streams_[0].vb->buf;
-    const size_t capacity=b.size/36;
-    return (b.dynamic?b.slice.cpu!=nullptr:!b.shadow.empty()) && start<=capacity && index_count(type,prims)<=capacity-start;
+    return streams_[0].stride==36 && stream_vertices(start,index_count(type,prims));
 }
 void finish_full_distortion(D3DPRIMITIVETYPE type,UINT start,UINT prims,const void *data=nullptr) {
     using namespace DirectX;
-    const uint8_t *source=static_cast<const uint8_t *>(data);
-    if(!source) {const auto &b=streams_[0].vb->buf;source=b.dynamic?b.slice.cpu:b.shadow.data();}
     const auto count=index_count(type,prims);full_distortion_vertices_.resize(size_t(count)*36);
+    const uint8_t *source=data ? static_cast<const uint8_t *>(data)+size_t(start)*36 : stream_vertices(start,count);
     const auto world=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[10]));
     const auto view=XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&xf_[0]));
     const auto native=world*view,inverse=XMMatrixInverse(nullptr,XMLoadFloat4x4(reinterpret_cast<const XMFLOAT4X4 *>(&camera_view_)));
@@ -154,7 +150,7 @@ void finish_full_distortion(D3DPRIMITIVETYPE type,UINT start,UINT prims,const vo
             fprintf(f,"{\"frame\":%llu,\"kind\":%u,\"element\":%u,\"offset\":%.9g,\"source_width\":%u,\"source_height\":%u,\"world_view\":[",r_.frame,full_distortion_kind_,unsigned(full_distortion_element_),offset,vp_.Width,vp_.Height);
             XMFLOAT4X4 n;XMStoreFloat4x4(&n,native);for(unsigned i=0;i<16;++i)fprintf(f,"%s%.9g",i?",":"",reinterpret_cast<float *>(&n)[i]);
             fprintf(f,"],\"projection\":[");for(unsigned i=0;i<16;++i)fprintf(f,"%s%.9g",i?",":"",reinterpret_cast<float *>(&xf_[1])[i]);
-            fprintf(f,"],\"vertices\":[");for(unsigned i=0;i<count;++i) {const float *v=reinterpret_cast<const float *>(source+size_t(start+i)*36);fprintf(f,"%s[%.9g,%.9g,%.9g,%.9g,%.9g]",i?",":"",v[0],v[1],v[2],v[7],v[8]);}fprintf(f,"]}");fclose(f);
+            fprintf(f,"],\"vertices\":[");for(unsigned i=0;i<count;++i) {const float *v=reinterpret_cast<const float *>(source+size_t(i)*36);fprintf(f,"%s[%.9g,%.9g,%.9g,%.9g,%.9g]",i?",":"",v[0],v[1],v[2],v[7],v[8]);}fprintf(f,"]}");fclose(f);
         }
     }
 #endif
@@ -166,7 +162,7 @@ void finish_full_distortion(D3DPRIMITIVETYPE type,UINT start,UINT prims,const vo
         else if((flags&1) && !(flags&0x1c0)) {m=native;m.r[3]=XMVector3TransformCoord(native.r[3],delta);}
         XMStoreFloat4x4(&matrix,m);
         const auto uv_matrix=m*XMLoadFloat4x4(&projection);
-        memcpy(full_distortion_vertices_.data(),source+size_t(start)*36,size_t(count)*36);
+        memcpy(full_distortion_vertices_.data(),source,size_t(count)*36);
         for(unsigned i=0;i<count;++i) {
             auto *v=reinterpret_cast<float *>(full_distortion_vertices_.data()+size_t(i)*36);
             const auto q=XMVector4Transform(XMVectorSet(v[0]+offset,v[1]+offset,v[2],1),uv_matrix);

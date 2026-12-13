@@ -26,6 +26,20 @@ namespace xi12::native
 {
 	class Device;
 
+	// A table's hash of a whole key: FNV-1a four bytes a step, then mixed so every bit reaches the low ones (the buckets).
+	// For keys the table still compares whole; not a key itself.
+	inline size_t hash_words(const void *data, size_t n)
+	{
+		const auto *b = static_cast<const uint8_t *>(data);
+		uint32_t h = 2166136261u, w;
+		size_t i = 0;
+		for (; i + 4 <= n; i += 4) { memcpy(&w, b + i, 4); h = (h ^ w) * 16777619u; }
+		for (; i < n; ++i) h = (h ^ b[i]) * 16777619u;
+		h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; h ^= h >> 16;
+		return h;
+	}
+	struct WordHash { size_t operator()(const std::string &s) const noexcept { return hash_words(s.data(), s.size()); } };
+
 	// ---- long-frame breakdown (always on; finer with native.frame_times) ----------------------------------------
 	// Where one frame's time went inside our renderer, logged at Present for a frame well over the typical one (a hitch,
 	// not every frame of a slow run): a quarter second or more, at most one line a second; with native.frame_times from
@@ -205,6 +219,26 @@ namespace xi12::native
 			frame_end();
 		}
 		bool resize(UINT w, UINT h);
+		// HDR output (screen_hdr.hpp): the swap chain in HDR10 (true) or 8-bit SDR as before. set_hdr switches it once our
+		// queue is idle (frame generation's presenter stopped first by the caller); false: not switched (SDR kept, logged).
+		// The headset's own pacing (native.vr_ahead, set by the device before each Present while the headset is on): the
+		// whole allocator ring, and the CPU at most one frame ahead of the card, counted in frames. False: 4 allocators and
+		// the throttle by submissions, as flat play (in the headset that kept the CPU less than a frame ahead).
+		bool headset_ahead = false;
+		bool hdr = false;
+		float hdr_white = 203.f;   // paper white in nits: where the game's white goes on the screen
+		float hdr_peak = 1000.f;   // the brightest the world's light goes, in nits (the screen's)
+		// This frame's HDR world (the window pass's floats, the window's size, ready to read; {}: none) and the tint the game's
+		// copy put the window image on the frame with: present() shows the world's light wherever the frame is that copy.
+		D3D12_CPU_DESCRIPTOR_HANDLE hdr_world{};
+		float hdr_tint[3]{1.f, 1.f, 1.f};
+		bool set_hdr(bool on);
+		// The finished picture (`picture`: a view on `l`'s shader-visible heap, in PIXEL_SHADER_RESOURCE) drawn as HDR10 into
+		// the swap chain's buffer `target` (in PRESENT, left so), on `l` through the caller's own RTV descriptor `rtv`.
+		// `world` (or {}): the HDR world under it (hdr_world's view, with `tint`, else hdr_tint), its light above white where
+		// the picture is the world as the game copied it, rolled off toward hdr_peak.
+		void to_screen(ID3D12GraphicsCommandList *l, ID3D12Resource *target, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+		               D3D12_GPU_DESCRIPTOR_HANDLE picture, D3D12_GPU_DESCRIPTOR_HANDLE world = {}, const float *tint = nullptr);
 		// The swap chain made again on `onto` (a swap chain presents on the queue it was made on; frame generation's own),
 		// the same size, buffers and flags, once the game's queue is idle; nothing of the old one may be held. False: it
 		// could not be made there (then it is made again on our own queue; failing that there is none and Present reports
@@ -248,6 +282,10 @@ namespace xi12::native
 		uint64_t stats_buffer_renames = 0;   // static buffers changed after a draw from them in the same submission
 
 	private:
+		HRESULT hdr_space();   // the swap chain's colour space for `hdr`
+		ID3D12RootSignature *screen_root_ = nullptr;
+		ID3D12PipelineState *screen_pso_ = nullptr;
+		UINT screen_srv_ = UINT_MAX, screen_rtv_ = UINT_MAX;   // present()'s own view of the frame, and of the swap chain's buffer
 		void frame_end();   // after a frame's Present: its waits counted, the frame counted on, the throttle
 		ID3D12Fence *fence_ = nullptr;
 		ID3D12InfoQueue *info_ = nullptr;
@@ -255,7 +293,11 @@ namespace xi12::native
 		HANDLE event_ = nullptr;
 		uint64_t fence_value = 0;
 		unsigned handoffs_ = 0, handoffs_last_ = 0;   // hand-off submissions this frame and the last (the throttle)
-		static constexpr int kAllocators = 4;
+		uint64_t frame_fence_ = 0;   // the fence value the last frame ended at (headset_ahead's throttle)
+		// The allocator ring: each list waits for the one that used its slot. Flat play uses 4 slots (2 lists a frame);
+		// the headset with headset_ahead all 16 (6 to 7 lists a frame: with 4, each frame's 4th list waited for the last
+		// frame's end). Each slot keeps its own fence, so the size may change between lists.
+		static constexpr int kAllocators = 16, kFlatAllocators = 4;
 		ID3D12CommandAllocator *alloc_[kAllocators] = {};
 		ID3D12CommandAllocator *eye_alloc_[kAllocators] = {};
 		ID3D12GraphicsCommandList *eye_list_ = nullptr;
@@ -278,7 +320,10 @@ namespace xi12::native
 		UINT srv_inc_ = 0, smp_inc_ = 0, srv_cap_ = 0;
 		UINT64 srv_head_ = 0, srv_tail_ = 0;
 		std::deque<std::pair<uint64_t, UINT64>> srv_marks_;
-		std::unordered_map<std::string, UINT> sampler_cache_;
+		// Keyed by the descriptions' bytes, through one reused string and four bytes a hash step: a new string and
+		// std::hash's byte-at-a-time walk over its 208 bytes were most of a bind's cost.
+		std::unordered_map<std::string, UINT, WordHash> sampler_cache_;
+		std::string sampler_key_;
 		UINT sampler_next_ = 0;
 
 		std::mutex lists_mutex_;   // dynamic slices and deferred releases can come from resource threads
@@ -415,6 +460,11 @@ namespace xi12::native
 		uint64_t material_map = 0;
 		uint8_t material_state = 0;
 		int material_grid = -1;   // one-based tile; -1 until this top mip has been identified
+		int material_picture = -1;   // a character's picture: material_character's answer; -1 until identified
+		// Its average colour, plain and by alpha (texture_colour, rt_pack.hpp), kept from first use; bit 1 plain, bit 2 by
+		// alpha. Cleared wherever its CPU copy is written. A texture made later at a freed one's address is a new Image.
+		uint32_t colour[2]{};
+		uint8_t colour_known = 0;
 
 		bool create(Device *d, UINT w, UINT h, UINT levels, UINT faces, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
 			bool lockable_rt, const D3D12_CLEAR_VALUE *clear_value = nullptr);
@@ -425,8 +475,10 @@ namespace xi12::native
 		UINT real_width() const { return res_w ? res_w : width; }
 		UINT real_height() const { return res_h ? res_h : height; }
 		// Recreate only the D3D12 resource at w x h (the believed size when w,h equal width,height), keeping the image's
-		// identity and every answer the game sees. Single-level, non-lockable render targets and depths only.
-		bool reback(Device *d, UINT w, UINT h);
+		// identity and every answer the game sees. Single-level, non-lockable render targets and depths only. `as_float`:
+		// in 16-bit floats (an HDR world's world picture: what the game's effects add past white is kept), else its own.
+		bool reback(Device *d, UINT w, UINT h, bool as_float = false);
+		bool wide() const { return res && res->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_FLOAT; }
 		void upload_dirty(Device *d);                // CPU copy -> GPU for dirty subresources (on the open list)
 		void readback(Device *d, UINT subresource);  // GPU -> CPU copy (waits for the GPU)
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(Device *d, UINT subresource);

@@ -1,4 +1,5 @@
 #pragma once
+#include "game.hpp"
 #include "scene_registry.hpp"
 
 namespace xi12::native {
@@ -10,13 +11,7 @@ public:
     void shutdown();
     void finish_init();
 private:
-    struct Hook {
-        uintptr_t site = 0, trampoline = 0, target = 0;
-        unsigned size = 0;
-        std::array<uint8_t,16> saved{};
-        bool install(uintptr_t entry, unsigned bytes, uintptr_t callback);
-        void remove();
-    } update_, reset_, scene_, ready_, retire_;
+    game::Detour update_, reset_, scene_, ready_, retire_;
     SceneActorClock clock_{};
     uintptr_t retire_entry_ = 0;
     SceneRegistry *registry_ = nullptr;

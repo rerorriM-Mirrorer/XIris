@@ -2,8 +2,11 @@
 // (tests/material-maps-test.cpp).
 #include "material_maps.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <cwchar>
+#include <fstream>
+#include <system_error>
 
 namespace xi12::native {
 namespace {
@@ -85,6 +88,36 @@ bool MaterialIndex::find(uint64_t key, uint64_t &out) const {
     return true;
 }
 
+bool material_pack_roughness(const std::vector<uint8_t> &ini) {
+    const auto trim = [](const std::string &s) {
+        const size_t a = s.find_first_not_of(" \t\r"), z = s.find_last_not_of(" \t\r");
+        return a == std::string::npos ? std::string() : s.substr(a, z - a + 1);
+    };
+    const auto lower = [](std::string s) {
+        for (char &c : s)
+            c = char(std::tolower(uint8_t(c)));
+        return s;
+    };
+    std::string text(ini.begin(), ini.end());
+    if (text.rfind("\xEF\xBB\xBF", 0) == 0)   // (a UTF-8 mark, as Notepad saves)
+        text.erase(0, 3);
+    bool roughness = true;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string line = trim(text.substr(at, end - at));
+        at = end + 1;
+        const size_t eq = line.find('=');
+        if (line.empty() || line[0] == ';' || line[0] == '#' || eq == std::string::npos)
+            continue;
+        const std::string value = trim(line.substr(eq + 1));   // (a comment after the value too, as in xiris.ini)
+        if (lower(trim(line.substr(0, eq))) == "roughness")
+            roughness = lower(trim(value.substr(0, value.find_first_of(";#")))) != "none";
+    }
+    return roughness;
+}
+
 bool MaterialFile::read(const std::vector<uint8_t> &b) {
     if (b.size() < 20 || std::memcmp(b.data(), "VMAT", 4) || u32(b, 4) != 1)
         return false;
@@ -107,5 +140,80 @@ std::wstring material_path(const std::wstring &dir, uint64_t key) {
     wchar_t k[17];
     swprintf(k, 17, L"%016llx", static_cast<unsigned long long>(key));
     return dir + L"\\maps\\" + std::wstring(k, 2) + L"\\" + k + L".vmat";
+}
+
+bool material_read_file(const std::wstring &path, std::vector<uint8_t> &out) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f)
+        return false;
+    const auto size = f.tellg();
+    if (size <= 0 || size > (64ll << 20))
+        return false;
+    try {
+        out.resize(size_t(size));
+    } catch (const std::bad_alloc &) {   // (the 32-bit game's address space)
+        return false;
+    }
+    return bool(f.seekg(0).read(reinterpret_cast<char *>(out.data()), size));
+}
+
+MaterialReader::Read MaterialReader::read(const Ask &a) {
+    Read r;
+    r.key = a.key;
+    MaterialFile mat;
+    r.ok = material_read_file(a.path, r.file) && mat.read(r.file);
+    return r;
+}
+
+void MaterialReader::ask(uint64_t key, std::wstring path) {
+    std::lock_guard lock(mutex_);
+    if (!thread_.joinable()) {
+        stop_ = false;
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (const std::system_error &) {   // (no thread to be had: read here, in the frame, as before)
+            read_.push_back(read({key, std::move(path)}));
+            return;
+        }
+    }
+    asked_.push_back({key, std::move(path)});
+    wake_.notify_one();
+}
+
+bool MaterialReader::take(Read &out) {
+    std::lock_guard lock(mutex_);
+    if (read_.empty())
+        return false;
+    out = std::move(read_.front());
+    read_.pop_front();
+    return true;
+}
+
+void MaterialReader::run() {
+    std::unique_lock lock(mutex_);
+    for (;;) {
+        wake_.wait(lock, [this] { return stop_ || !asked_.empty(); });
+        if (stop_)
+            return;
+        const Ask a = std::move(asked_.front());
+        asked_.pop_front();
+        lock.unlock();
+        Read r = read(a);
+        lock.lock();
+        read_.push_back(std::move(r));
+    }
+}
+
+void MaterialReader::stop() {
+    {
+        std::lock_guard lock(mutex_);
+        stop_ = true;
+    }
+    wake_.notify_all();
+    if (thread_.joinable())
+        thread_.join();
+    std::lock_guard lock(mutex_);
+    asked_.clear();
+    read_.clear();
 }
 } // namespace xi12::native

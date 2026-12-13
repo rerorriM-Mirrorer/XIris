@@ -40,8 +40,11 @@ public:
     // then `real`. `interval`: seconds between real frames as the limit holds them (0: none). `skip` (null: none): 8 bytes
     // read once the game's queue is past `ready`; any set: the made ones are not shown (NVIDIA's "do not show them").
     static constexpr unsigned kMade = 3;
+    // HDR output with an HDR world: each picture's world (null: none), in PIXEL_SHADER_RESOURCE once the game's queue is
+    // past `ready`, and the tint the game's copy put on the real frame's (the same for its made ones).
+    struct Worlds { ID3D12Resource *made[kMade] = {}, *real = nullptr; float tint[3] = {1.f, 1.f, 1.f}; };
     void show(ID3D12Resource *const *made, unsigned count, ID3D12Resource *real, uint64_t ready, double interval,
-              const volatile uint8_t *skip);
+              const volatile uint8_t *skip, const Worlds &worlds = {});
     const char *why() const { return why_; }
     // Since start: frames shown, made frames shown, made frames skipped (the screen behind), made frames withheld (NVIDIA's
     // word), presents that failed.
@@ -49,23 +52,35 @@ public:
     uint64_t made_shown() const { return made_shown_; }
     uint64_t skipped() const { return skipped_; }
     uint64_t withheld() const { return withheld_; }
+    uint64_t failed() const { return failed_; }
 
 private:
     // `spacing`: the game's real frames' own spacing, smoothed, as the game hands them over (never the presenter's own).
     struct Job { ID3D12Resource *made[kMade] = {}, *real = nullptr; unsigned count = 0; uint64_t ready = 0; double interval = 0,
-                 spacing = 0; unsigned slot = 0; const volatile uint8_t *skip = nullptr; };
+                 spacing = 0; unsigned slot = 0; const volatile uint8_t *skip = nullptr; Worlds worlds; };
     void run();
-    bool present(ID3D12Resource *picture);   // the thread: copy into the swap chain's buffer, then Present
+    // The thread: copy into the swap chain's buffer (HDR: draw it in through Renderer::to_screen with its view `view`, one
+    // of views_, and its world's beside it when `tint`), then Present.
+    bool present(ID3D12Resource *picture, unsigned view, const float *tint = nullptr);
     void until(LARGE_INTEGER when);          // the thread: a high-resolution timer, then a short spin
     void release();
     Renderer *renderer_ = nullptr;
     ID3D12CommandQueue *queue_ = nullptr;
     ID3D12Fence *fence_ = nullptr;           // our queue's: each copy signals the next value
-    HANDLE fence_event_ = nullptr, game_event_ = nullptr, timer_ = nullptr;
+    // One event for each thread that waits on fence_: the thread's (fence_event_) and the game's in next() (slot_event_).
+    // (On one shared event a signal meant for one could wake the other; the one it was meant for then slept until another
+    // signal came, or out its 100 ms.)
+    HANDLE fence_event_ = nullptr, slot_event_ = nullptr, game_event_ = nullptr, timer_ = nullptr;
     static constexpr unsigned kLists = 4;
     ID3D12CommandAllocator *alloc_[kLists] = {};
     uint64_t alloc_value_[kLists] = {};
     ID3D12GraphicsCommandList *list_ = nullptr;
+    // HDR output: each set's pictures' views (the made ones, then the real one: kMade + 1 a set), then as many for their
+    // worlds (kWorlds on), written by show() once next() has seen the set's last use done; and the thread's own descriptor
+    // for the swap chain's buffer. Made once, kept.
+    static constexpr unsigned kWorlds = kSlots * (kMade + 1);
+    ID3D12DescriptorHeap *views_ = nullptr;
+    UINT view_size_ = 0, rtv_ = UINT_MAX;
     unsigned ring_ = 0;
     uint64_t value_ = 0;                     // the thread's last signal on fence_
     std::atomic<uint64_t> slot_value_[kSlots] = {};   // fence_'s value once each set's pictures are copied (0: free)

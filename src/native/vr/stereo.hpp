@@ -27,7 +27,8 @@ namespace xi12::native
 		void reset(bool defer_resources = false);
 		bool set_targets(ID3D12Resource *color, DXGI_FORMAT depth);
 		void clear(const float *color, D3D12_CLEAR_FLAGS depth_flags, float depth, UINT8 stencil, UINT rect_count, const D3D12_RECT *rects);
-		void set_camera_basis(const D3DMATRIX &view, const D3DMATRIX *room_from_view);
+		// zoom_forward: how far the eyes move along the game camera's view (vr_zoom_forward), in view-space z
+		void set_camera_basis(const D3DMATRIX &view, const D3DMATRIX *room_from_view, float zoom_forward);
 		void set_projection(const D3DMATRIX &projection, const D3DMATRIX &reference_projection);
 		void scenery_eye_centers(const D3DMATRIX &reference_view, DirectX::XMFLOAT3 (&eyes)[2]) const;
 #ifdef XI12_SCENE_DEBUG
@@ -113,6 +114,9 @@ namespace xi12::native
 		UINT export_rtv_[2]{UINT(-1), UINT(-1)};
 		float render_scale_ = 1;
 		bool export_failed_ = false;   // the headset's own-size picture could not be made: the eyes at the headset's size since
+		// The eye pictures could not be made at this size, for this start of the headset program (0: none failed).
+		UINT failed_width_ = 0, failed_height_ = 0;
+		uint32_t failed_generation_ = 0;
 		uint64_t out_frame_ = UINT64_MAX;
 		bool make_export();
 		Microsoft::WRL::ComPtr<ID3D12Resource> panel_;

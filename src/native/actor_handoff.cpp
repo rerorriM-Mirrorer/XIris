@@ -372,7 +372,7 @@ bool ActorHandoff::scene_shared_draw_pose(SceneRegistry &scene, uint32_t actor, 
         !position || !direction || !owned_placement_verified) return false;
     auto *o = scene.actor_record(actor);
     const auto model = animation_input::rd(actor + 0x6b8);
-    if (!o || o->hidden || !o->native_ready) return false;
+    if (!o || scene.actor_visual_hidden(*o) || !o->native_ready) return false;
     const bool first_use = scene.actor_consumers && !scene.actor_background_consumer(*o);
     if (!first_use && (!scene.share_actor_pose || !o->owned_animation || !o->owned_pose ||
         o->owned_pose_model != model || o->owned_pose_tick != o->actor_ticks)) return false;
@@ -553,7 +553,7 @@ void ActorHandoff::scene_material_object(SceneRegistry &scene, SceneObject &o) {
     if (!actor || scene.actor_visual_hidden(o) || !o.owned_assets || !o.owned_pose ||
         o.owned_pose_tick != o.actor_ticks || !scene.actor_inputs_ready(actor, model) ||
         !npc_shadow_candidate(actor) || !scene_constraints(actor)) return; // +0x840 bits 0-1: see scene_pose_tick
-    auto &out = o.owned_materials;
+    auto &out = *o.owned_materials;
     if (!out.begin(actor, model, scene.actor_scene_ticks)) return;
     const char *cause = "appearance refused";
     auto appearance = early_appearance(actor_render, actor, true, &cause);
@@ -662,7 +662,7 @@ void ActorHandoff::scene_material_object(SceneRegistry &scene, SceneObject &o) {
 }
 
 void ActorHandoff::scene_sky_transform(SceneObject &o) {
-    if (sky_transform(o.owned_materials.sky_transform)) o.owned_materials.sky_transform_ready = true;
+    if (sky_transform(o.owned_materials->sky_transform)) o.owned_materials->sky_transform_ready = true;
 }
 bool ActorHandoff::sky_transform(D3DMATRIX &out) {
     // The body draw (0x1002B7F3 in the local client) builds it as each body is drawn: identity with m22 = m33 = -1,
@@ -733,7 +733,7 @@ uint32_t scene_draw_actor_debug=0;
 #endif
 bool ActorHandoff::scene_draw(Device *device, const scene::Material &material,
     const std::vector<ActorPartDraw> &parts, const ActorView &view, uint8_t alpha, const ActorEnvironment *environment_transform,
-    uint32_t actor) {
+    uint32_t actor, bool over_light) {
     // The game's body draw (CXiSkeletonActor_DrawModel) takes the offscreen path for a fading body and for any body
     // with an aura (its flag at 0x1002B943 in the local client), whatever its alpha.
     const auto aura = scene_aura(actor);
@@ -751,7 +751,7 @@ bool ActorHandoff::scene_draw(Device *device, const scene::Material &material,
 #endif
     if (alpha < 128 || aura.definition)
         return draw_actor_faded(device, material, parts, reinterpret_cast<ActorLightTint>(actor_render.light_tint),
-            appearance_word(actor_render.device), lit, alpha, environment_transform, aura.definition ? &aura : nullptr,special);
+            appearance_word(actor_render.device), lit, alpha, environment_transform, aura.definition ? &aura : nullptr,special,over_light);
     return draw_actor(device, material, parts, reinterpret_cast<ActorLightTint>(actor_render.light_tint),
         appearance_word(actor_render.device), true, environment_transform, &lit,special);
 }

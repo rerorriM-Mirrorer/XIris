@@ -93,6 +93,17 @@ int main(int argc,char **argv) {
   // The effect matrix builder's near push (the builder as discover_effect_element finds it): its cutoff, 0.2; elsewhere none
   const auto builder=text.find("83 EC 08 A1 ?? ?? ?? ?? 53 8B D9 55 8B 88 90 0A 00 00 56 57 8B BC 88 10 0A 00 00 41 89 88 90 0A 00 00 8A 83 0C 01 00 00 A8 01");
   CHECK(builder && discover_card_push(text,builder)==.2f && !discover_card_push(text,builder+1) && !discover_card_push(text,0));
+  // The camera's widest view (VR zoom): 242, read through the camera's focal length (+0x2F4, which the game copies from
+  // +0x2F8 each frame); not for another field or object, nor when what Page Down writes differs from what it compares with.
+  const auto apply=text.find("A1 ?? ?? ?? ?? 85 C0 74 0C 8B 88 F8 02 00 00 89 88 F4 02 00 00");
+  const auto camera=apply ? text.data_operand(apply+1) : 0;
+  CHECK(camera && discover_widest_focal(text,camera,0x2f4)==242.f && !discover_widest_focal(text,camera,0x2f8) &&
+      !discover_widest_focal(text,camera+4,0x2f4));
+  const auto down=text.find("D8 1D ?? ?? ?? ?? DF E0 F6 C4 05 7A ?? C7 44 24 ?? 00 00 72 43 E8 ?? ?? ?? ?? 8B 54 24 ?? 52 E9");
+  CHECK(down);
+  DWORD wide_was=0;CHECK(VirtualProtect(reinterpret_cast<void *>(down+17),4,PAGE_EXECUTE_READWRITE,&wide_was));
+  auto *wide=reinterpret_cast<float *>(down+17);*wide=243.f;CHECK(!discover_widest_focal(text,camera,0x2f4));*wide=242.f;
+  CHECK(VirtualProtect(reinterpret_cast<void *>(down+17),4,wide_was,&wide_was));
  }
  {   // The game's clock: the two tick functions 0x30 apart, both and movement on the app object the divisor setter names, the
      // frame timing among the game's own code; a tick function already taken (another tool's jump in its padding) is left alone

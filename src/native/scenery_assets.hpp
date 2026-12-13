@@ -72,15 +72,26 @@ struct ScenerySurface {
     MaterialLabel label;
     bool blend = false, two_sided = false, bump = false;
     // The water's surface (path tracing's water mirrors): a surface with no picture of its own, level at one height, in
-    // a model the game names as water (scenery_water_name). It is not seen in the picture (the water you see is the
-    // game's effect over the lake bed); it says where the water's surface is. `height`: that height; `box`: its extent on
+    // a model the game names as water (scenery_water_name), painted the water's colour (the
+    // sea in Mhaura and Selbina; under the game's effects in Bastok Markets); it says where the water's surface is. `height`: that height; `box`: its extent on
     // the ground (min x, min z, max x, max z); both in the model's own space.
     bool water = false;
     float height = 0, box[4]{};
+    // The sea round a ship (the models "sea1_h", "sea1_m", "sea1_l" of the nine ship zones, the only ones so named in
+    // the game's files): the same surface with a picture of its own, the game's picture of the sea. Where it does not
+    // lie under the zone's water, path tracing leaves it to the game's light (scenery_renderer.cpp).
+    bool sea = false;
     // The water's surface as a picture (Al'Taieu's sea, a cut-out whose texture the game names "suimen", water surface):
     // kept out of the rays, as the game's own water is, so its solid texels cast no lattice on the sea floor below.
     bool water_sheet = false;
+    // Level (not see-through, every corner at one height, every corner's normal straight up or down), and a level picture
+    // the game names as the water's surface (scenery_texture_water_picture: Mount Zhayolm's river, a sea's picture at the
+    // zone's level): the water's surface itself, whatever the zone's water says under it (scenery_renderer.cpp).
+    bool level = false, water_picture = false;
 };
+// Whether a texture record's picture is named as the water's surface: a sea ("umi", "sea"), a river ("riv"), a lake
+// ("lake": Uleguerand's ice), Al'Taieu's sea ("suime").
+bool scenery_texture_water_picture(uintptr_t record);
 // Whether the game's own name for a model says water.
 bool scenery_water_name(const char *model);
 // A texture record's identity as the game names its picture (the material maps' names file, scripts/material-names.py):

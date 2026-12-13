@@ -2,6 +2,7 @@
 
 #include "native.hpp"
 #include "../../vr/transport.hpp"
+#include "host_read.hpp"
 #include <wrl/client.h>
 #include <DirectXMath.h>
 
@@ -68,11 +69,14 @@ namespace xi12::native
 		uint64_t warp_published_ = 0;
 		HANDLE ready_handle_ = nullptr;
 		uint32_t host_pid_ = 0, host_generation_ = 0, generation_ = 0, next_slot_ = 0;
-		int64_t max_pose_age_ = 0, render_qpc_ = 0;
+		HostRead host_read_;
+		int64_t max_pose_age_ = 0, max_kept_age_ = 0, render_qpc_ = 0;
 		int writing_ = -1;
 		bool active_ = false, writing_ui_ = false;
 		DirectX::XMFLOAT3 world_up_{0, 1, 0};
 		UINT ui_width_ = 0, ui_height_ = 0;
+		UINT tried_ui_width_ = 0, tried_ui_height_ = 0;   // the sizes the last connect was for, failed or not
+		uint32_t tried_warp_width_ = 0, tried_warp_height_ = 0;
 		uint64_t ready_value_ = 0, connected_ = 0, published_ = 0, no_slot_ = 0, ui_published_ = 0;
 	};
 }

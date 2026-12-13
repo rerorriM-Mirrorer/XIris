@@ -6,9 +6,10 @@ namespace xi12::native {
 struct VrOptions {
     float ui_dist=1.5f,ui_size=70,ui_down=10,labelscale=1,cursorscale=1;
     float level=0,follow=0,scale=1,menu_width=3440,menu_height=1440;
+    float zoom=1;   // Page Up/Page Down move the eyes toward the character (vr_zoom_forward)
     uint32_t revision=0,recenter=0,restart=0;
 };
-static_assert(sizeof(VrOptions)==52);
+static_assert(sizeof(VrOptions)==56);
 void vr_settings_init(const std::wstring &path,const VrOptions &defaults={},const std::wstring &command_path={});
 bool vr_settings_poll(VrOptions &cached);
 // The game windows the headset's own HUD replaces (UiWindows::Part bits): "hud_hide N", set by the HUD add-on while it

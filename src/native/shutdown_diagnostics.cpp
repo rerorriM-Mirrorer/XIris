@@ -87,31 +87,3 @@ void checkpoint(const char *stage) {
     snprintf(line,sizeof line,"end stage=%s heaps=%lu process_heap=%p valid=%u\r\n",stage,count,heap,valid?1u:0u); emit(line);
 }
 }
-
-// Called only by the opt-in in-process fail-fast observer. Fast-fail exceptions
-// bypass VEH, so capture before the reporting routine terminates the process.
-extern "C" __declspec(dllexport) void __cdecl xi12_shutdown_failure_dump(const DWORD *registers,
-    const uintptr_t *frames,unsigned count) {
-    using namespace xi12::native::shutdown_diagnostics;
-    if (active!=1 || !registers) return;
-    char line[256];
-    snprintf(line,sizeof line,"failure-report observer thread=%lu stage=%s eip=%08lx esp=%08lx ebp=%08lx ecx=%08lx edx=%08lx\r\n",
-        GetCurrentThreadId(),static_cast<const char *>(current_stage),registers[0],registers[1],registers[2],registers[5],registers[6]);
-    emit(line);
-    for(unsigned i=0;i<count && i<64;++i) { snprintf(line,sizeof line,"frame %u %p\r\n",i,reinterpret_cast<void *>(frames[i])); emit(line); }
-#if defined(_M_IX86)
-    CONTEXT context{}; RtlCaptureContext(&context);
-    context.Eip=registers[0]; context.Esp=registers[1]; context.Ebp=registers[2];
-    context.Eax=registers[3]; context.Ebx=registers[4]; context.Ecx=registers[5];
-    context.Edx=registers[6]; context.Esi=registers[7]; context.Edi=registers[8];
-    EXCEPTION_RECORD record{}; record.ExceptionCode=0xc0000374u; record.ExceptionAddress=reinterpret_cast<void *>(context.Eip);
-    EXCEPTION_POINTERS exception{&record,&context}; dump(&exception);
-#else
-    dump(nullptr);
-#endif
-}
-
-extern "C" __declspec(dllexport) void __cdecl xi12_shutdown_phase_probe(unsigned phase) {
-    static const char *const names[]{"pre-zone", "after-first-zone", "after-second-zone"};
-    if (phase<3) xi12::native::shutdown_diagnostics::checkpoint(names[phase]);
-}

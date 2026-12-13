@@ -35,4 +35,8 @@ const char *pack_rt_shape(const std::vector<ScenerySurface> &surfaces, const RtT
 // `format`: the game's (D3DFORMAT): 32-bit and 16-bit colour and DXT1 to DXT5; any other, or too few bytes for the size,
 // is mid grey. At most about a thousand texels or blocks are read, evenly spread.
 uint32_t rt_texture_colour(uint32_t format, const uint8_t *pixels, size_t bytes, uint32_t width, uint32_t height, bool cut_out);
+// A texture's average colour (rt_texture_colour of its CPU copy's smallest level of at least 16 texels a side, or its
+// last), kept on the texture until its pixels are written (Image::colour); `unknown` where that level has no CPU copy.
+struct Image;
+uint32_t texture_colour(Image &image, bool cut_out, uint32_t unknown);
 } // namespace xi12::native

@@ -2,6 +2,7 @@
 #include "look_maps.hpp"
 #include "look_map_axes.hpp"
 #include "look_open.hpp"
+#include "mirror.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -190,6 +191,7 @@ void LookMaps::close() {
         instance_size_[r] = 0;
     }
     pool_.Reset();
+    mirror_.Reset();
     old_pools_.clear();
     serial_ = failed_serial_ = 0;
     pool_size_ = 0;
@@ -203,9 +205,18 @@ ID3D12Resource *LookMaps::pool(const Slot &slot, const wchar_t *mapping, FILE *l
     if (slot.bodies_pool != serial_) {
         wchar_t name[128];
         object_name(name, mapping, L"bodies", slot.bodies_pool);
-        ComPtr<ID3D12Resource> opened;
+        ComPtr<ID3D12Resource> opened, own;
         HRESULT hr = open_shared_name(dev_.Get(), name, IID_PPV_ARGS(&opened));   // (look_open.hpp: Wine's way too)
-        if (SUCCEEDED(hr) && opened->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+        const bool mirrored = SUCCEEDED(hr) && opened->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;   // (Wine)
+        if (mirrored) {   // our own copy of it, filled from the mirror by each draw (mirror.hpp)
+            const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            d.Width = mirror::bytes(opened.Get());
+            d.Height = d.DepthOrArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+            d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            hr = dev_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&own));
+        } else if (SUCCEEDED(hr) && opened->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
             hr = E_INVALIDARG;
         if (FAILED(hr)) {
             failed_serial_ = slot.bodies_pool;
@@ -218,9 +229,12 @@ ID3D12Resource *LookMaps::pool(const Slot &slot, const wchar_t *mapping, FILE *l
         // with a new link, so this list stays short).
         if (pool_)
             old_pools_.push_back(std::move(pool_));
-        if (old_pools_.size() > kRing)
+        if (mirror_)
+            old_pools_.push_back(std::move(mirror_));
+        while (old_pools_.size() > 2 * kRing)
             old_pools_.erase(old_pools_.begin());
-        pool_ = std::move(opened);
+        pool_ = mirrored ? std::move(own) : std::move(opened);
+        mirror_ = mirrored ? std::move(opened) : nullptr;
         serial_ = slot.bodies_pool;
         pool_size_ = pool_->GetDesc().Width;
     }
@@ -289,6 +303,8 @@ D3D12_GPU_VIRTUAL_ADDRESS LookMaps::draw(ID3D12GraphicsCommandList *list, const 
     std::memcpy(instances, identity, kInstance);
     used = kInstance;
     ID3D12Resource *const bodies_pool = bodies ? pool(slot, mapping, log) : nullptr;
+    if (bodies_pool && mirror_)   // this job's bodies' rows from the mirror, ahead of the draws
+        mirror::copy_bodies(list, mirror_.Get(), bodies_pool, slot);
 
     D3D12_RESOURCE_BARRIER b[kCascades]{};
     for (unsigned c = 0; c < kCascades; ++c) {

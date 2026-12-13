@@ -101,12 +101,32 @@ void begin_eye_flare() {
     r_.transition(flare_tint_buffer_.Get(),flare_tint_state_,D3D12_RESOURCE_STATE_COPY_DEST);
     r_.list->CopyBufferRegion(flare_tint_buffer_.Get(),0,data.res,data.offset,8);
 }
+// The device's whole state, kept around the flares' own draws: one D3DSBT_ALL block made once and captured again each
+// time. Made and freed at every use it cost 40 to 60 us (about 530 map entries), 0.1 to 0.3 ms a frame in the headset.
+// Made anew when the game has defined another light (a whole block holds the lights defined when it was made).
+DWORD flare_saved_=0;
+DWORD flare_save() {
+    const auto it=blocks_.find(flare_saved_);
+    size_t lights=0; for (const auto &l:lights_) lights+=l.defined;
+    if (it!=blocks_.end() && it->second->lights.size()==lights && SUCCEEDED(CaptureStateBlock(flare_saved_))) return flare_saved_;
+    if (it!=blocks_.end()) DeleteStateBlock(flare_saved_);
+    flare_saved_=0; CreateStateBlock(D3DSBT_ALL,&flare_saved_);
+    return flare_saved_;
+}
+// After its last apply: the references it holds let go, as deleting it did (nothing the game frees is kept alive by it).
+void flare_restored() {
+    const auto it=blocks_.find(flare_saved_); if (it==blocks_.end()) return;
+    auto &b=*it->second;
+    for (auto &t:b.textures) if (t.second) { t.second->Release(); t.second=nullptr; }
+    for (auto &v:b.streams) if (v.second.first) { v.second.first->Release(); v.second.first=nullptr; }
+    if (b.indices) { b.indices->Release(); b.indices=nullptr; }
+}
 void draw_eye_flare(uintptr_t element) {
     using namespace DirectX;
     const auto camera=reinterpret_cast<uintptr_t(__cdecl *)()>(flare_camera_)();
     flush_ui();if (r_.eye_commands) r_.submit();r_.ensure_open();
     const auto saved_target=independent_view_target_;
-    DWORD saved_state=0;CreateStateBlock(D3DSBT_ALL,&saved_state);
+    const DWORD saved_state=flare_save();
     const auto parent=reinterpret_cast<const XMFLOAT4X4 *(__thiscall *)(uintptr_t)>(flare_parent_)(element);
     const auto processor=*reinterpret_cast<const uintptr_t *>(flare_processor_slot_);
     XMFLOAT3 centres[2];stereo_.scenery_eye_centers(camera_view_,centres);
@@ -184,7 +204,7 @@ void draw_eye_flare(uintptr_t element) {
         invalidate_owned_state();
     }
     drawing_flare_=false;flare_answer_=nullptr;independent_view_target_=saved_target;
-    ApplyStateBlock(saved_state);DeleteStateBlock(saved_state);invalidate_owned_state();
+    ApplyStateBlock(saved_state);flare_restored();invalidate_owned_state();
 }
 void draw_eye_flare_tint(uintptr_t camera) {
     flush_ui();if (r_.eye_commands) r_.submit();r_.ensure_open();
@@ -196,7 +216,7 @@ void draw_eye_flare_tint(uintptr_t camera) {
     }
 #endif
     const auto saved_target=independent_view_target_;
-    DWORD saved_state=0;CreateStateBlock(D3DSBT_ALL,&saved_state);
+    const DWORD saved_state=flare_save();
     SetVertexShader(D3DFVF_XYZRHW|D3DFVF_DIFFUSE);SetPixelShader(0);
     SetRenderState(D3DRS_ZENABLE,FALSE);SetRenderState(D3DRS_ZWRITEENABLE,FALSE);SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
     SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);
@@ -220,7 +240,7 @@ void draw_eye_flare_tint(uintptr_t camera) {
         DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex));flush_ui();
     }
     drawing_flare_tint_=false;independent_view_target_=saved_target;
-    ApplyStateBlock(saved_state);DeleteStateBlock(saved_state);invalidate_owned_state();
+    ApplyStateBlock(saved_state);flare_restored();invalidate_owned_state();
 }
 void install_eye_flares(const ClientText &text) {
     if (!cfg_int("native.vr_flare_visibility",1) || (!stereo_.mode && !stereo_.producer.configured()) || r_.glow_root==UINT_MAX) return;

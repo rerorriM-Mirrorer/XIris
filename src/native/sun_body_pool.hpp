@@ -20,7 +20,6 @@
 #include <DirectXMath.h>
 #include <d3d12.h>
 #include <memory>
-#include <unordered_map>
 #include <vector>
 #include <wrl/client.h>
 
@@ -51,6 +50,10 @@ class SunBodyPool {
     void reset_stats() { stats_ = {}; ledger_.reset_stats(); }
     uint32_t used() const { return ledger_.used(); }
     size_t records() const { return ledger_.records(); }
+    // The last frame's slot bodies, in the slot's order: each one's actor and where it stands (an effect's light passes
+    // its own character's body: effect_lights.inl).
+    struct Cast { uintptr_t actor; DirectX::XMFLOAT3 at; };
+    const std::vector<Cast> &cast() const { return cast_; }
 
   private:
     struct Sink;
@@ -58,13 +61,15 @@ class SunBodyPool {
     void drop_pool(Renderer &r);
     uint64_t describe(const SunBodySource &b);   // its topology (0: its parts cannot be read here), its parts into parts_
     uint32_t colour(const SunBodySource &b);     // its colour as rays see it (0xRRGGBB): its textures' averages by their triangles
-    std::unordered_map<const void *, uint32_t> colours_;   // a texture's average, by its image
     Microsoft::WRL::ComPtr<ID3D12Resource> pool_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mirror_;   // under Wine, what the helper opens instead (mirror.hpp)
+    std::vector<bool> rows_;                           // ... and its rows written this frame
     HANDLE handle_ = nullptr;
     uint64_t link_ = 0, serial_ = 0;   // the link it was made for, its serial (0: none)
     bool failed_ = false;              // none for this link: it could not be made, or the helper could not open it
     SunBodyLedger ledger_;
     std::vector<SunBodySource> sources_;   // this frame's, cleared at the cut (nothing of them kept past it)
+    std::vector<Cast> cast_;
     std::vector<SunBodyIn> ins_;
     std::vector<SunBodyPart> parts_;
     std::vector<SunBodyPass> passes_;

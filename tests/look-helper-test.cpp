@@ -10,9 +10,11 @@
 // compared byte for byte with an earlier build's (a change that must leave the picture alone). --whole-look: test 27
 // alone (with --golden, the quick check of the whole look).
 // Usage: look-helper-tests <xiris-helper.exe> [--debug | --gbv] [--nvidia <folder>] [--golden[-write] <folder>]
-//        [--whole-look]
+//        [--whole-look] [--light N (with --owner-child: the light's parts opened at its start, look::Early*)]
 #include "look_link.hpp"
 #include "../src/rtworker/look_open.hpp"
+#include "../src/rtworker/mirror.hpp"
+#include <DirectXPackedVector.h>
 #include <dxgi1_6.h>
 #include <share.h>
 #include <algorithm>
@@ -195,12 +197,13 @@ struct Trips {
     bool generation(uint32_t w, uint32_t h, uint32_t dlss = 0, uint32_t rw = 0, uint32_t rh = 0, uint32_t before = 0) {
         rw = rw ? rw : w, rh = rh ? rh : h;
         look::Generation g{};
-        g.colour_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        g.colour_format = wide ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
         g.render_width = w, g.result_width = rw;
         g.render_height = h, g.result_height = rh;
-        g.result_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g.result_format = wide ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
         g.dlss = dlss;
-        g.before = before | (upscaler == look::UpscalerFsr ? look::GenerationFsr : 0u);
+        g.sun = sun;
+        g.before = before | (upscaler == look::UpscalerFsr ? look::GenerationFsr : 0u) | (wide ? look::GenerationHdr : 0u);
         LookLink::Textures t;
         if (!link.publish(g, t))
             return false;
@@ -211,8 +214,8 @@ struct Trips {
         height = h;
         rwidth = rw;
         rheight = rh;
-        pitch = (w * 4 + 255) & ~255u;
-        rpitch = (rw * 4 + 255) & ~255u;
+        pitch = (w * px() + 255) & ~255u;
+        rpitch = (rw * px() + 255) & ~255u;
         for (unsigned i = 0; i < kRing; ++i) {
             up[i] = buffer(gpu.dev.Get(), D3D12_HEAP_TYPE_UPLOAD, UINT64(pitch) * h);
             down[i] = buffer(gpu.dev.Get(), D3D12_HEAP_TYPE_READBACK, UINT64(rpitch) * rh);
@@ -232,26 +235,34 @@ struct Trips {
         bgra[2] = uint8_t(x ^ y ^ seed);
         bgra[3] = uint8_t(x * 7 + seed * 5);
     }
+    // HDR pictures (`wide`): half floats, red green blue, the pattern's values 0 to 4 (a quarter up to white, the rest above).
+    bool wide = false;
+    unsigned px() const { return wide ? 8u : 4u; }
+    static float bright(uint8_t v) { return v * (4.f / 255.f); }
     // Motion for every pixel of the picture (half floats, in its pixels; zeros as made), written once.
     void motion(uint16_t mx, uint16_t my) {
-        const UINT mp = (width * 4 + 255) & ~255u;
+        const uint16_t v[2] = {mx, my};
+        fill(tex.motion.Get(), DXGI_FORMAT_R16G16_FLOAT, v, 4);
+    }
+    // One value for every pixel of a picture of the drawn size (its pixels `size` bytes each), written once.
+    void fill(ID3D12Resource *into, DXGI_FORMAT format, const void *value, unsigned size) {
+        const UINT mp = (width * size + 255) & ~255u;
         ComPtr<ID3D12Resource> u = buffer(gpu.dev.Get(), D3D12_HEAP_TYPE_UPLOAD, UINT64(mp) * height);
         uint8_t *p = nullptr;
         u->Map(0, nullptr, reinterpret_cast<void **>(&p));
-        const uint16_t v[2] = {mx, my};
         for (uint32_t y = 0; y < height; ++y)
             for (uint32_t x = 0; x < width; ++x)
-                std::memcpy(p + y * mp + x * 4, v, 4);
+                std::memcpy(p + y * mp + x * size, value, size);
         u->Unmap(0, nullptr);
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-        fp.Footprint = {DXGI_FORMAT_R16G16_FLOAT, width, height, 1, mp};
+        fp.Footprint = {format, width, height, 1, mp};
         ID3D12GraphicsCommandList *a = gpu.open();
-        barrier(a, tex.motion.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        barrier(a, into, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_TEXTURE_COPY_LOCATION src{u.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
         src.PlacedFootprint = fp;
-        D3D12_TEXTURE_COPY_LOCATION dst{tex.motion.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        D3D12_TEXTURE_COPY_LOCATION dst{into, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         a->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-        barrier(a, tex.motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        barrier(a, into, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         gpu.wait(gpu.submit());
     }
     // One frame: list A (the pattern into colour in), the hand-off, list B (the result to a readback buffer).
@@ -263,10 +274,17 @@ struct Trips {
         up[i]->Map(0, nullptr, reinterpret_cast<void **>(&p));
         for (uint32_t y = 0; y < height; ++y)
             for (uint32_t x = 0; x < width; ++x)
-                pixel(x, y, seed, p + y * pitch + x * 4);
+                if (wide) {
+                    uint8_t bgra[4];
+                    pixel(x, y, seed, bgra);
+                    uint16_t *h = reinterpret_cast<uint16_t *>(p + y * pitch + x * 8);
+                    for (unsigned k = 0; k < 4; ++k)
+                        h[k] = DirectX::PackedVector::XMConvertFloatToHalf(k < 3 ? bright(bgra[2 - k]) : bgra[3] / 255.f);
+                } else
+                    pixel(x, y, seed, p + y * pitch + x * 4);
         up[i]->Unmap(0, nullptr);
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-        fp.Footprint = {DXGI_FORMAT_B8G8R8A8_UNORM, width, height, 1, pitch};
+        fp.Footprint = {wide ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM, width, height, 1, pitch};
         ID3D12GraphicsCommandList *a = gpu.open();
         barrier(a, tex.colour.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_TEXTURE_COPY_LOCATION src{up[i].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
@@ -284,8 +302,12 @@ struct Trips {
             slot.jitter[1] = halton(seed % 32 + 1, 3) - 0.5f;
         }
         slot.generation = tex.generation;
-        slot.render_width = width, slot.output_width = rwidth;
-        slot.render_height = height, slot.output_height = rheight;
+        if (nr)   // DLSS 5 this frame, at NVIDIA's own starts with skin detail at 0
+            slot.nr = 1, slot.nr_amount = nr_amount, slot.nr_tone = 0.3f, slot.nr_detail = 0.7f, slot.nr_skin = 0.f, slot.nr_look = 0,
+            slot.nr_colours = nr_colours, slot.nr_brighten = slot.nr_darken = nr_limit, slot.nr_keep = nr_keep, slot.nr_characters = 1.f,
+            slot.nr_effects = nr_effects, slot.nr_sky = nr_sky, slot.nr_flags = nr_flags;
+        slot.render_width = width;
+        slot.render_height = height;
         if (between) {   // frame generation this frame, with a still camera: no view turn, a perspective of 60 degrees
             slot.between = between;   // (the made frames a job)
             const float y = 1.f / std::tan(3.14159265f / 6), n = 0.1f, f = 1000.f;
@@ -301,7 +323,7 @@ struct Trips {
         const bool handed = link.usable(tex.generation, why) && link.hand_off(gpu.queue.Get(), slot, gpu.value + 1);
         ID3D12GraphicsCommandList *b = gpu.open();
         barrier(b, tex.result.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        fp.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, rwidth, rheight, 1, rpitch};
+        fp.Footprint = {wide ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, rwidth, rheight, 1, rpitch};
         D3D12_TEXTURE_COPY_LOCATION rsrc{tex.result.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         D3D12_TEXTURE_COPY_LOCATION rdst{down[i].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
         rdst.PlacedFootprint = fp;
@@ -310,7 +332,7 @@ struct Trips {
         frame_value[i] = gpu.submit();
         frame_seed[i] = seed;
         frame_mode[i] = mode;
-        frame_sr[i] = sr;
+        frame_sr[i] = sr || nr;   // (either changes the picture: compared as a changed picture still the input's)
         frame_handed[i] = handed;
         return handed == expect_handed;
     }
@@ -329,8 +351,30 @@ struct Trips {
         const D3D12_RANGE range{0, SIZE_T(rpitch) * rheight};
         down[i]->Map(0, &range, reinterpret_cast<void **>(const_cast<uint8_t **>(&p)));
         bool ok = true;
+        // HDR: the result read as the picture's values (its change on the same 0 to 765 scale as the pattern's bytes), and
+        // the pixels above white counted, in and still out.
+        for (uint32_t y = 0; y < rheight && wide && ok; ++y)
+            for (uint32_t x = 0; x < rwidth && ok; ++x) {
+                uint8_t bgra[4];
+                pixel(x * width / rwidth, y * height / rheight, frame_seed[i], bgra);
+                const uint16_t *h = reinterpret_cast<const uint16_t *>(p + y * rpitch + x * 8);
+                float e = 0, in = 0, out = 0;
+                for (unsigned k = 0; k < 3; ++k) {
+                    const float want = bright(bgra[2 - k]), got = DirectX::PackedVector::XMConvertHalfToFloat(h[k]);
+                    e += std::fabs(got - want) * (255.f / 4.f);
+                    in = (std::max)(in, want), out = (std::max)(out, got);
+                }
+                if (!ngx && e > 1.5f) {
+                    printf("  pixel (%u, %u) of frame %u: off by %.1f of 765\n", x, y, frame_seed[i], e);
+                    ok = false;
+                }
+                changed += e > 6;
+                change += e;
+                bright_in += in > 1.05f;
+                bright_out += in > 1.05f && out > 1.02f;
+            }
         // A result bigger than the picture (DLSS upscaling) is compared with the picture enlarged (nearest).
-        for (uint32_t y = 0; y < rheight && ok; ++y)
+        for (uint32_t y = 0; y < rheight && ok && !wide; ++y)
             for (uint32_t x = 0; x < rwidth && ok; ++x) {
                 uint8_t bgra[4], want[4];
                 pixel(x * width / rwidth, y * height / rheight, frame_seed[i], bgra);
@@ -341,6 +385,7 @@ struct Trips {
                 if (ngx) {
                     const int e = std::abs(int(got[0]) - want[0]) + std::abs(int(got[1]) - want[1]) + std::abs(int(got[2]) - want[2]);
                     changed += e > 6;
+                    ngx_left += e > 6 && x * 2 < rwidth;
                     change += e;
                 } else if (std::memcmp(got, want, 4)) {
                     printf("  pixel (%u, %u) of frame %u: got %u %u %u %u, want %u %u %u %u\n", x, y, frame_seed[i], got[0],
@@ -350,7 +395,7 @@ struct Trips {
             }
         const D3D12_RANGE none{0, 0};
         down[i]->Unmap(0, &none);
-        if (ngx) {
+        if (ngx || wide) {
             const double pixels = double(rwidth) * rheight, mean = change / pixels;
             ngx_changed += changed;
             ngx_mean_max = mean > ngx_mean_max ? mean : ngx_mean_max;
@@ -362,11 +407,20 @@ struct Trips {
         return ok;
     }
     uint32_t upscaler = look::UpscalerDlss;   // the next generation's upscaler (DLSS or FSR)
-    size_t ngx_changed = 0;   // pixels DLSS changed, over the compared frames
+    uint32_t sun = 0;                         // ... with the sun pass's inputs (Generation::sun)
+    size_t ngx_changed = 0;  // pixels DLSS changed, over the compared frames
     double ngx_mean_max = 0;  // the largest mean change of a DLSS frame
     bool ngx_expected = true;
     uint32_t sr = 0, frame_sr[kRing]{};   // DLSS for the next frames
     uint32_t between = 0;                 // frame generation's made frames a job for the next frames (the generation has them)
+    uint32_t nr = 0;                      // DLSS 5 for the next frames (the generation was made for it)
+    uint32_t nr_flags = 1;                // ... its mix: near-white lights kept (1), the compare view (2)
+    float nr_limit = 1e6f, nr_colours = 1.f;   // ... no limit on brighter or darker, its colours whole (the renderer's starts)
+    float nr_effects = 0.5f, nr_sky = 0.5f;    // ... the share of its change the game's effects and the sky take
+    float nr_amount = 1.f;                     // ... how far toward its picture (past 1: past it)
+    float nr_keep = 0.5f;                      // ... how much of our own broad light is kept
+    size_t ngx_left = 0;                  // of ngx_changed, those in the left half of the picture
+    size_t bright_in = 0, bright_out = 0; // (wide) pixels above white in the picture, and of them those still above it after
     // Frame generation's `index`th made frame as it is now (all frames done): its mean colour, 0 to 765 a pixel.
     bool read_between(double &mean, unsigned index = 0) {
         ID3D12Resource *made = tex.made(index);
@@ -435,6 +489,7 @@ bool wait_ready(LookLink &link, double limit_ms) {
 std::wstring g_exe;
 unsigned g_debug = 0;
 std::wstring g_nvidia_dir;
+uint32_t g_light_early = look::EarlyAll;   // --light N: the parts of the light an --owner-child helper opens at its start
 // AMD's DLLs beside the helper under test (scripts\Build.ps1 copies them there from AMD's SDK): the FSR test runs.
 bool fsr_beside_helper() {
     const size_t slash = g_exe.find_last_of(L"\\/");
@@ -533,6 +588,7 @@ int owner_child() {
         return 10;
     LookLink link;
     gpu.link = &link;
+    link.light_early(g_light_early);
     if (!link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, 0) || !wait_ready(link, 15000))
         return 11;
     printf("helper %lu\n", link.pid());
@@ -772,7 +828,13 @@ struct Casters {
         handles.push_back(h);
         return true;
     }
-    bool buffer(uint32_t serial, const void *data, UINT64 bytes) {
+    // `texture`: shared as the renderer shares a shape under Wine (mirror.hpp: an R32_UINT texture holding its bytes row
+    // after row), which the helper copies into a buffer of its own.
+    bool buffer(uint32_t serial, const void *data, UINT64 bytes, bool texture = false) {
+        uint32_t w = 0, h = 0;
+        if (texture)
+            xi12::mirror::size(bytes, w, h);
+        const UINT64 staged = texture ? UINT64(w) * 4 * h : bytes;
         D3D12_RESOURCE_DESC d{};
         d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
         d.Width = bytes;
@@ -783,8 +845,9 @@ struct Casters {
         ComPtr<ID3D12Resource> shared;
         ComPtr<ID3D12Fence> ready;
         wchar_t name[128];
-        if (FAILED(gpu.dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                    IID_PPV_ARGS(&shared))) ||
+        if ((texture ? FAILED(xi12::mirror::make(gpu.dev.Get(), w, h, D3D12_RESOURCE_STATE_COPY_DEST, IID_PPV_ARGS(&shared)))
+                     : FAILED(gpu.dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                               nullptr, IID_PPV_ARGS(&shared)))) ||
             FAILED(gpu.dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&ready))))
             return false;
         xi12::rt::asset_name(name, GetCurrentProcessId(), serial, L'b');
@@ -793,13 +856,17 @@ struct Casters {
         xi12::rt::asset_name(name, GetCurrentProcessId(), serial, L'f');
         if (!share(ready.Get(), name))
             return false;
-        ComPtr<ID3D12Resource> up = ::buffer(gpu.dev.Get(), D3D12_HEAP_TYPE_UPLOAD, bytes);
+        ComPtr<ID3D12Resource> up = ::buffer(gpu.dev.Get(), D3D12_HEAP_TYPE_UPLOAD, staged);
         uint8_t *p = nullptr;
         up->Map(0, nullptr, reinterpret_cast<void **>(&p));
+        std::memset(p, 0, size_t(staged));
         std::memcpy(p, data, size_t(bytes));
         up->Unmap(0, nullptr);
         ID3D12GraphicsCommandList *l = gpu.open();
-        l->CopyBufferRegion(shared.Get(), 0, up.Get(), 0, bytes);
+        if (texture)
+            xi12::mirror::copy(l, shared.Get(), up.Get(), 0, 0, h, true);
+        else
+            l->CopyBufferRegion(shared.Get(), 0, up.Get(), 0, bytes);
         barrier(l, shared.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         gpu.wait(gpu.submit());
         return SUCCEEDED(gpu.queue->Signal(ready.Get(), 1));
@@ -817,9 +884,9 @@ struct Casters {
     // An opaque shape of one part (`vertices` vertices from its buffer's start, `indices` indices at `index_at`), sent
     // and built; `flags`: its part's (rt::Geometry: the colour bounce light sees from bit 8).
     bool shape(uint32_t serial, const void *data, UINT64 bytes, uint32_t vertices, uint32_t index_at, uint32_t indices,
-               uint32_t flags = 0) {
+               uint32_t flags = 0, bool texture = false) {
         const LONG built_before = read(ring->assets_built);
-        if (!buffer(serial, data, bytes) || !slot([&](xi12::rt::AssetSlot &a) {
+        if (!buffer(serial, data, bytes, texture) || !slot([&](xi12::rt::AssetSlot &a) {
                 a.serial = serial, a.geometry_count = 1, a.pose_count = 1, a.epoch = 1;
                 a.geometry[0] = {0, vertices, uint32_t(sizeof(Vertex)), index_at, indices, flags, 0, 0, 0, xi12::rt::no_texture};
             }))
@@ -874,7 +941,7 @@ struct Casters {
                 slot = &c;
         if (!slot)
             return false;
-        slot->count = uint32_t(placements.size()), slot->missing = slot->overflow = 0, slot->epoch = 1, slot->frame = number;
+        slot->count = uint32_t(placements.size()), slot->epoch = 1, slot->frame = number;
         D3D12_SAMPLER_DESC sampler{};
         sampler.MipLODBias = bias;
         static_assert(sizeof sampler == sizeof slot->sampler);
@@ -1068,8 +1135,8 @@ bool sun_frame(Gpu &gpu, LookLink &link, const LookLink::Textures &t, bool sun, 
     if (ngx)   // DLSS, with the shift below
         slot.sr = 1;
     slot.generation = t.generation;
-    slot.render_width = slot.output_width = kSunSize;
-    slot.render_height = slot.output_height = kSunSize;
+    slot.render_width = kSunSize;
+    slot.render_height = kSunSize;
     slot.motion_valid = 1;
     std::memcpy(slot.view, kView, sizeof kView);
     const float p33 = kFar / (kNear - kFar), p43 = kNear * kFar / (kNear - kFar);
@@ -1705,6 +1772,16 @@ void sun_test(Gpu &gpu) {
         const float v = sun_block(x, y) ? 2.f : sun_wall_depth();
         std::memcpy(px, &v, 4);
     });
+    // 12 again, as under Wine: the square shared as the renderer shares a shape there (a texture, mirror.hpp), which the
+    // helper copies into a buffer of its own before the build. The same shadow exactly.
+    wrong = ~0u;
+    dark = 0;
+    if (sender.shape(107, &square, sizeof square, 4, uint32_t(offsetof(Square, i)), 6, 0, true) && sender.frame(54, {placed(107)}) &&
+        sun_frame(gpu, link, t, true, px, 1.f, 54) && counted(frame_rays, frame_candidates))
+        wrong = sun_wrong(px, 0, 150, &dark);
+    printf("sun under Wine: the square shared as a texture, %u pixels in shadow, %u wrong; %llu rays\n", dark, wrong,
+           static_cast<unsigned long long>(frame_rays));
+    check(!wrong && dark == shadowed && frame_rays == kTraced, "sun under Wine: a shape shared as a texture casts exactly as from a buffer");
     constexpr uint64_t kPool = 77;
     constexpr UINT64 kPoolBytes = 8u << 20;   // (room for a crowd of 128 bodies of 3 000 triangles)
     ComPtr<ID3D12Resource> pool;
@@ -1721,25 +1798,26 @@ void sun_test(Gpu &gpu) {
               "bodies: the pool made and shared");
     }
     // Into the pool at `at`, on our queue (the pool common before and after, as the helper takes it).
-    const auto pool_write = [&](UINT64 at, const void *data, UINT64 bytes) {
+    const auto pool_write = [&](UINT64 at, const void *data, UINT64 bytes, ID3D12Resource *into = nullptr) {
+        into = into ? into : pool.Get();
         ComPtr<ID3D12Resource> up = buffer(gpu.dev.Get(), D3D12_HEAP_TYPE_UPLOAD, bytes);
         uint8_t *p = nullptr;
         up->Map(0, nullptr, reinterpret_cast<void **>(&p));
         std::memcpy(p, data, size_t(bytes));
         up->Unmap(0, nullptr);
         ID3D12GraphicsCommandList *l = gpu.open();
-        barrier(l, pool.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        l->CopyBufferRegion(pool.Get(), at, up.Get(), 0, bytes);
-        barrier(l, pool.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        barrier(l, into, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        l->CopyBufferRegion(into, at, up.Get(), 0, bytes);
+        barrier(l, into, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         gpu.wait(gpu.submit());
     };
     // The square of test 12 as a body at view z = `z`, moved `dx` along x: its four positions at `at` (12 bytes each).
-    const auto body_square = [&](UINT64 at, float dx, float z) {
+    const auto body_square = [&](UINT64 at, float dx, float z, ID3D12Resource *into = nullptr) {
         float p[4][3];
         const float corner[4][2] = {{kX0, kY0}, {kX1, kY0}, {kX1, kY1}, {kX0, kY1}};
         for (unsigned k = 0; k < 4; ++k)
             world(corner[k][0] + dx, corner[k][1], z, p[k]);
-        pool_write(at, p, sizeof p);
+        pool_write(at, p, sizeof p, into);
     };
     constexpr uint32_t kSquare = 0, kSquareList = 4096, kOther = 8192, kOtherList = 12288;
     pool_write(kSquareList, square.i, sizeof square.i);
@@ -1776,6 +1854,56 @@ void sun_test(Gpu &gpu) {
            wrong, static_cast<unsigned long long>(frame_rays), static_cast<unsigned long long>(frame_body_rays));
     check(!wrong && dark == shadowed && frame_rays == kTraced && frame_body_rays == kTraced,
           "bodies: a body's shadow on the wall exactly, with no scenery");
+    // The same, as under Wine: the pool shared as the renderer shares it there (mirror.hpp: a texture the pool's rows are
+    // copied into before each hand-off, which the helper copies into a buffer of its own at each job's start). The same
+    // shadow exactly, and the next frame, moved, it follows; then the helper takes the first pool back.
+    {
+        constexpr uint64_t kMirrored = 78;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        d.Width = kPoolBytes;
+        d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+        d.SampleDesc.Count = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        uint32_t w = 0, h = 0;
+        xi12::mirror::size(kPoolBytes, w, h);
+        ComPtr<ID3D12Resource> source, mirrored;
+        look::object_name(name, link.mapping(), L"bodies", kMirrored);
+        check(SUCCEEDED(gpu.dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                         IID_PPV_ARGS(&source))) &&
+                  SUCCEEDED(xi12::mirror::make(gpu.dev.Get(), w, h, D3D12_RESOURCE_STATE_COMMON, IID_PPV_ARGS(&mirrored))) &&
+                  sender.share(mirrored.Get(), name),
+              "bodies under Wine: the pool and its texture made, the texture shared");
+        const auto mirror_pool = [&] {   // every row (the renderer copies only the rows it wrote)
+            std::vector<bool> rows(h, true);
+            ID3D12GraphicsCommandList *l = gpu.open();
+            barrier(l, mirrored.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            xi12::mirror::copy_rows(l, mirrored.Get(), source.Get(), rows, true);
+            barrier(l, mirrored.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+            gpu.wait(gpu.submit());
+        };
+        pool_write(kSquareList, square.i, sizeof square.i, source.Get());
+        body_square(kSquare, 0, -5, source.Get());
+        mirror_pool();
+        unsigned moved_wrong = ~0u, moved_dark = 0;
+        uint64_t moved_body_rays = 0;
+        wrong = ~0u;
+        dark = 0;
+        if (sun_frame(gpu, link, t, true, px, 1.f, 60, kToLight, kShift, kMirrored, {body(kSquare, kSquareList, 255)}) &&
+            counted_bodies(frame_rays, frame_body_rays))
+            wrong = sun_wrong(px, 0, 150, &dark);
+        body_square(kSquare, kPoseShift, -5, source.Get());
+        mirror_pool();
+        if (sun_frame(gpu, link, t, true, px, 1.f, 60, kToLight, kShift, kMirrored, {body(kSquare, kSquareList, 255)}) &&
+            counted_bodies(frame_rays, moved_body_rays))
+            moved_wrong = sun_wrong(px, kPoseShift, 150, &moved_dark);
+        printf("bodies under Wine: the pool shared as a texture, %u pixels in shadow, %u wrong, %llu bodies' rays; moved, %u, %u wrong, "
+               "%llu\n", dark, wrong, static_cast<unsigned long long>(frame_body_rays), moved_dark, moved_wrong,
+               static_cast<unsigned long long>(moved_body_rays));
+        check(!wrong && dark == shadowed && frame_body_rays == kTraced && !moved_wrong && moved_dark == in_shadow[1] &&
+                  moved_body_rays == kTraced,
+              "bodies under Wine: a pool shared as a texture casts exactly as from a buffer, and follows a move");
+    }
     // The next frame the body moved (its positions rewritten in its block): the shadow follows exactly, the old place lit.
     body_square(kSquare, kPoseShift, -5);
     wrong = ~0u;
@@ -3251,8 +3379,8 @@ void sun_test(Gpu &gpu) {
             look::Slot slot{};
             slot.mode = look::ModeCopy;
             slot.generation = bt.generation;
-            slot.render_width = slot.output_width = kBigW;
-            slot.render_height = slot.output_height = kBigH;
+            slot.render_width = kBigW;
+            slot.render_height = kBigH;
             slot.motion_valid = 1;
             std::memcpy(slot.view, kView, sizeof kView);
             const float p33 = kFar / (kNear - kFar), p43 = kNear * kFar / (kNear - kFar);
@@ -3359,9 +3487,8 @@ void sun_test(Gpu &gpu) {
 // up (the sky above it), a floor 3 units down, test 12's square, a block against the wall, a post near the camera, a
 // cut-out with a clear half, a body; a patch of the wall marked (a character's pixels); six lamps with a width, two
 // behind the square, one at the marked patch. On: soft edges (0.53 degrees), soft lamp shadows, contact shading
-// (strength 1, radius 2.5), light shafts at 50 %, the bodies, the light meters (spacing 1) and eyes that adapt. Their
-// factor follows the clock, so after a dark start the bright picture holds it at its top, exactly 2, the same in every
-// run. Each case's two results and the meters' two pictures after 40 jobs are reference pictures (--golden), and each
+// (strength 1, radius 2.5), light shafts at 50 %, the bodies and the light meters (spacing 1), after a dark start. Each
+// case's two results and the meters' two pictures after 40 jobs are reference pictures (--golden), and each
 // feature is shown to change them, so a match cannot hold by default. With --nvidia, the same start and 8 frames
 // through DLAA for both eyes, each frame its own shift.
 constexpr uint32_t kLookW = 640, kLookH = 480;
@@ -3440,14 +3567,17 @@ LookQuad look_quad(const float (&p)[4][3]) {
 // One case of test 27: what its slot has on.
 struct LookOn {
     const char *name;
-    bool sun = true, soft = true, lamps = true, lamp_soft = true, balls = false, ao = true, ao_view = false, shafts = true, eye = true,
+    bool sun = true, soft = true, lamps = true, lamp_soft = true, balls = false, ao = true, ao_view = false, shafts = true,
          bodies = true;
     uint32_t view = 0;   // Slot::sun_view
 };
 void whole_look_test(Gpu &gpu) {
     LookLink link;
     gpu.link = &link;
+    if (g_nvidia_dir.empty())   // (as a PC without Ray Reconstruction's DLL: path tracing that cannot start, at the end)
+        SetEnvironmentVariableW(L"XI12_NO_RR", L"1");
     check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, g_nvidia_dir) && wait_ready(link, 15000), "whole look: helper Ready");
+    SetEnvironmentVariableW(L"XI12_NO_RR", nullptr);
     long state = 0;
     unsigned result = 0, casters = 0, assets = 0;
     for (const double t0 = now_ms(); now_ms() - t0 < 5000 && !state; Sleep(5)) {
@@ -3559,8 +3689,8 @@ void whole_look_test(Gpu &gpu) {
         look::Slot s{};
         s.mode = look::ModeCopy;
         s.generation = generation;
-        s.render_width = s.output_width = kLookW;
-        s.render_height = s.output_height = kLookH;
+        s.render_width = kLookW;
+        s.render_height = kLookH;
         s.sr = sr, s.reset = reset ? 1 : 0;
         s.motion_valid = 1;
         float view[2][16], projection[16]{};
@@ -3597,9 +3727,8 @@ void whole_look_test(Gpu &gpu) {
         const float sun_colour[3] = {0.9f, 0.85f, 0.75f}, sky[3] = {0.25f, 0.3f, 0.4f}, shaft[3] = {0.9f, 0.85f, 0.7f};
         std::memcpy(s.bounce_sun, sun_colour, sizeof s.bounce_sun);
         std::memcpy(s.bounce_sky, sky, sizeof s.bounce_sky);
-        s.bounce_back = 0.6f, s.bounce_colour = 1, s.bounce_speed = 1, s.bounce_fill = 1, s.bounce_fill_edge = 0.3f;
+        s.bounce_back = 0.6f, s.bounce_colour = 1, s.bounce_fill = 1, s.bounce_fill_edge = 0.3f;
         s.bounce_middle[0] = middle[0], s.bounce_middle[1] = middle[1], s.bounce_middle[2] = middle[2], s.bounce_middle[3] = -1;
-        s.eye = on.eye, s.eye_strength = 1, s.eye_speed = 20;
         s.sun_soft = on.soft ? 0.53f : 0.f;
         s.lamp_count = 6, s.lamp_gain = 1, s.lamp_direct = on.lamps ? 1.f : 0.f, s.lamp_marked = 1;
         s.ao_strength = on.ao ? 1.f : 0.f, s.ao_radius = 2.5f, s.ao_view = on.ao_view;
@@ -3661,23 +3790,21 @@ void whole_look_test(Gpu &gpu) {
             read_back(gpu, (e ? *t.right : t).result.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, kLookW, 0, kLookH, 4, out[e]);
         return true;
     };
-    const auto generation = [&](uint32_t dlss, LookLink::Textures &t) {
+    const auto generation = [&](uint32_t dlss, LookLink::Textures &t, uint32_t before = 0) {
         look::Generation g{};
         g.colour_format = DXGI_FORMAT_B8G8R8A8_UNORM;
         g.render_width = g.result_width = kLookW;
         g.render_height = g.result_height = kLookH;
         g.result_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        g.sun = 1, g.views = 2, g.dlss = dlss;
+        g.sun = 1, g.views = 2, g.dlss = dlss, g.before = before;
         const char *why = nullptr;
         bool made = link.publish(g, t) && t.right && t.sun_lamps && t.right->sun_lamps;
         for (const double t0 = now_ms(); made && now_ms() - t0 < 15000 && !link.usable(t.generation, why); Sleep(1))
             link.poll();
         return made && link.usable(t.generation, why);
     };
-    // The start every run shares, on pictures uploaded dark: the eye on (its measures come back four jobs late), then off
-    // for one job (it starts afresh) and on again; then the bright picture, the first jobs 30 ms apart, so the eye's
-    // quick half has caught up with it while the slow eye is still near the dark: the factor at its top. `frame_shift(n)`:
-    // job n's shifts (with DLSS each job's own, its pictures uploaded for it).
+    // The start every run shares: 8 jobs on pictures uploaded dark without the sun, then the bright picture, those jobs
+    // 30 ms apart. `frame_shift(n)`: job n's shifts (with DLSS each job's own, its pictures uploaded for it).
     const LookOn all{"everything"};
     LookOn dark = all;
     dark.sun = false;
@@ -3688,8 +3815,7 @@ void whole_look_test(Gpu &gpu) {
             frame_shift(n, shift);
             if (k == 8 || sr)
                 upload(t, shift, k < 8 ? 0.07f : 1.f);
-            LookOn on = k < 8 ? dark : all;
-            on.eye = k != 5;
+            const LookOn &on = k < 8 ? dark : all;
             if (k >= 8)
                 Sleep(30);
             ok = job(t, slot_of(on, 2, shift, t.generation, sr, n == 0 && sr)) && ok;
@@ -3744,9 +3870,8 @@ void whole_look_test(Gpu &gpu) {
            100.0 * double(lit[0]) / double(texels[0]), static_cast<unsigned long long>(lit[1]), static_cast<unsigned long long>(texels[1]),
            100.0 * double(lit[1]) / double(texels[1]));
     check(lit[0] * 4 > texels[0] && lit[1] * 4 > texels[1], "whole look: the light meters change their two pictures from the emptied ones");
-    // The cases, each one job: everything, then each feature off or in its other form, the eye's cases before the views
-    // (which, like the eye off, start it afresh).
-    std::vector<LookOn> cases(13, all);
+    // The cases, each one job: everything, then each feature off or in its other form, then the views.
+    std::vector<LookOn> cases(12, all);
     cases[1].name = "lamps-hard", cases[1].lamp_soft = false;
     cases[2].name = "lamp-balls", cases[2].balls = true;
     cases[3].name = "ao-view", cases[3].ao_view = true;
@@ -3755,9 +3880,8 @@ void whole_look_test(Gpu &gpu) {
     cases[6].name = "shafts-off", cases[6].shafts = false;
     cases[7].name = "lamps-off", cases[7].lamps = false;
     cases[8].name = "bodies-off", cases[8].bodies = false;
-    cases[9].name = "eyes-off", cases[9].eye = false;
     for (uint32_t v = 1; v <= 3; ++v)
-        cases[9 + v].name = v == 1 ? "sun-view-1" : v == 2 ? "sun-view-2" : "sun-view-3", cases[9 + v].view = v;
+        cases[8 + v].name = v == 1 ? "sun-view-1" : v == 2 ? "sun-view-2" : "sun-view-3", cases[8 + v].view = v;
     std::vector<std::vector<uint8_t>> pictures[2];
     for (const LookOn &c : cases) {
         ok = job(t, slot_of(c, 2, shift, t.generation, 0, false)) && ok;
@@ -3778,24 +3902,19 @@ void whole_look_test(Gpu &gpu) {
     const unsigned eyes = apart(pictures[0][0], pictures[1][0]);
     printf("whole look: the two eyes' pictures of everything differ in %u of %u pixels\n", eyes, kLookW * kLookH);
     check(eyes > 1000 && eyes != ~0u, "whole look: the two eyes see different pictures (two cameras)");
-    const char *covers[13] = {nullptr, "soft lamp shadows (hard lamps)", "lamp balls", "contact shading's check view", "soft sun edges (off)",
-                              "contact shading (off)", "light shafts (off)", "lamps (off)", "the bodies (off)", "eyes that adapt (off)",
+    const char *covers[12] = {nullptr, "soft lamp shadows (hard lamps)", "lamp balls", "contact shading's check view", "soft sun edges (off)",
+                              "contact shading (off)", "light shafts (off)", "lamps (off)", "the bodies (off)",
                               "the sun check view (sun view 1)", "sun only (sun view 2)", "no sun (sun view 3)"};
     for (unsigned k = 1; k < cases.size(); ++k) {
         const unsigned left = apart(pictures[0][k], pictures[0][0]), right = apart(pictures[1][k], pictures[1][0]);
         printf("whole look: %s: %u and %u pixels differ from everything's (left, right eye)\n", cases[k].name, left, right);
         check(left > 0 && right > 0 && left != ~0u && right != ~0u, (std::string("whole look: the case changes the picture: ") + covers[k]).c_str());
     }
-    // The eye's factor exactly 2 in every case before it was switched off: everything's picture is twice the eye-off one's
-    // (and white past the top), alpha alone untouched.
-    unsigned not_twice = 0;
-    for (unsigned e = 0; e < 2; ++e)
-        for (size_t i = 0; i < pictures[e][0].size(); ++i) {
-            const unsigned off = pictures[e][9][i], on = pictures[e][0][i];
-            not_twice += i % 4 == 3 ? on != off : on != (std::min)(255u, 2 * off);
-        }
-    printf("whole look: with the eyes adapting, %u bytes are not twice the picture's without (the factor held at 2)\n", not_twice);
-    check(!not_twice, "whole look: the eyes' factor is exactly 2 (held at its top by the dark start)");
+    const auto halton = [](uint32_t i, uint32_t b) { float f = 1, r = 0; for (; i; i /= b) { f /= float(b); r += f * float(i % b); } return r; };
+    const auto halton_shift = [&](unsigned j, float (&s)[2][2]) {
+        for (unsigned e = 0; e < 2; ++e)
+            s[e][0] = halton(j % 32 + 1 + 3 * e, 2) - 0.5f, s[e][1] = halton(j % 32 + 1 + 3 * e, 3) - 0.5f;
+    };
     // With --nvidia: the same start through DLAA for both eyes (each job its own Halton (2, 3) shift, the right eye's a
     // little further along it), then 8 frames of everything, each a pair of reference pictures.
     if (!g_nvidia_dir.empty()) {
@@ -3806,11 +3925,6 @@ void whole_look_test(Gpu &gpu) {
         link.sr_status(sr_state, code);
         check(dlaa && sr_state == look::PartReady, "whole look + dlaa: two eyes' pictures with DLAA made and acknowledged");
         if (dlaa) {
-            const auto halton = [](uint32_t i, uint32_t b) { float f = 1, r = 0; for (; i; i /= b) { f /= float(b); r += f * float(i % b); } return r; };
-            const auto halton_shift = [&](unsigned j, float (&s)[2][2]) {
-                for (unsigned e = 0; e < 2; ++e)
-                    s[e][0] = halton(j % 32 + 1 + 3 * e, 2) - 0.5f, s[e][1] = halton(j % 32 + 1 + 3 * e, 3) - 0.5f;
-            };
             unsigned j = 0;
             bool fine = start(d, 1, halton_shift, j);
             unsigned changed = 0, eyes_apart = 0;
@@ -3826,27 +3940,83 @@ void whole_look_test(Gpu &gpu) {
                     changed += apart(out[e], pictures[e][0]);
                 }
             }
-            // Then 4 frames with the eyes not adapting (the usual look): DLAA's picture is then the result itself (the
-            // direct path), against the reference's final copy of it.
-            LookOn still = all;
-            still.eye = false;
+            // Then 4 frames more: DLAA's picture is the result itself (the direct path), against the reference's final
+            // copy of it.
             for (unsigned f = 0; f < 4; ++f, ++j) {
                 halton_shift(j, shift);
                 upload(d, shift, 1.f);
-                fine = job(d, slot_of(still, 2, shift, d.generation, 1, false)) && fine;
+                fine = job(d, slot_of(all, 2, shift, d.generation, 1, false)) && fine;
                 for (unsigned e = 0; e < 2; ++e) {
                     char name[48];
                     snprintf(name, sizeof name, "look-dlaa-still-%u-%s.rgba", f, e ? "right" : "left");
                     Golden(std::wstring(name, name + std::strlen(name)), 4, kLookW).add(out[e].data(), out[e].size());
-                    changed += apart(out[e], pictures[e][9]);
+                    changed += apart(out[e], pictures[e][0]);
                 }
             }
             link.sr_status(sr_state, code);
-            printf("whole look + dlaa: 8 frames through DLAA and 4 without the eyes adapting, %u pixels apart from the pictures "
+            printf("whole look + dlaa: 8 frames through DLAA and 4 more, %u pixels apart from the pictures "
                    "without it, the eyes %u apart\n", changed, eyes_apart);
             check(fine && changed > 0 && eyes_apart > 0 && sr_state == look::PartReady, "whole look + dlaa: DLAA ran on both eyes in every frame");
         }
     }
+    // Path tracing: Ray Reconstruction's picture (--nvidia), or FSR's after our
+    // own grain remover (AMD's DLLs beside the helper), is the result itself, with no final copy of it (the direct path).
+    // Eight frames: four with the colour as the picture before effects (look::TracedBefore unset, "before" never
+    // written), four with an effect over a darker "before". Path tracing lays the effect over its own light, so those
+    // four are brighter; today's light never reads "before". Ray Reconstruction's are reference pictures (the same from
+    // run to run, so a helper that copied its picture and one that does not must agree to the byte); FSR's after our
+    // grain remover are not (they differ by a few thousand bytes from one run of the same helper to the next).
+    const auto traced = [&](const char *name, uint32_t before) {
+        LookLink::Textures d;
+        const bool made = generation(look::SrDlaa, d, before) && d.before && d.right->before;
+        check(made, (std::string(name) + ": two eyes' pictures for path tracing acknowledged").c_str());
+        if (!made)
+            return;
+        const LookOn &still = all;
+        bool fine = true;
+        uint64_t bright[2] = {};
+        for (unsigned f = 0; f < 8; ++f) {
+            halton_shift(f, shift);
+            upload(d, shift, 1.f);
+            for (unsigned e = 0; f >= 4 && e < 2; ++e) {
+                LookRaster r;
+                look_raster(e, shift[e], 0.6f, r);
+                upload_pixels(gpu, (e ? *d.right : d).before.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, kLookW, kLookH, r.colour.data());
+            }
+            look::Slot s = slot_of(still, 2, shift, d.generation, 1, f == 0);
+            s.traced = 1, s.traced_flags = f >= 4 ? uint32_t(look::TracedBefore) : 0u;
+            s.traced_set[look::TracedBounce] = 1, s.traced_set[look::TracedBounces] = 1;
+            fine = job(d, s) && fine;
+            for (unsigned e = 0; e < 2; ++e) {
+                char file[64];
+                snprintf(file, sizeof file, "look-%s-%u-%s.rgba", name, f, e ? "right" : "left");
+                if (!(before & look::GenerationFsr))
+                    Golden(std::wstring(file, file + std::strlen(file)), 4, kLookW).add(out[e].data(), out[e].size());
+                for (size_t i = 0; i < out[e].size(); ++i)
+                    bright[f / 4] += i % 4 == 3 ? 0u : out[e][i];
+            }
+        }
+        printf("%s: 8 frames straight into the result; the four with an effect over a darker \"before\" are %.1f %% brighter\n", name,
+               bright[0] ? 100.0 * (double(bright[1]) / double(bright[0]) - 1) : 0.0);
+        check(fine && bright[1] > bright[0] + bright[0] / 20,
+              (std::string(name) + ": path tracing ran in every frame (the effect laid over its light)").c_str());
+    };
+    // Path tracing that cannot start: without --nvidia the helper runs as without Ray Reconstruction's DLL (XI12_NO_RR=1;
+    // NVIDIA's driver can hold a copy of its own). It says so, and the renderer reads it (it went unread: the panel said
+    // path tracing was on).
+    if (g_nvidia_dir.empty()) {
+        LookLink::Textures d;
+        check(generation(look::SrDlaa, d, 1 | 2) && d.before, "path tracing without Ray Reconstruction: pictures acknowledged");
+        long traced_state = look::PartOff;
+        unsigned traced_code = 0;
+        link.traced_status(traced_state, traced_code);
+        printf("path tracing without Ray Reconstruction: state %ld, code 0x%08X\n", traced_state, traced_code);
+        check(traced_state == look::PartFailed, "path tracing without Ray Reconstruction: the renderer reads that it could not start");
+    }
+    if (!g_nvidia_dir.empty())
+        traced("traced", 1 | 2);
+    if (fsr_beside_helper())
+        traced("traced-fsr", 1 | 2 | look::GenerationFsr);
     gpu.wait(gpu.value);
     link.poll();
     link.stop();
@@ -3912,6 +4082,8 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (!wcscmp(argv[i], L"--whole-look"))
             g_whole_look = true;
+        if (!wcscmp(argv[i], L"--light") && i + 1 < argc)
+            g_light_early = uint32_t(wcstoul(argv[++i], nullptr, 10));
         if (!wcscmp(argv[i], L"--owner-child"))
             return owner_child();
     }
@@ -3946,10 +4118,9 @@ int wmain(int argc, wchar_t **argv) {
     gpu.link = &link;
 
     // 0b. Opening by name the way the helper does under Wine, where OpenSharedHandleByName is missing (look_open.hpp: gdi32's
-    // D3DKMT calls, which Windows has too): a named fence opens as the same fence, a named buffer as the same buffer.
+    // D3DKMT calls, which Windows has too): a named buffer opens as the same buffer.
     {
-        wchar_t fence_name[64], buffer_name[64];
-        swprintf_s(fence_name, L"XI12-OPEN-%lu-fence", GetCurrentProcessId());
+        wchar_t buffer_name[64];
         swprintf_s(buffer_name, L"XI12-OPEN-%lu-buffer", GetCurrentProcessId());
         D3D12_RESOURCE_DESC d{};
         d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -3958,26 +4129,69 @@ int wmain(int argc, wchar_t **argv) {
         d.SampleDesc.Count = 1;
         d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
-        ComPtr<ID3D12Fence> fence, fence_again;
         ComPtr<ID3D12Resource> shared, shared_again;
-        HANDLE made[2]{}, opened[2]{};
-        const bool built = SUCCEEDED(gpu.dev->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence))) &&
-                           SUCCEEDED(gpu.dev->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, fence_name, &made[0])) &&
-                           SUCCEEDED(gpu.dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON,
+        HANDLE made = nullptr, opened = nullptr;
+        const bool built = SUCCEEDED(gpu.dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON,
                                                                       nullptr, IID_PPV_ARGS(&shared))) &&
-                           SUCCEEDED(gpu.dev->CreateSharedHandle(shared.Get(), nullptr, GENERIC_ALL, buffer_name, &made[1]));
-        const bool fence_open = built && SUCCEEDED(look::open_kmt_name(fence_name, true, &opened[0])) &&
-                                SUCCEEDED(gpu.dev->OpenSharedHandle(opened[0], IID_PPV_ARGS(&fence_again))) &&
-                                SUCCEEDED(fence->Signal(7)) && fence_again->GetCompletedValue() == 7;
-        const bool buffer_open = built && SUCCEEDED(look::open_kmt_name(buffer_name, false, &opened[1])) &&
-                                 SUCCEEDED(gpu.dev->OpenSharedHandle(opened[1], IID_PPV_ARGS(&shared_again))) &&
+                           SUCCEEDED(gpu.dev->CreateSharedHandle(shared.Get(), nullptr, GENERIC_ALL, buffer_name, &made));
+        const bool buffer_open = built && SUCCEEDED(look::open_kmt_name(buffer_name, &opened)) &&
+                                 SUCCEEDED(gpu.dev->OpenSharedHandle(opened, IID_PPV_ARGS(&shared_again))) &&
                                  shared_again->GetDesc().Width == 4096;
-        for (HANDLE h : {made[0], made[1], opened[0], opened[1]})
+        for (HANDLE h : {made, opened})
             if (h)
                 CloseHandle(h);
-        check(built, "by name, Wine's way: a named shared fence and buffer");
-        check(fence_open, "by name, Wine's way: the fence opens as the same fence");
+        check(built, "by name, Wine's way: a named shared buffer");
         check(buffer_open, "by name, Wine's way: the buffer opens");
+    }
+
+    // 0c. A graphics DLL that cannot load (#8): a copy of the helper in a folder of its own, beside a d3d12.dll that is not a
+    // DLL, ends with look::exit_dll_missing, and its log (beside it) names the DLL and the copy the loader tried. Linked to
+    // load at start, the helper never ran a line and Windows ended it with 0xC000007B.
+    {
+        wchar_t temp[MAX_PATH], dir[MAX_PATH];
+        GetTempPathW(MAX_PATH, temp);
+        swprintf_s(dir, L"%lsxiris-dll-test-%lu", temp, GetCurrentProcessId());
+        CreateDirectoryW(dir, nullptr);
+        const std::wstring exe = std::wstring(dir) + L"\\xiris-helper.exe", dll = std::wstring(dir) + L"\\d3d12.dll",
+                           log = std::wstring(dir) + L"\\xiris-helper.log";
+        bool ready = CopyFileW(g_exe.c_str(), exe.c_str(), FALSE);
+        if (FILE *f = _wfopen(dll.c_str(), L"wb")) {
+            fputs("not a DLL", f);
+            fclose(f);
+        } else {
+            ready = false;
+        }
+        DWORD code = 0;
+        if (ready) {
+            std::wstring command = L"\"" + exe + L"\" Local\\XI12-NO-BLOCK";
+            STARTUPINFOW si{sizeof si};
+            PROCESS_INFORMATION pi{};
+            // Windows' default error mode, not this test's: the helper itself must keep the "Bad Image" box away.
+            if (CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_DEFAULT_ERROR_MODE,
+                               nullptr, dir, &si, &pi)) {
+                if (WaitForSingleObject(pi.hProcess, 30000) != WAIT_OBJECT_0)
+                    TerminateProcess(pi.hProcess, 1);
+                GetExitCodeProcess(pi.hProcess, &code);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+        std::string text;
+        if (FILE *f = _wfopen(log.c_str(), L"rb")) {
+            char part[4096];
+            for (size_t n; (n = fread(part, 1, sizeof part, f)) > 0;)
+                text.append(part, n);
+            fclose(f);
+        }
+        if (code != look::exit_dll_missing)
+            printf("  the helper beside a broken d3d12.dll ended with exit code 0x%08lX\n", code);
+        check(ready && code == look::exit_dll_missing, "a d3d12.dll that is not a DLL: the helper ends with exit code 6");
+        check(text.find("start: d3d12.dll could not be loaded (error 193)") != std::string::npos &&
+                  text.find("\\d3d12.dll: 9 bytes, not a DLL") != std::string::npos,
+              "a d3d12.dll that is not a DLL: xiris-helper.log names it and the copy tried");
+        for (const std::wstring &file : {exe, dll, log})
+            DeleteFileW(file.c_str());
+        RemoveDirectoryW(dir);
     }
 
     // 1. Start, Ready, a generation acknowledged; 300 checked round trips with up to three in flight.
@@ -4113,6 +4327,51 @@ int wmain(int argc, wchar_t **argv) {
         check(link.state() == LookLink::Off, "stop: the link is off");
     }
 
+    // 8b. No shared fences, as under Wine (look_relay.hpp; XIRIS_HELPER_FENCES=cpu here): checked round trips, a new
+    // generation, a killed helper rescued with a wait queued, and a clean stop.
+    SetEnvironmentVariableW(L"XIRIS_HELPER_FENCES", L"cpu");
+    check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug) && wait_ready(link, 15000), "no shared fences: helper Ready");
+    check(link.cpu_fences(), "no shared fences: the link hands over through the processor");
+    {
+        Trips trips(gpu, link);
+        check(trips.generation(203, 117), "no shared fences: generation acknowledged");
+        bool all = true;
+        const double t0 = now_ms();
+        for (uint32_t f = 1; f <= 300 && all; ++f)
+            all = trips.frame(f, f & 1 ? look::ModeCopy : look::ModeMark);
+        check(trips.drain() && all, "no shared fences: 300 round trips, every pixel exact");
+        printf("no shared fences: 300 round trips in %.0f ms\n", now_ms() - t0);
+        check(trips.generation(150, 90), "no shared fences: second generation acknowledged");
+        all = true;
+        for (uint32_t f = 301; f <= 340 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all, "no shared fences: round trips on the second generation");
+        link.test_hold(true);
+        Sleep(50);
+        const int before = xi12::g_stopped_lines;
+        check(trips.frame(341, look::ModeCopy), "no shared fences: hand-off queued before the kill");
+        TerminateProcess(link.process(), 7);
+        const double t1 = now_ms();
+        gpu.wait(gpu.value);
+        const double rescue = now_ms() - t1;
+        printf("no shared fences, killed: queue ran on after %.0f ms\n", rescue);
+        check(rescue < 2500, "no shared fences, killed helper: the queue runs on within the rescue time");
+        link.poll();
+        check(link.state() == LookLink::Dead && xi12::g_stopped_lines == before + 1, "no shared fences, killed helper: stopped, one log line");
+        trips.frame_value[341 % kRing] = 0;
+    }
+    link.poll();
+    check(link.rearm(), "no shared fences: re-arm after the kill");
+    check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug) && wait_ready(link, 15000), "no shared fences: second helper Ready");
+    {
+        Trips trips(gpu, link);
+        check(trips.generation(64, 64) && trips.frame(1, look::ModeMark) && trips.drain(), "no shared fences: second helper's round trip");
+        gpu.wait(gpu.value);
+        link.stop();
+        check(link.state() == LookLink::Off && !link.cpu_fences(), "no shared fences: a clean stop");
+    }
+    SetEnvironmentVariableW(L"XIRIS_HELPER_FENCES", nullptr);
+
     // 9. A missing file: one failure, no retries.
     {
         const int before = xi12::g_stopped_lines;
@@ -4220,6 +4479,133 @@ int wmain(int argc, wchar_t **argv) {
         link.poll();
         link.stop();
         check(link.state() == LookLink::Off, "dlss: stopped");
+    }
+
+    // A helper started with the game, ahead of any look (LookLink::stop(0)): one nothing was ever handed to is let go
+    // without waiting for its goodbye, and its process ends.
+    {
+        check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, g_nvidia_dir) && wait_ready(link, 15000), "unused: helper Ready");
+        const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, link.pid());
+        const double t0 = now_ms();
+        link.stop(0);
+        const double took = now_ms() - t0;
+        printf("unused: let go in %.0f ms\n", took);
+        check(link.state() == LookLink::Off && took < 500, "unused: stopped without a wait");
+        check(process && WaitForSingleObject(process, 5000) == WAIT_OBJECT_0, "unused: its process ended");
+        if (process)
+            CloseHandle(process);
+    }
+
+    // The light's parts at their first use (version 54): a helper told to open none at its start has neither the sun nor
+    // bounce light; pictures that ask for the sun open it before they are acknowledged; then bounce light (its pictures
+    // made by the link when first wanted), its check views and path tracing's program the same way; the hand-offs after
+    // are answered as ever.
+    {
+        const std::wstring log_path = g_exe.substr(0, g_exe.find_last_of(L"\\/") + 1) + L"xiris-helper.log";
+        long from = 0;
+        if (FILE *f = _wfsopen(log_path.c_str(), L"rb", _SH_DENYNO)) {
+            if (!std::fseek(f, 0, SEEK_END))
+                from = std::ftell(f);
+            std::fclose(f);
+        }
+        const auto said = [&](const char *line) {
+            std::string text;
+            if (FILE *f = _wfsopen(log_path.c_str(), L"rb", _SH_DENYNO)) {
+                if (!std::fseek(f, from, SEEK_SET)) {
+                    char part[4096];
+                    for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;)
+                        text.append(part, n);
+                }
+                std::fclose(f);
+            }
+            return text.find(line) != std::string::npos;
+        };
+        link.light_early(0);
+        check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, g_nvidia_dir) && wait_ready(link, 15000), "first use: helper Ready");
+        link.light_early(look::EarlyAll);
+        long sun = -1, bounce = -1;
+        unsigned result = 0, casters = 0, assets = 0;
+        link.poll();
+        link.sun_status(sun, result, casters, assets);
+        link.bounce_status(bounce, result);
+        check(sun == look::PartOff && bounce == look::PartOff && !link.bounce_light() && !link.sun_features(),
+              "first use: neither the sun nor bounce light at the start");
+        Trips trips(gpu, link);
+        check(trips.generation(320, 180), "first use: pictures without the light acknowledged");
+        link.sun_status(sun, result, casters, assets);
+        check(sun == look::PartOff, "first use: the sun still not opened (not asked for)");
+        trips.sun = 1;
+        double t0 = now_ms();
+        check(trips.generation(320, 180), "first use: pictures with the sun's inputs acknowledged");
+        link.sun_status(sun, result, casters, assets);
+        printf("first use: the sun opened with its pictures in %.0f ms (state %ld, features %u)\n", now_ms() - t0, sun, link.sun_features());
+        check(sun == look::PartReady && link.sun_features(), "first use: the sun opened before its pictures were acknowledged");
+        if (link.sun_features() & look::SunRays) {
+            check(link.make_bounce() && link.bounce_light() && link.bounce_reach(), "first use: the link made bounce light's pictures");
+            t0 = now_ms();
+            check(trips.generation(320, 180, 0, 0, 0, look::GenerationBounce | look::GenerationViews | 2),
+                  "first use: pictures for bounce light, its views and path tracing acknowledged");
+            link.bounce_status(bounce, result);
+            printf("first use: bounce light, its check views and path tracing opened in %.0f ms (state %ld)\n", now_ms() - t0, bounce);
+            check(bounce == look::PartReady, "first use: bounce light opened for them");
+            check(said("traced: its program made") && said("bounce: check views"), "first use: path tracing's program and the check views made for them");
+        }
+        bool all = true;
+        for (uint32_t f = 1; f <= 6 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all, "first use: 6 frames after, each result the exact copy");
+        gpu.wait(gpu.value);
+        link.poll();
+        // (its process gone before the next test's helper starts: that one opens the same log, which this one holds)
+        const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, link.pid());
+        link.stop();
+        check(link.state() == LookLink::Off, "first use: stopped");
+        check(process && WaitForSingleObject(process, 5000) == WAIT_OBJECT_0, "first use: its process ended");
+        if (process)
+            CloseHandle(process);
+    }
+
+    // ... and NVIDIA's own part started ahead with it (LookLink::nvidia_early; only with --nvidia): right after Ready,
+    // before any pictures; DLSS is then made as ever.
+    if (!g_nvidia_dir.empty()) {
+        const std::wstring log_path = g_exe.substr(0, g_exe.find_last_of(L"\\/") + 1) + L"xiris-helper.log";
+        const auto said = [&](long from) {
+            std::string text;
+            if (FILE *f = _wfsopen(log_path.c_str(), L"rb", _SH_DENYNO)) {
+                if (!std::fseek(f, from, SEEK_SET)) {
+                    char part[4096];
+                    for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;)
+                        text.append(part, n);
+                }
+                std::fclose(f);
+            }
+            return text.find("ngx: started ahead of the first pictures") != std::string::npos;
+        };
+        long from = 0;
+        if (FILE *f = _wfsopen(log_path.c_str(), L"rb", _SH_DENYNO)) {
+            if (!std::fseek(f, 0, SEEK_END))
+                from = std::ftell(f);
+            std::fclose(f);
+        }
+        link.nvidia_early(true);
+        check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, g_nvidia_dir) && wait_ready(link, 15000), "ahead: helper Ready");
+        link.nvidia_early(false);
+        bool ahead = false;
+        for (const double t0 = now_ms(); !(ahead = said(from)) && now_ms() - t0 < 30000;)
+            Sleep(50);
+        check(ahead, "ahead: NVIDIA's own start ran before any pictures");
+        Trips trips(gpu, link);
+        const double t0 = now_ms();
+        check(trips.generation(640, 360, look::SrDlaa), "ahead: pictures acknowledged, DLSS made");
+        long state = 0;
+        unsigned result = 0;
+        link.sr_status(state, result);
+        printf("ahead: DLSS made in %.0f ms\n", now_ms() - t0);
+        check(state == look::PartReady, "ahead: the helper made DLSS (DLAA)");
+        gpu.wait(gpu.value);
+        link.poll();
+        link.stop();
+        check(link.state() == LookLink::Off, "ahead: stopped");
     }
 
     // Frame generation (only with --nvidia): made before its pictures are acknowledged, then 12 frames through it with the
@@ -4352,6 +4738,163 @@ int wmain(int argc, wchar_t **argv) {
     } else
         printf("fsr fg: not tested (AMD's frame generation DLL is not beside the helper)\n");
 
+    // DLSS 5 (only with --nvidia, and only where NVIDIA's nvngx_dlssnr.dll is in that folder: it is in none of NVIDIA's SDKs,
+    // so a developer adds it by hand): made before its pictures are acknowledged; 6 frames that do not ask for it are the
+    // exact copy; 12 that do are changed pictures still the input's, every evaluate taken; pictures that do not ask let it go.
+    if (!g_nvidia_dir.empty() && GetFileAttributesW((g_nvidia_dir + L"\\nvngx_dlssnr.dll").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        check(link.start(gpu.dev.Get(), gpu.fence.Get(), g_exe, g_debug, g_nvidia_dir) && wait_ready(link, 15000), "dlss5: helper Ready");
+        Trips trips(gpu, link);
+        const double t0 = now_ms();
+        check(trips.generation(1280, 720, 0, 0, 0, look::GenerationNr), "dlss5: pictures acknowledged, DLSS 5 made first");
+        long state = 0;
+        unsigned result = 0;
+        link.nr_status(state, result);
+        printf("dlss5: made in %.0f ms, state %ld, result 0x%08X\n", now_ms() - t0, state, result);
+        check(state == look::PartReady, "dlss5: the helper made DLSS 5");
+        bool all = true;
+        for (uint32_t f = 1; f <= 6 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed == 0, "dlss5: 6 frames that do not ask for it, each result the exact copy");
+        trips.nr = 1;
+        for (uint32_t f = 7; f <= 18 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all, "dlss5: 12 frames through it, each still the input's picture");
+        printf("dlss5: %zu pixels changed over 12 frames, the largest mean change %.1f of 765\n", trips.ngx_changed, trips.ngx_mean_max);
+        check(trips.ngx_changed > 0, "dlss5: it changed the picture");
+        link.nr_status(state, result);
+        check(state == look::PartReady, "dlss5: every evaluate taken");
+        // Our own mix of its change. The compare view: the left half stays our picture, the right half changes.
+        trips.nr_flags = 3, trips.ngx_changed = trips.ngx_left = 0;
+        for (uint32_t f = 19; f <= 22 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0 && trips.ngx_left == 0, "dlss5: the compare view keeps the left half ours");
+        printf("dlss5: the compare view: %zu pixels changed over 4 frames, %zu of them in the left half\n", trips.ngx_changed, trips.ngx_left);
+        // ... and with our own mixing off (what the renderer sends then: nothing held back, no lights kept): the same split.
+        trips.nr_flags = 2, trips.nr_keep = 0.f, trips.nr_sky = trips.nr_effects = 1.f, trips.ngx_changed = trips.ngx_left = 0;
+        for (uint32_t f = 79; f <= 82 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0 && trips.ngx_left == 0, "dlss5: the compare view keeps the left half ours, our mixing off");
+        trips.nr_keep = 0.5f, trips.nr_sky = trips.nr_effects = 0.5f;
+        // No spot brighter or darker, and our colours: our picture (within a step of rounding).
+        trips.nr_flags = 1, trips.nr_limit = 1.f, trips.nr_colours = 0.f, trips.ngx_changed = 0;
+        for (uint32_t f = 23; f <= 26 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed == 0, "dlss5: with no change of brightness or colour allowed, our picture");
+        // An amount past 100 %: NVIDIA's own still gets 100 % (every evaluate taken), and our mix lays its change on again,
+        // on every pixel, with or without pictures that tell characters (this generation has no sun pass).
+        trips.nr_limit = 1e6f, trips.nr_colours = 1.f, trips.ngx_changed = 0, trips.ngx_mean_max = 0;
+        for (uint32_t f = 47; f <= 50 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all, "dlss5: 4 more frames at 100 %");
+        const double mean_whole = trips.ngx_mean_max;
+        trips.nr_amount = 2.f, trips.ngx_mean_max = 0;
+        for (uint32_t f = 51; f <= 54 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        const bool drained = trips.drain();
+        link.nr_status(state, result);
+        printf("dlss5: the largest mean change at 100 %% %.1f of 765, at 200 %% %.1f\n", mean_whole, trips.ngx_mean_max);
+        check(drained && all && state == look::PartReady && trips.ngx_mean_max > mean_whole * 1.5,
+              "dlss5: 200 % lays its change on again without character marks too, every evaluate taken");
+        // Our own mixing off, as the renderer sends it (nothing kept, every share whole, near-white lights not kept), and
+        // NVIDIA's own skin mask off: every evaluate taken, the picture changed.
+        trips.nr_amount = 1.f, trips.nr_keep = 0.f, trips.nr_sky = trips.nr_effects = 1.f, trips.nr_flags = 4, trips.ngx_changed = 0;
+        for (uint32_t f = 63; f <= 66 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        {
+            const bool drained_open = trips.drain();
+            link.nr_status(state, result);
+            check(drained_open && all && state == look::PartReady && trips.ngx_changed > 0,
+                  "dlss5: our mixing off and NVIDIA's skin mask off: its own picture, every evaluate taken");
+        }
+        trips.nr_keep = 0.5f, trips.nr_sky = trips.nr_effects = 0.5f, trips.nr_flags = 1;
+        trips.nr_amount = 1.f, trips.ngx_changed = 0;
+        // The share each kind of pixel takes. A picture that is all sky (nothing wrote the depth) with the sky's share at 0:
+        // our picture. The same for a picture all effects (the mask full) with the effects' share at 0.
+        trips.nr_limit = 1e6f, trips.nr_colours = 1.f;
+        const float far_depth = 1.f, near_depth = 0.f;
+        const uint8_t full_mask = 255, empty_mask = 0;
+        trips.fill(trips.tex.depth.Get(), DXGI_FORMAT_R32_FLOAT, &far_depth, 4);
+        trips.nr_sky = 0.f;
+        for (uint32_t f = 27; f <= 30 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed == 0, "dlss5: the sky's share at 0, a picture all sky stays ours");
+        trips.nr_sky = 1.f;
+        for (uint32_t f = 31; f <= 34 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0, "dlss5: the sky's share whole, it changes");
+        trips.fill(trips.tex.depth.Get(), DXGI_FORMAT_R32_FLOAT, &near_depth, 4);
+        if (trips.tex.effects) {
+            trips.fill(trips.tex.effects.Get(), DXGI_FORMAT_R8_UNORM, &full_mask, 1);
+            trips.nr_effects = 0.f, trips.ngx_changed = 0;
+            for (uint32_t f = 35; f <= 38 && all; ++f)
+                all = trips.frame(f, look::ModeCopy);
+            check(trips.drain() && all && trips.ngx_changed == 0, "dlss5: the effects' share at 0, a picture all effects stays ours");
+            trips.fill(trips.tex.effects.Get(), DXGI_FORMAT_R8_UNORM, &empty_mask, 1);
+            trips.nr_effects = 0.5f;
+        }
+        trips.nr_sky = 0.5f;
+        // Its model at half the size each way: made at 640 x 360, its change laid on the full-size picture.
+        trips.ngx_changed = 0, trips.ngx_mean_max = 0;
+        check(trips.generation(1280, 720, 0, 0, 0, look::GenerationNr | 3u << look::GenerationNrSizeShift), "dlss5: pictures at half size acknowledged");
+        link.nr_status(state, result);
+        check(state == look::PartReady, "dlss5: made again at half size");
+        for (uint32_t f = 39; f <= 46 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0, "dlss5: 8 frames through it at half size, each changed and still the input's picture");
+        printf("dlss5: at half size %zu pixels changed over 8 frames, the largest mean change %.1f of 765\n", trips.ngx_changed, trips.ngx_mean_max);
+        link.nr_status(state, result);
+        check(state == look::PartReady, "dlss5: every evaluate taken at half size");
+        // Its first model (A), asked for with the pictures: made again, and it changes the picture.
+        trips.ngx_changed = 0;
+        check(trips.generation(1280, 720, 0, 0, 0, look::GenerationNr | 1u << look::GenerationNrModelShift), "dlss5: pictures for its first model acknowledged");
+        link.nr_status(state, result);
+        check(state == look::PartReady, "dlss5: made again with its first model");
+        for (uint32_t f = 67; f <= 70 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0, "dlss5: 4 frames through its first model, each changed");
+        // Two passes, asked for with the pictures: two features made, the second run on the first one's picture.
+        trips.ngx_changed = 0, trips.ngx_mean_max = 0;
+        check(trips.generation(1280, 720, 0, 0, 0, look::GenerationNr | 1u << look::GenerationNrPassesShift), "dlss5: pictures for two passes acknowledged");
+        link.nr_status(state, result);
+        check(state == look::PartReady, "dlss5: made again with two passes");
+        for (uint32_t f = 75; f <= 78 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        {
+            const bool drained_two = trips.drain();
+            link.nr_status(state, result);
+            printf("dlss5: two passes: %zu pixels changed over 4 frames, the largest mean change %.1f of 765\n", trips.ngx_changed, trips.ngx_mean_max);
+            check(drained_two && all && state == look::PartReady && trips.ngx_changed > 0, "dlss5: 4 frames through two passes, each changed, every evaluate taken");
+        }
+        // HDR: the light above white goes through it (the pattern's values to 4 times white).
+        trips.wide = true, trips.ngx_changed = 0, trips.ngx_mean_max = 0;
+        check(trips.generation(1280, 720, 0, 0, 0, look::GenerationNr), "dlss5: HDR pictures acknowledged");
+        link.nr_status(state, result);
+        check(state == look::PartReady, "dlss5: made again for HDR pictures");
+        for (uint32_t f = 55; f <= 62 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0, "dlss5: 8 HDR frames through it, each changed and still the input's picture");
+        printf("dlss5: HDR: %zu pixels changed over 8 frames, the largest mean change %.1f of 765; %zu of %zu above white still above it\n",
+               trips.ngx_changed, trips.ngx_mean_max, trips.bright_out, trips.bright_in);
+        check(trips.bright_in > 0 && trips.bright_out * 100 >= trips.bright_in * 99, "dlss5: HDR: the light above white kept above it");
+        // ... and with our own mixing off (nothing kept back, near-white lights not kept): changed, and still above it.
+        trips.nr_keep = 0.f, trips.nr_sky = trips.nr_effects = 1.f, trips.nr_flags = 0, trips.ngx_changed = 0, trips.bright_in = trips.bright_out = 0;
+        for (uint32_t f = 71; f <= 74 && all; ++f)
+            all = trips.frame(f, look::ModeCopy);
+        check(trips.drain() && all && trips.ngx_changed > 0 && trips.bright_in > 0 && trips.bright_out * 100 >= trips.bright_in * 99,
+              "dlss5: HDR with our mixing off: changed, the light above white kept above it");
+        printf("dlss5: HDR, our mixing off: %zu of %zu above white still above it\n", trips.bright_out, trips.bright_in);
+        trips.nr_keep = 0.5f, trips.nr_sky = trips.nr_effects = 0.5f, trips.nr_flags = 1;
+        trips.wide = false;
+        trips.nr = 0;
+        check(trips.generation(1280, 720), "dlss5: pictures that do not ask for it acknowledged");
+        link.nr_status(state, result);
+        check(state == look::PartOff, "dlss5: let go with pictures that do not ask for it");
+        gpu.wait(gpu.value);
+        link.poll();
+        link.stop();
+        check(link.state() == LookLink::Off, "dlss5: stopped");
+    } else if (!g_nvidia_dir.empty())
+        printf("dlss5: left out (no nvngx_dlssnr.dll in the NVIDIA folder)\n");
     // A folder without NVIDIA's DLL (only with --nvidia, the run that has DLSS): DLSS fails, the frames get the exact copy,
     // and a second try (a new generation, as the renderer publishes when it is asked for again) fails the same way
     // without harm.
@@ -4374,6 +4917,18 @@ int wmain(int argc, wchar_t **argv) {
                 all = none.frame(f, look::ModeCopy);
             check(none.drain() && all, "no DLL: the frames are the exact copy");
         }
+        // ... and DLSS 5 the same way: asked for where NVIDIA's file is not, it fails and its frames are the exact copy.
+        none.sr = 0, none.nr = 1;
+        check(none.generation(320, 180, 0, 0, 0, look::GenerationNr), "no DLL: DLSS 5's pictures acknowledged");
+        long nr_state = 0;
+        unsigned nr_result = 0;
+        link.nr_status(nr_state, nr_result);
+        printf("no DLL: DLSS 5 state %ld, result 0x%08X\n", nr_state, nr_result);
+        check(nr_state == look::PartFailed, "no DLL: DLSS 5 failed");
+        bool plain = true;
+        for (uint32_t f = 1; f <= 6 && plain; ++f)
+            plain = none.frame(f, look::ModeCopy);
+        check(none.drain() && plain, "no DLL: DLSS 5's frames are the exact copy");
         gpu.wait(gpu.value);
         link.poll();
         link.stop();

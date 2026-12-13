@@ -21,6 +21,10 @@ bool capture_actor_refraction(const ActorView &view,ActorMaterialEffects &effect
         // The body is drawn next into this same view target through its own binding, which does not transition it
         // (the caller made it a render target once). Leave it as found, as the eye snapshot does (error 538).
         const auto state=source->state;
+        if (source->wide()!=destination.wide()) {   // (an HDR world's float world picture: the copy takes its format)
+            if (!destination.reback(this,destination.width,destination.height,source->wide())) return false;
+            dirty_=DIRTY_ALL; memset(last_srvs_,0,sizeof last_srvs_);
+        }
         copy_image(*source,destination);
         r_.transition(source->res,source->state,state);
     }

@@ -1,5 +1,7 @@
 #pragma once
 #include "actor_handoff.hpp"
+#include "xiris_outline_api.h"
+#include "body_fade_math.hpp"
 #include "scene_registry.hpp"
 #include "scenery_renderer.hpp"
 #include "../scene/recipes.hpp"
@@ -52,38 +54,32 @@ inline std::vector<std::vector<ActorPass>> owned_actor_passes(const OwnedActorAs
 }
 // The colour alpha the game gives this body's draw, as a byte out of 128 (PerActor_FourBucketStaggeredUpdate,
 // 0x100CBF06..0x100CBF6C in the local client): the near-camera fade (x1.25 below 0.8, else 1) times the arrival fade,
-// capped at 1, times 128, truncated. At or below 1e-4 the game skips the draw; 0 draws nothing either. Live state,
-// read on the game thread like the rest of the draw.
+// capped at 1, times 128, truncated (body_draw_alpha). At or below 1e-4 the game skips the draw; 0 draws nothing
+// either. Live state, read on the game thread like the rest of the draw.
 inline uint8_t owned_actor_alpha(uintptr_t actor) {
     if (!actor) return 128;
     float arrival,near_camera;
     memcpy(&arrival,reinterpret_cast<const void *>(actor+0x59c),sizeof arrival);
     memcpy(&near_camera,reinterpret_cast<const void *>(actor+0x664),sizeof near_camera);
-    // x87 compares: an unordered (NaN) near fade takes the scaled branch, an unordered product is kept (and draws
-    // nothing), only a product above 1 is capped.
-    double p=!(near_camera>=0.8f) ? double(near_camera)*1.25 : 1.0;
-    p*=arrival;
-    if (p>1.0) p=1.0;
-    if (!(p>double(1e-4f))) return 0;
-    return uint8_t(int(128.0*p));
+    return body_draw_alpha(arrival,near_camera);
 }
 inline bool owned_actor_current(const SceneRegistry &scene,const SceneObject &o) {
-    return scene.schedule_actor_pose && o.family==SceneFamily::Actor && o.actor && !o.hidden && o.native_ready &&
+    return scene.schedule_actor_pose && o.family==SceneFamily::Actor && o.actor && !scene.actor_visual_hidden(o) && o.native_ready &&
         !o.empty_interaction && !o.interaction_proxy &&
         o.owned_assets && o.owned_deformation && o.owned_assets_model && o.owned_assets_model==o.owned_pose_model &&
         o.owned_pose_tick==o.actor_ticks && o.owned_deformation->pose_tick==o.actor_ticks &&
         o.owned_deformation->assets_owner==o.owned_assets_owner && o.owned_deformation->assets_revision==o.owned_assets_revision &&
-        o.owned_materials.current(o.actor,o.owned_assets_model,scene.actor_scene_ticks);
+        o.owned_materials->current(o.actor,o.owned_assets_model,scene.actor_scene_ticks);
 }
 // Lighting can use retained geometry after a distance or budget release.
 // Eye admission separately preserves the game's model limits by default.
-// Only an eye may admit the optional Invisible publication; lighting keeps logical hiding.
+// Only a view (main or eye) may admit an Invisible body; lighting keeps logical hiding.
 inline bool owned_actor_retained(const SceneRegistry &scene,const SceneObject &o,bool eye_view=false) {
     return scene.schedule_actor_pose && o.family==SceneFamily::Actor && !(eye_view ? scene.actor_visual_hidden(o) : o.hidden) &&
         !o.empty_interaction && !o.interaction_proxy && o.owned_assets && o.owned_deformation && o.owned_pose &&
         o.owned_pose_tick==o.actor_ticks && o.owned_deformation->pose_tick==o.actor_ticks &&
         o.owned_deformation->assets_owner==o.owned_assets_owner && o.owned_deformation->assets_revision==o.owned_assets_revision &&
-        o.owned_materials.publications;
+        o.owned_materials->publications;
 }
 inline bool owned_actor_eye_visible(const SceneRegistry &scene,const SceneObject &o) {
     return owned_actor_retained(scene,o,true) &&
@@ -116,6 +112,7 @@ struct OwnedActorBodyLedger {
 // from another frame), its parts and their passes.
 struct SunBodySource {
     uint64_t key = 0, generation = 0;               // its scene record
+    uintptr_t actor = 0;                            // the game's actor it is the body of
     DirectX::XMFLOAT3 position{};                   // where it stands (the record's placement)
     uint8_t alpha = 128;                            // the colour alpha its draw took, out of 128 (owned_actor_alpha)
     ID3D12Resource *buffer = nullptr;               // the buffer its positions were drawn from
@@ -164,6 +161,7 @@ public:
 private:
     const SceneObject *prepare(const SceneRegistry &scene,bool main_view);   // false: an eye's view
     void record_motion(MotionSink &sink,const SceneRegistry &scene,unsigned bias);
+    void record_ring(MotionSink &sink,const XIrisActorOutline &ring,unsigned bias);
     void sync(const SceneRegistry &scene);
     OwnedActorRenderer *find_actor(uintptr_t actor) const;
     struct Entry {uint64_t generation;std::unique_ptr<OwnedActorRenderer> renderer;};

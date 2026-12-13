@@ -1,13 +1,15 @@
 // The settings panel (panel.hpp): what the add-ons' panels did, in the renderer. Each character's settings are kept in
 // xiris\settings\characters\<name>.txt beside d3d8.dll and sent again when that character logs in (one with no file of
-// their own starts from settings.txt beside it); everything else is the renderer's own start values. Copy From takes
-// another character's. Reset to Defaults puts every setting back to the start values (the renderer's "defaults"), a
-// right-click one setting (default_<key> in the values). The headset's own settings are the renderer's (vr-settings.ini).
+// their own starts from the look in settings.txt beside it); everything else is the renderer's own start values. Copy
+// From takes another character's look (look_from: not their DLSS, frame rate or other settings of this PC's own). Reset
+// to Defaults puts every setting back to the start values (the renderer's "defaults"), a right-click one setting, or
+// the settings under a row (default_<key> in the values). The headset's own settings are the renderer's (vr-settings.ini).
 #include "panel.hpp"
 #include "panel_i18n.hpp"
 #include "panel_rows.hpp"
 #include "../look_settings.hpp"
 #include "xi.hpp"
+#include "file_layout.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"   // (ImGuiWindow: the panel window's hidden frames)
 #include <algorithm>
@@ -122,27 +124,47 @@ bool read_values() {
     return value("ready") == "1";
 }
 
-std::wstring character_file(const std::string &name) { return folder + L"characters\\" + wide(name) + L".txt"; }
+// A name Windows keeps for a device, in any case: Windows 10 reads Con.txt as the console. Such a character's file is
+// Con_.txt (no character's name has a "_", so no other file is named so).
+bool device_name(std::string name) {
+    for (char &c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return name == "CON" || name == "PRN" || name == "AUX" || name == "NUL" ||
+           (name.size() == 4 && (!name.compare(0, 3, "COM") || !name.compare(0, 3, "LPT")) && std::isdigit(static_cast<unsigned char>(name[3])));
+}
+std::wstring character_file(const std::string &name) {
+    return folder + L"characters\\" + wide(name) + (device_name(name) ? L"_" : L"") + L".txt";
+}
 // A file from before the lighting choice (no format line): what its values meant then.
 void from_older(Saved &s) {
     // Sharpening started at 30 %, now 10 %: the old start moves with it, any other value stays.
     if (const auto it = s.find("sharpen"); it != s.end() && same(it->second, "0.3")) it->second = "0.1";
-    // Path tracing's upscaling mode "same as the Upscaling tab" (0, the old start) is now always a mode of its own: that
-    // tab's mode, or Quality with it off.
-    const auto t = s.find("traced_dlss");
-    const double dlss = num(s, "dlss");
-    if ((t == s.end() && dlss >= 1) || (t != s.end() && num(s, "traced_dlss") == 0)) s["traced_dlss"] = text(dlss >= 1 && dlss <= 4 ? dlss : 2);
 }
-bool read_into(const std::wstring &path, Saved &into) {
-    FILE *f = _wfopen(path.c_str(), L"r");
-    if (!f) return false;
-    char line[512];
+// A file from before one upscaling mode (format 2 or older): path tracing had a mode of its own (traced_dlss, 1 to 4; 0
+// "the Upscaling tab's"). With path tracing chosen that mode becomes the Upscaling tab's, so the picture and speed stay.
+void one_upscaling_mode(Saved &s, double traced_dlss) {
+    const auto has = [&](const char *k) { return s.find(k) != s.end(); };
+    const bool pt = num(s, "traced") != 0 && (!has("sun") || num(s, "sun") != 0) && num(s, "sun_maps") == 0;
+    if (pt && traced_dlss >= 1 && traced_dlss <= 4) s["dlss"] = text(traced_dlss);
+}
+// A file from before Effect Lighting's groups (format 3 or older): Spell & Ability Lighting (spell_light) was the strength
+// of every effect but weapon glows, so each group it covered keeps it.
+void effect_groups(Saved &s) {
+    if (const auto it = s.find("spell_light"); it != s.end())
+        for (const char *k : { "ability_light", "skill_light", "monster_light", "pet_light", "craft_light" }) s.emplace(k, it->second);
+}
+// Settings as key=value lines (a file's, or a settings code's), into `into`: only remembered keys with numbers.
+void read_text(const std::string &lines, Saved &into) {
     int format = 1;
     bool lamps_gi_off = false;   // the switch Lamps & Torches in GI, now Lamp GI Intensity's 0 %
-    while (fgets(line, sizeof line, f)) {
-        const char *eq = std::strchr(line, '=');
-        if (!eq) continue;
-        std::string key(line, size_t(eq - line)), v(eq + 1);
+    double traced_dlss = 0;      // path tracing's own upscaling mode, before format 3
+    for (size_t at = 0; at < lines.size();) {
+        size_t end = lines.find('\n', at);
+        if (end == std::string::npos) end = lines.size();
+        const std::string line = lines.substr(at, end - at);
+        at = end + 1;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq), v = line.substr(eq + 1);
         v.resize(std::strcspn(v.c_str(), " \t\r\n"));
         double n;
         if (key == "format" && number(v, n)) { format = int(n); continue; }
@@ -150,11 +172,22 @@ bool read_into(const std::wstring &path, Saved &into) {
         // today's 1, so it comes over divided by 1.3 and the character looks as it did.
         if (key == "traced_characters" && number(v, n)) key = "traced_bodies", v = text(std::clamp(n / 1.3, 0.5, 3.0));
         if (key == "bounce_lamps" && number(v, n) && n == 0) lamps_gi_off = true;
+        if (key == "traced_dlss" && number(v, n)) traced_dlss = n;
         if (remembered(key) && number(v, n)) into[key] = v;
     }
-    fclose(f);
     if (lamps_gi_off) into["bounce_lamp_strength"] = "0";
     if (format < 2) from_older(into);
+    if (format < 3) one_upscaling_mode(into, traced_dlss);
+    if (format < 4) effect_groups(into);
+}
+bool read_into(const std::wstring &path, Saved &into) {
+    FILE *f = _wfopen(path.c_str(), L"r");
+    if (!f) return false;
+    std::string body;
+    char b[4096];
+    for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) body.append(b, n);
+    fclose(f);
+    read_text(body, into);
     return true;
 }
 void write_saved() {
@@ -163,7 +196,7 @@ void write_saved() {
     FILE *f = _wfopen(aside.c_str(), L"w");
     save_failed = !f;   // said in the panel
     if (!f) return;
-    fprintf(f, "format=2\n");   // (read_into: what a file without it meant)
+    fprintf(f, "format=4\n");   // (read_into: what an older file meant)
     for (const auto &k : order())
         if (auto it = saved.find(k); it != saved.end()) fprintf(f, "%s=%s\n", k.c_str(), it->second.c_str());
     // written aside, then put in place: a game stopped halfway never leaves half a file
@@ -171,13 +204,19 @@ void write_saved() {
 }
 void load_saved(const std::string &name) {
     saved.clear();
+    // (a file saved before under the device's own name, where Windows allows one: moved to the name used now, kept if one is there)
+    if (device_name(name)) MoveFileExW((folder + L"characters\\" + wide(name) + L".txt").c_str(), character_file(name).c_str(), 0);
     if (read_into(character_file(name), saved)) return;
-    read_into(folder + L"settings.txt", saved);
+    Saved old;   // (the look of whichever game wrote that file last, not its DLSS, frame rate or other own settings)
+    read_into(folder + L"settings.txt", old);
+    saved = look_from(std::move(old), {});
     if (!saved.empty()) write_saved();
 }
 
 // A change: sent at once; remembered unless it is a check or a slider still being dragged (remembered when let go).
+bool effects_open = false;   // Effect Lighting's own window (effects_window)
 void set(const std::string &key, const std::string &v, bool keep = true) {
+    if (key == "effect_window") { effects_open = true; return; }   // (its button on the Lighting tab)
     if (key == "panel_lang") {
         set_panel_lang(int(std::strtod(v.c_str(), nullptr)), true);
         values[key] = text(panel_lang_setting());
@@ -218,6 +257,15 @@ void to_default(const std::string &key) {
     if (!start.empty() && start != value(key)) set(key, start);
     if (key != "preset" && saved.erase(key)) write_saved();   // (the saved preset stays under Off, as when Off is picked)
 }
+// A row's reset (its mark, its right-click): a row with settings under it puts back what its `resets` names (rows()), the
+// file written once; any other row its own.
+void reset(const Row &r) {
+    if (r.resets.empty()) return to_default(r.key);
+    for (const auto &[k, v] : section_defaults(r, values)) set(k, v, false);
+    bool forgot = false;
+    for (const std::string &k : r.resets) forgot |= saved.erase(k) > 0;
+    if (forgot) write_saved();
+}
 void reset_all() {
     send("defaults");
     saved.clear();
@@ -255,20 +303,33 @@ const std::vector<std::string> &others(ULONGLONG now) {
     if (h == INVALID_HANDLE_VALUE) return others_list;
     do {
         std::wstring file = d.cFileName;
-        const std::string name = narrow(file.substr(0, file.size() - 4));
+        std::string name = narrow(file.substr(0, file.size() - 4));
+        if (!name.empty() && name.back() == '_' && device_name(name.substr(0, name.size() - 1))) name.pop_back();   // (character_file)
         if (valid_name(name) && name != character) others_list.push_back(name);
     } while (FindNextFileW(h, &d));
     FindClose(h);
     std::sort(others_list.begin(), others_list.end());
     return others_list;
 }
-void copy_settings(const std::string &name) {
-    Saved s;
-    if (!read_into(character_file(name), s)) return;
+void use_settings(Saved s) {
     saved = std::move(s);
     write_saved();
     send("defaults");
     applied = false, next_try = 0, values_at = 0;
+}
+// Copy From, and a settings code from someone else: their look, with this character's own settings (frame rate,
+// upscaling, DLSS, frame generation, VR, the screen's HDR) kept.
+void copy_settings(const std::string &name) {
+    Saved s;
+    if (read_into(character_file(name), s)) use_settings(look_from(std::move(s), saved));
+}
+bool import_code(const std::string &code) {
+    const std::string lines = from_code(code);
+    if (lines.empty()) return false;
+    Saved s;
+    read_text(lines, s);
+    use_settings(look_from(std::move(s), saved));
+    return true;
 }
 // The settings an older panel (an add-on's) kept in `from`: each file that is not here yet comes over, once.
 void import_from(const std::wstring &from) {
@@ -360,7 +421,7 @@ bool fork_light_command(const std::string &words) {
     return true;
 }
 
-// A setting from the chat: "on" and "off" (or "graphics on|off") switch XIris Graphics, "cel on|off" Cel Shading, "pt
+// A setting from the chat: "on" and "off" (or "graphics on|off") switch XIris Graphics, "cel on|off" Cel Shading, "hdr on|off" HDR, "pt
 // on|off" Path Tracing (on: the Lighting choice's; off: back to ray tracing), "preset off|low|medium|high|ultra" the Quality
 // Preset (off: the Lighting choice's Off). Set as its row in the panel sets it, so it is kept for the character. False for
 // any other words.
@@ -368,7 +429,7 @@ bool chat_setting(const std::string &words) {
     char a[16]{}, b[16]{}, extra[2]{};
     const int n = std::sscanf(words.c_str(), "%15s %15s %1s", a, b, extra);
     const std::string name = n == 2 ? a : n == 1 ? "graphics" : "", word = n == 2 ? b : a;
-    static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" } };
+    static const std::unordered_map<std::string, std::string> switches = { { "graphics", "look" }, { "cel", "cel" }, { "pt", "traced" }, { "hdr", "hdr" } };
     if (const auto s = switches.find(name); s != switches.end() && (word == "on" || word == "off")) {
         if (name == "pt" && word == "on") set("lighting", "3");
         else set(s->second, word == "on" ? "1" : "0");
@@ -396,6 +457,8 @@ void run(const std::string &words) {
         const int l = parse_lang_word(arg);
         if (l >= 0) set("panel_lang", text(l));
         else xi12::log("native: panel: unknown language '%s' (use auto, en, zh or ja)", arg.c_str());
+    } else if (words == "effects") {   // (the Lighting tab with Effect Lighting's own window)
+        open = true, effects_open = true, select_tab = tab_of("light"), select_sub = -1, values_at = 0;
     } else if (words == "recenter") {
         send("headset recenter");
     } else if (words == "mouse-file") {
@@ -630,7 +693,8 @@ std::string shown(const Row &r, const std::string &v) {
     default: return v;
     }
 }
-// The reset mark beside a setting changed from its default: a small circling arrow; a click puts the default back.
+// The reset mark beside a setting changed from its default, or beside a row with settings under it changed: a small
+// circling arrow; a click puts the default back (reset).
 void reset_mark(const Row &r) {
     if (!r.reset) return;
     ImGui::SameLine();
@@ -652,11 +716,13 @@ void reset_mark(const Row &r) {
                             ImVec2(tip.x - out.x * a * 0.7f, tip.y - out.y * a * 0.7f), colour);
     const std::string start = local(r.key) ? local_start(r.key) : r.key == "panel_lang" ? "0" : value("default_" + r.key);
     if (hover) {
+        const bool own = std::find(r.resets.begin(), r.resets.end(), r.key) != r.resets.end();   // (a slider's)
         char tip_text[256];
-        snprintf(tip_text, sizeof tip_text, tr("Reset to %s"), shown(r, start).c_str());
+        if (r.resets.empty()) snprintf(tip_text, sizeof tip_text, tr("Reset to %s"), shown(r, start).c_str());
+        else snprintf(tip_text, sizeof tip_text, own ? tr("Reset %s and the settings under it") : tr("Reset the settings under %s"), r.label.c_str());
         ImGui::SetTooltip("%s", tip_text);
     }
-    if (hit) to_default(r.key);
+    if (hit) reset(r);
 }
 const Set set_fn = [](const std::string &key, const std::string &v) { set(key, v); };
 const Send send_fn = [](const std::string &line) { send(line); };
@@ -666,6 +732,30 @@ void dim_line(const std::string &text) {
     ImGui::PushTextWrapPos(0.f);
     ImGui::TextDisabled("%s", text.c_str());
     ImGui::PopTextWrapPos();
+}
+// Every dropdown one width: the longest choice in any of the panel's dropdowns, with room for its arrow and a little more.
+// Worked out again each second and when the text's size changes (some choices follow the values, the language changes
+// them all).
+float combo_width() {
+    static float width = 0, font = 0;
+    static double at = -10;
+    const double now = ImGui::GetTime();
+    if (font == ImGui::GetFontSize() && now - at < 1) return width;
+    font = ImGui::GetFontSize(), at = now;
+    float most = 0;
+    const auto take = [&](const std::string &s) { most = (std::max)(most, ImGui::CalcTextSize(s.c_str()).x); };
+    std::vector<std::string> pages = { "top" };
+    for (const Tab &t : tabs()) if (t.word != "lighting") pages.push_back(t.word);
+    for (const Tab &t : subtabs()) pages.push_back(t.word);
+    pages.push_back("effect_lights");
+    for (const std::string &p : pages)
+        for (const Row &r : rows(p, values))
+            if (r.kind == Kind::Choice) {
+                take(r.none);
+                for (const Item &it : r.items) take(it.label);
+            }
+    for (const std::string &n : others_list) take(n);
+    return width = most + 2 * ImGui::GetStyle().FramePadding.x + ImGui::GetFrameHeight() + font * 0.5f;
 }
 void row(const Row &r) {
     if (r.kind == Kind::Heading) { ImGui::Spacing(); ImGui::SeparatorText(r.label.c_str()); return; }
@@ -683,7 +773,7 @@ void row(const Row &r) {
     case Kind::Toggle: {
         bool on = current != 0;
         if (ImGui::Checkbox(r.label.c_str(), &on)) set(r.key, on ? "1" : "0");
-        if (right_clicked(r)) to_default(r.key);
+        if (right_clicked(r)) reset(r);
         break;
     }
     case Kind::Slider: {
@@ -691,14 +781,15 @@ void row(const Row &r) {
         if (ImGui::SliderFloat(r.label.c_str(), &t, float(r.lo), float(r.hi), r.fmt.empty() ? nullptr : r.fmt.c_str(), ImGuiSliderFlags_AlwaysClamp))
             set(r.key, text(t / r.scale), false);
         if (ImGui::IsItemDeactivatedAfterEdit()) remember(r.key);
-        if (right_clicked(r)) to_default(r.key);
+        if (right_clicked(r)) reset(r);
         break;
     }
     case Kind::Choice: {
         std::string preview = r.none.empty() ? text(current) : r.none;
         for (const Item &it : r.items) if (it.value == current) preview = it.label;
+        ImGui::SetNextItemWidth(combo_width());
         const bool opened = ImGui::BeginCombo(r.label.c_str(), preview.c_str());
-        if (right_clicked(r)) to_default(r.key);
+        if (right_clicked(r)) reset(r);
         if (opened) {
             for (const Item &it : r.items)
                 if (ImGui::Selectable(it.label.c_str(), it.value == current, it.off ? ImGuiSelectableFlags_Disabled : 0)) pick(r.key, it.value);
@@ -708,10 +799,10 @@ void row(const Row &r) {
     }
     case Kind::Modes: {
         ImGui::TextUnformatted(r.label.c_str());
-        for (int i = 0; i < 5; ++i) {
+        for (int i = r.first; i < 5; ++i) {
             const std::string name = (i == 1 && !r.dlaa.empty() ? r.dlaa : std::string(tr(DLSS_NAMES[i]))) + "##" + r.key;   // (FSR's Native AA in DLAA's place)
             if (ImGui::RadioButton(name.c_str(), current == i)) pick(r.key, i);
-            if (right_clicked(r)) to_default(r.key);
+            if (right_clicked(r)) reset(r);
             if (i < 4) ImGui::SameLine();
         }
         break;
@@ -743,27 +834,70 @@ void row(const Row &r) {
     if (indent > 0) ImGui::Unindent(indent);
 }
 
-// A tab's rows; a fold's open or shut (its rows marked fine after it).
-void draw(const std::vector<Row> &list) {
-    bool fold = false, shut = false;
-    for (const Row &r : list) {
-        if (fold && !r.fine) { if (!shut) ImGui::TreePop(); fold = shut = false; }
-        if (r.kind == Kind::Fold) {
-            fold = true, shut = !ImGui::TreeNode((r.label + "###" + r.key).c_str());
-            continue;
-        }
-        if (!(r.fine && shut)) row(r);
-    }
-    if (fold && !shut) ImGui::TreePop();
+void draw(const std::vector<Row> &list) { for (const Row &r : list) row(r); }
+// A tab's rows in a part of their own that scrolls when the panel would grow past 85% of the screen's height: what is
+// over the tabs and the lines under them stay in view.
+// As wide as the panel's other lines (the top, the tabs, and the footer as last drawn), so its headings reach the panel's
+// edge; never from the panel's own width, or the panel could not narrow again (another tab, a smaller Panel Size).
+float footer_right = 0, footer_seen = 0;   // where the footer's lines end, from the panel's left: the frame before, this one
+void footer_end() { footer_seen = (std::max)(footer_seen, ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x); }
+void page(const std::vector<Row> &list) {
+    const ImGuiStyle &s = ImGui::GetStyle();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float over = at.y - ImGui::GetWindowPos().y;
+    const float under = 2 * ImGui::GetFrameHeightWithSpacing() + 2 * s.ItemSpacing.y + s.WindowPadding.y;   // (the footer)
+    const float most = (std::max)(160 * scale_now, ImGui::GetIO().DisplaySize.y * 0.85f - over - under);
+    const float wide = (std::max)(ImGui::GetCurrentWindow()->DC.CursorMaxPos.x, ImGui::GetWindowPos().x + footer_right) - at.x;
+    ImGui::SetNextWindowSizeConstraints(ImVec2((std::max)(0.f, wide), 0), ImVec2(FLT_MAX, (std::max)(0.f, most)));
+    if (ImGui::BeginChild("##xiris_page", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY)) draw(list);
+    ImGui::EndChild();
 }
 
 void copy_row(ULONGLONG now) {
     if (character.empty()) return;
     ImGui::TextDisabled(tr("Settings for %s."), character.c_str());
+    footer_end();
+    // A settings code to post online, and one from someone else: through the clipboard.
+    ImGui::SameLine();
+    if (ImGui::Button((std::string(tr("Share")) + "##xiris_share").c_str())) ImGui::SetClipboardText(to_code(saved, 3).c_str());
+    help(tr("Puts a settings code for your look on the clipboard, to post for others. Frame rate, upscaling, DLSS, frame generation and VR settings are left out, and so are HDR's switch and its two brightness values, which are your screen's."));
+    ImGui::SameLine();
+    // Import reads the clipboard only when Paste is pressed, keeps only the code's own settings (never other text that was
+    // copied), and shows them before anything changes.
+    static std::string pasted;
+    static bool no_code = false;
+    if (ImGui::Button((std::string(tr("Import")) + "##xiris_import").c_str())) pasted.clear(), no_code = false, ImGui::OpenPopup("##xiris_import");
+    help(tr("Takes a settings code someone posted: copy it, press Import, then Paste. Your frame rate, upscaling, DLSS, frame generation and VR settings are kept, and so are HDR's switch and its two brightness values."));
+    footer_end();
+    if (ImGui::BeginPopup("##xiris_import")) {
+        if (pasted.empty()) {
+            ImGui::TextUnformatted(no_code ? tr("No XIris settings code on the clipboard.") : tr("Copy a settings code, then press Paste."));
+            if (ImGui::Button((std::string(tr("Paste")) + "##xiris_import").c_str())) {
+                const char *clip = ImGui::GetClipboardText();
+                const std::string lines = from_code(clip ? clip : "");
+                pasted.clear(), no_code = lines.empty();
+                if (!no_code) {
+                    pasted = "XIris:" + lines;
+                    std::replace(pasted.begin(), pasted.end(), '\n', ';');
+                    pasted.pop_back();   // (the last line's)
+                }
+            }
+        } else {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+            ImGui::TextUnformatted(pasted.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Text(tr("Replace %s's settings with this code?"), character.c_str());
+            if (ImGui::Button((std::string(tr("Apply")) + "##xiris_import").c_str())) { import_code(pasted); ImGui::CloseCurrentPopup(); }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button((std::string(tr("Cancel")) + "##xiris_import").c_str())) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     const auto &list = others(now);
     if (list.empty()) return;
     if (std::find(list.begin(), list.end(), copy_from) == list.end()) copy_from = list[0];
     ImGui::SameLine();
+    ImGui::SetNextItemWidth(combo_width());
     if (ImGui::BeginCombo((std::string(tr("Copy From")) + "##xiris_copy").c_str(), copy_from.c_str())) {
         for (const auto &n : list) if (ImGui::Selectable(n.c_str(), n == copy_from)) copy_from = n;
         ImGui::EndCombo();
@@ -773,8 +907,10 @@ void copy_row(ULONGLONG now) {
     if (ImGui::Button((std::string(tr("Copy")) + "##xiris_copy").c_str())) ImGui::OpenPopup("##xiris_copy");
     {
         char tip[512];
-        snprintf(tip, sizeof tip, tr("Replaces %s's settings with the chosen character's, at once and at every login. The VR tab's headset placement settings are kept."), character.c_str());
+        snprintf(tip, sizeof tip, tr("Replaces %s's look with the chosen character's, at once and at every login. %s's frame rate, upscaling, DLSS, frame generation and VR settings are kept, and so are HDR's switch and its two brightness values."),
+                 character.c_str(), character.c_str());
         help(tip);
+        footer_end();
     }
     if (ImGui::BeginPopup("##xiris_copy")) {
         ImGui::Text(tr("Replace %s's settings with %s's?"), character.c_str(), copy_from.c_str());
@@ -785,13 +921,16 @@ void copy_row(ULONGLONG now) {
     }
 }
 
+ImVec2 panel_right;   // (beside the panel's right edge: where Effect Lighting's window first opens)
 void panel_window(ULONGLONG now) {
+    footer_right = footer_seen, footer_seen = 0;
     ImGui::SetNextWindowSize(ImVec2(560 * scale_now, 0), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("XIris", &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         // ImGui measures a window it makes on one hidden frame, at almost no width when a saved size is in
         // panel-layout.ini: the lines that wrap at the panel's edge break after every word there, so the first frame
-        // shown would be far too tall. One more hidden frame measures them at the panel's own width.
-        if (!panel_made) ImGui::GetCurrentWindow()->HiddenFramesCannotSkipItems = 2, panel_made = true;
+        // shown would be far too tall. More hidden frames measure them at the panel's own width, and let the tab's
+        // scrolling part (page) take its size before the panel takes it from that.
+        if (!panel_made) ImGui::GetCurrentWindow()->HiddenFramesCannotSkipItems = 3, panel_made = true;
         if (value("ready") != "1") {
             ImGui::TextUnformatted(tr("XIris is starting."));
         } else {
@@ -827,13 +966,13 @@ void panel_window(ULONGLONG now) {
                             if (subs[j].word == "quality" && mode != 3) continue;   // (path tracing's own)
                             const std::string sub_label = subs[j].title + "###sub_" + subs[j].word;
                             if (ImGui::BeginTabItem(sub_label.c_str(), nullptr, select_sub == j ? ImGuiTabItemFlags_SetSelected : 0)) {
-                                draw(rows(subs[j].word, values));
+                                page(rows(subs[j].word, values));
                                 ImGui::EndTabItem();
                             }
                         }
                         ImGui::EndTabBar();
                     } else if (!lit) {
-                        draw(rows(all[i].word, values));
+                        page(rows(all[i].word, values));
                     }
                     ImGui::EndTabItem();
                 }
@@ -845,11 +984,12 @@ void panel_window(ULONGLONG now) {
             if (sub_drawn || !mode) select_sub = -1;
             ImGui::Separator();
             ImGui::TextDisabled("%s", save_failed ? tr("Changes could not be saved for the next start.")
-                                      : character.empty() ? tr("Changes apply at once. Log in to save them for your character.")
+                                      : character.empty() ? tr("Changes apply at once, until you log in: then your character's saved settings load.")
                                       : tr("Changes apply at once and are saved. Right-click a setting to reset it."));
             ImGui::SameLine();
             if (ImGui::Button(tr("Reset to Defaults"))) ImGui::OpenPopup("##xiris_reset");
             help(tr("Every setting back to XIris's starting values, at once and at the next start. The VR tab's headset placement settings are kept."));
+            footer_end();
             if (ImGui::BeginPopup("##xiris_reset")) {
                 ImGui::TextUnformatted(tr("Put every setting back to XIris's starting values?"));
                 if (ImGui::Button((std::string(tr("Reset Everything")) + "##xiris_reset").c_str())) { reset_all(); ImGui::CloseCurrentPopup(); }
@@ -859,6 +999,8 @@ void panel_window(ULONGLONG now) {
             }
             copy_row(now);
         }
+        if (!ImGui::GetCurrentWindow()->Hidden)   // (not on its measuring frames)
+            panel_right = ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x + 8 * scale_now, ImGui::GetWindowPos().y);
     }
     ImGui::End();
 }
@@ -867,6 +1009,15 @@ constexpr ImGuiWindowFlags CORNER = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFla
     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
 // The FPS counter (panel fps): the game's frames over each half second, and under them what reaches the eye beside them,
 // as the renderer counts it: frame generation's frames (FG) or the headset's moved pictures (SW, spacewarp).
+// Effect Lighting's own window, from its button on the Lighting tab, while the panel is open.
+void effects_window() {
+    if (panel_right.x <= 0) return;   // (until the panel has been measured: it opens beside it)
+    ImGui::SetNextWindowSize(ImVec2(460 * scale_now, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(panel_right, ImGuiCond_FirstUseEver);
+    const std::string title = std::string(tr("Effect Lighting")) + "###xiris_effects";
+    if (ImGui::Begin(title.c_str(), &effects_open, ImGuiWindowFlags_AlwaysAutoResize)) draw(rows("effect_lights", values));
+    ImGui::End();
+}
 void fps_window() {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
@@ -903,7 +1054,7 @@ void init(HWND w, const std::wstring &dll_folder) {
     CreateDirectoryW(folder.c_str(), nullptr);
     CreateDirectoryW((folder + L"characters").c_str(), nullptr);
     init_i18n(dll_folder);
-    mouse_file_name = dll_folder + L"\\look-command-" + std::to_wstring(GetCurrentProcessId()) + L".txt.mouse";   // (look_settings.cpp's own_file)
+    mouse_file_name = xi12::layout::folder(dll_folder, L"commands") + L"look-command-" + std::to_wstring(GetCurrentProcessId()) + L".txt.mouse";   // (look_settings.cpp's own_file)
     follow_game_mouse();
     xi12::native::look_settings_panel(&command);
     applied = false, next_try = 0;   // a new graphics device starts from the start values: the character's are sent again
@@ -918,6 +1069,8 @@ void shutdown() {
     if (context) ImGui::DestroyContext(context);
     context = nullptr, font_en = font_zh = font_ja = nullptr, scale_now = 0, window = nullptr;
 }
+
+bool character_applied() { return applied && !character.empty(); }
 
 int command(const char *words) {
     std::string w = words ? words : "";
@@ -959,6 +1112,7 @@ ImDrawData *frame(unsigned width, unsigned height) {
     mouse_in(width, height);
     ImGui::NewFrame();
     if (open) panel_window(now);
+    if (open && effects_open && value("ready") == "1") effects_window();
     if (fps_on) fps_window();
     else fps_since = -1;
     if (!notice.empty()) notice_window(notice);

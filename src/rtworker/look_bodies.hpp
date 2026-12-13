@@ -30,6 +30,8 @@ class LookBodies {
     D3D12_GPU_VIRTUAL_ADDRESS build(ID3D12GraphicsCommandList4 *list, const Slot &slot, unsigned r, const wchar_t *mapping, FILE *log);
     // The fades of job slot `r` (one uint32 per geometry of its bottom structure): always a valid buffer once open.
     D3D12_GPU_VIRTUAL_ADDRESS fades(unsigned r) const;
+    // The last build's number for the slot's body `body` (its geometry in the bottom structure), 255: not built.
+    uint32_t geometry_of(uint32_t body) const { return body < max_bodies ? numbers_[body] : 255u; }
     void collect(unsigned r);          // job slot `r` has run: its build's GPU time into the control block
     void retire(uint64_t completed);   // what our queue is past goes
     void close();
@@ -50,6 +52,7 @@ class LookBodies {
     Control *c_ = nullptr;
     // The pool: the one opened (its serial), and the last serial that could not be opened (never tried again).
     ComPtr<ID3D12Resource> pool_;
+    ComPtr<ID3D12Resource> mirror_;   // under Wine, what was opened: pool_ is then our own copy of it (mirror.hpp)
     uint64_t serial_ = 0, failed_serial_ = 0;
     UINT64 pool_size_ = 0;
     // The bottom structure's arena and the scratch of its build, shared by the jobs (one at a time on the queue).
@@ -66,6 +69,7 @@ class LookBodies {
     const uint64_t *ticks_ = nullptr;
     bool timed_[kRing]{};
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometry_;
+    uint8_t numbers_[max_bodies]{};   // geometry_of's
     std::vector<Retired> retired_;
     // The log every 600 jobs with the sun whose hand-off names a pool: the jobs so far; since the last line the builds
     // recorded, their bodies and triangles, the bodies left out (outside the pool, no triangles); at the last line the

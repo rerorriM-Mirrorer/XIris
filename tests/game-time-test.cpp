@@ -1,9 +1,13 @@
 // The game's clock as XIris keeps it (src/native/game_clock.hpp), offline: the tick every reader gets at steady and uneven frame
 // rates, a stall, and the frame limit's rate in each case.
 #include "game_clock.hpp"
+#include "guarded_read.hpp"
+#include <windows.h>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
+using xi12::native::read_guarded;
 using xi12::native::FrameLimit;
 using xi12::native::GameStep;
 using xi12::native::PacedCountdown;
@@ -168,6 +172,23 @@ int main() {
         CHECK(phase == (7 + 30) % 26);                  // one second: 30 native frames
         PhaseClock q;
         CHECK(q.next(99, 0, 24) == 0);                  // a counter outside the cycle starts at 0
+    }
+    // The timing code's reads of the game's memory (guarded_read.hpp): the bytes where they can be read, "no" where they
+    // cannot (a null pointer, a page no one may read, a read that runs into one), never a fault.
+    {
+        auto *pages = static_cast<uint8_t *>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        CHECK(pages != nullptr);
+        for (unsigned i = 0; i < 4096; ++i) pages[i] = uint8_t(i * 37 + 11);
+        DWORD old = 0;
+        CHECK(VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &old));
+        const auto at = reinterpret_cast<uintptr_t>(pages);
+        uint8_t got[16]{};
+        CHECK(read_guarded(at + 4096 - 16, got, 16) && !std::memcmp(got, pages + 4096 - 16, 16));   // up to the page's end
+        CHECK(!read_guarded(at + 4096, got, 4));        // the unreadable page
+        CHECK(!read_guarded(at + 4096 - 8, got, 16));   // half in it
+        CHECK(!read_guarded(0, got, 4) && !read_guarded(0x16C, got, 4));   // no object: its field's offset alone
+        VirtualFree(pages, 0, MEM_RELEASE);
+        CHECK(!read_guarded(at, got, 4));               // memory the game has freed
     }
     std::printf("PASS %u checks\n", checks);
     return 0;

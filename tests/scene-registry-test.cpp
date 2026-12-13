@@ -18,6 +18,8 @@
 #include "effect_coordinates.hpp"
 #include "vr_cursor_discovery.hpp"
 #include "lamps.hpp"
+#include "memory_reader.hpp"
+#include "game.hpp"
 #include "material_maps.hpp"
 #include "xi.hpp"
 #include <cstdio>
@@ -30,7 +32,7 @@ void log(const char *, ...) {}
 // This offline target links the real private-state serializer, never a configured live-client hook.
 int cfg_int(const char *,int fallback) { return fallback; }
 std::string cfg(const char *,const char *fallback) { return fallback; }
-// (The lamps' file of learned places, lamp-places.txt beside the renderer: here in the temporary folder.)
+// (The lamps' file of learned places, lamp-places.txt in xiris\cache beside the renderer: here under the temporary folder.)
 std::wstring dll_dir() { wchar_t folder[MAX_PATH]{}; GetTempPathW(MAX_PATH,folder); return folder; }
 }
 #include "native.hpp"
@@ -43,6 +45,10 @@ HitchScope::~HitchScope() {}
 using namespace xi12::native;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %u: %s\n",__LINE__,#x); exit(1); } ++checks; } while(0)
 unsigned checks=0;
+// The detour test's function (x+1) and its hook, which calls the moved bytes and adds 100.
+using Plus=int(__cdecl *)(int);
+Plus plus_original=nullptr;
+int __cdecl plus_hook(int x) { return plus_original(x)+100; }
 // Every `new` of this program is counted: what runs for each character each frame must take nothing from the heap.
 unsigned allocations=0;
 void *operator new(size_t size) { ++allocations; if (void *p=malloc(size?size:1)) return p; throw std::bad_alloc(); }
@@ -71,6 +77,172 @@ void *map_image(const char *path) {
     return memory;
 }
 int main(int argc,char **argv) {
+    {   // The lamp registry's reader (memory_reader.hpp): a stretch of memory is kept whole, so a read that runs
+        // downward through it, as a data file's list of resources does, asks Windows a few times, not once a page; the
+        // answers are what asking every time gives.
+        const size_t page=4096;
+        auto *block=static_cast<uint8_t *>(VirtualAlloc(nullptr,16*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        CHECK(block!=nullptr);
+        const auto at=[&](unsigned n) { return reinterpret_cast<uintptr_t>(block)+n*page; };
+        unsigned asked=0;
+        {   // one stretch, read from its last page down to its first
+            MemoryReader reader;reader.asked=&asked;
+            for(int n=15;n>=0;--n) CHECK(reader(at(unsigned(n))+8,48));
+            CHECK(asked==2);                                    // the asked page, then the allocation from its start
+            CHECK(reader(at(15)+page-48,48) && !reader(at(15)+page-48,49) && asked==2);   // up to the stretch's end, not past it
+        }
+        DWORD old=0;
+        CHECK(VirtualProtect(block+8*page,page,PAGE_NOACCESS,&old));   // now three stretches: pages 0-7, 8, 9-15
+        {
+            MemoryReader reader;reader.asked=&asked;asked=0;
+            CHECK(reader(at(15)+8,48) && asked==4);             // the asked page, then the three stretches up to its own
+            for(int n=14;n>=9;--n) CHECK(reader(at(unsigned(n))+8,48));
+            CHECK(asked==4);
+            CHECK(!reader(at(8)+8,48) && asked==5);             // the page no one may read
+            CHECK(!reader(at(9)-8,48));                         // a read that starts in it
+            CHECK(!reader(at(8)-8,48) && asked==8);             // a read that runs into it (its own stretch found: two questions)
+            for(int n=7;n>=0;--n) CHECK(reader(at(unsigned(n))+8,48));
+            CHECK(reader(at(8)-48,48) && asked==8);             // pages 0-7 known whole by then
+            CHECK(!reader(0,48) && asked==8);                   // no pointer: no question
+        }
+        CHECK(VirtualProtect(block+8*page,page,PAGE_READWRITE,&old));
+        for(unsigned n=0;n<16;n+=2) CHECK(VirtualProtect(block+n*page,page,PAGE_READONLY,&old));   // sixteen stretches
+        {   // more stretches than are worth walking: that allocation's pages are kept as Windows answers, as before
+            MemoryReader reader;reader.asked=&asked;asked=0;
+            auto *wide=static_cast<uint8_t *>(VirtualAlloc(nullptr,40*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+            CHECK(wide!=nullptr);
+            for(unsigned n=0;n<40;n+=2) CHECK(VirtualProtect(wide+n*page,page,PAGE_READONLY,&old));   // forty stretches
+            const auto wide_at=[&](unsigned n) { return reinterpret_cast<uintptr_t>(wide)+n*page; };
+            CHECK(reader(wide_at(39)+8,48) && asked==1+MemoryReader::kMostStretches);   // walked, then given up
+            CHECK(reader(wide_at(37)+8,48) && asked==2+MemoryReader::kMostStretches);   // one question a page from then on
+            CHECK(reader(wide_at(39)+8,48) && asked==2+MemoryReader::kMostStretches);   // (what was answered is kept)
+            CHECK(reader(at(15)+8,48) && asked==2+MemoryReader::kMostStretches+1+15);   // another allocation: the fifteen stretches below its page
+            VirtualFree(wide,0,MEM_RELEASE);
+        }
+        VirtualFree(block,0,MEM_RELEASE);
+        { MemoryReader reader;reader.asked=&asked;asked=0;CHECK(!reader(at(3)+8,48) && asked==1); }   // memory the game has freed
+    }
+    {   // The game's detours (front/game.cpp): the first bytes move into a trampoline that runs them and jumps back,
+        // the hook is called in their place, removal puts them back. One that cannot be written leaves nothing behind.
+        auto *code=static_cast<uint8_t *>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
+        CHECK(code!=nullptr);
+        const uint8_t plus_one[]{0x90,0x90,0x90,0x90,0x90,0x90,0x8B,0x44,0x24,0x04,0x83,0xC0,0x01,0xC3};   // (nops) return x+1
+        memcpy(code,plus_one,sizeof plus_one);
+        const auto plus=reinterpret_cast<Plus>(code);
+        void *hook=reinterpret_cast<void *>(&plus_hook);
+        xi12::game::Detour d;
+        CHECK(xi12::game::install(d,uintptr_t(code),hook) && d.installed && xi12::game::is_jump_to(uintptr_t(code),hook));
+        plus_original=reinterpret_cast<Plus>(d.trampoline);
+        CHECK(plus(1)==102);
+        CHECK(xi12::game::remove(d) && !d.installed && !memcmp(code,plus_one,sizeof plus_one) && plus(1)==2);
+        CHECK(xi12::game::install(d,uintptr_t(code),hook) && plus(1)==102);
+        const uint8_t other[5]{0xE9,0,0,0,0};   // another tool's jump on top of ours: ours stays, as a pass-through
+        uint8_t ours[5];memcpy(ours,code,5);memcpy(code,other,5);
+        CHECK(!xi12::game::remove(d) && d.installed);
+        memcpy(code,ours,5);
+        CHECK(xi12::game::remove(d) && plus(1)==2);
+        CHECK(xi12::game::install(d,uintptr_t(code),hook,6) && code[5]==0x90 && plus(1)==102);   // six bytes moved: a jump, a nop
+        CHECK(xi12::game::remove(d) && !memcmp(code,plus_one,sizeof plus_one) && plus(1)==2);
+        CHECK(!xi12::game::install(d,0,hook) && !xi12::game::install(d,uintptr_t(code),hook,4) && !d.installed);   // (none found; too few)
+        // Code that cannot be made writable (a read-only view: VirtualProtect refuses it)
+        const HANDLE mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,4096,nullptr);
+        CHECK(mapping!=nullptr);
+        if(auto *writer=static_cast<uint8_t *>(MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,0))) { memcpy(writer,plus_one,sizeof plus_one);UnmapViewOfFile(writer); }
+        auto *view=static_cast<const uint8_t *>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,0));
+        CHECK(view!=nullptr && !memcmp(view,plus_one,sizeof plus_one));
+        xi12::game::Detour refused;
+        CHECK(!xi12::game::install(refused,uintptr_t(view),hook) && !refused.installed && !refused.target && !refused.trampoline);
+        CHECK(!memcmp(view,plus_one,sizeof plus_one));
+        if(auto *writer=static_cast<uint8_t *>(MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,0))) {   // ours there, but no longer writable
+            const auto rel=int32_t(uintptr_t(hook)-(uintptr_t(view)+5));writer[0]=0xE9;memcpy(writer+1,&rel,4);UnmapViewOfFile(writer);
+        }
+        refused.target=uintptr_t(view);refused.hook=hook;refused.installed=true;
+        CHECK(xi12::game::is_jump_to(uintptr_t(view),hook) && !xi12::game::remove(refused) && refused.installed);   // (still ours)
+        UnmapViewOfFile(view);CloseHandle(mapping);VirtualFree(code,0,MEM_RELEASE);
+    }
+    {   // Two bytes of code switched between the game's and ours (front/game.cpp), as the character shadows and full detail do
+        using Switch=xi12::game::CodeSwitch;
+        auto *code=static_cast<uint8_t *>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        CHECK(code!=nullptr);
+        code[0]=0x0f;code[9]=0x84;
+        Switch s{nullptr,{uintptr_t(code),uintptr_t(code+9)},{0x0f,0x84},{0x90,0xe9}};   // (the module: none, as FFXiMain.dll here)
+        CHECK(!strcmp(s.state("ours","game"),"game") && s.set(false)==Switch::Same);
+        CHECK(s.set(true)==Switch::Switched && code[0]==0x90 && code[9]==0xe9 && !strcmp(s.state("ours","game"),"ours"));
+        CHECK(s.set(true)==Switch::Same);
+        code[9]=0x11;   // another tool's byte: left alone either way
+        CHECK(!strcmp(s.state("ours","game"),"changed") && s.set(false)==Switch::Changed && s.set(true)==Switch::Changed && code[9]==0x11);
+        code[9]=0xe9;
+        CHECK(s.restore()==Switch::Switched && code[0]==0x0f && code[9]==0x84);
+        CHECK(!strcmp(s.state("ours","game"),"unavailable") && s.set(true)==Switch::Same && code[0]==0x0f);   // forgotten
+        VirtualFree(code,0,MEM_RELEASE);
+    }
+    {   // The zone's water: an object's level from its flags word, the map from above, its boxes.
+        CHECK(scene_view_water_level(0)==0.f && scene_view_water_level(0xFC00003Fu)==0.f);   // (the bits beside the level)
+        CHECK(scene_view_water_level((uint32_t(1997)&0xFFFFFu)<<6)==1997.f/256 && scene_view_water_level((uint32_t(-512)&0xFFFFFu)<<6)==-2.f);
+        CHECK(water_map_build({}).empty());
+        const auto square=[](float level) { return std::vector<SceneViewWater>{{{0,3,0},{10,3,0},{0,3,10},level},{{10,3,0},{10,3,10},{0,3,10},level}}; };
+        auto faces=square(0.f);
+        WaterMap map=water_map_build(faces);
+        CHECK(!map.empty() && map.faces==2 && map.levels==1 && map.origin_x==-18.f && map.origin_z==-18.f);
+        CHECK(map.at(5,5)==0.f && map.at(0.5f,9.5f)==0.f);                       // over the water
+        CHECK(map.at(-0.5f,5)==0.f && map.at(11.5f,5)==0.f && map.at(5,-1.5f)==0.f);   // the squares within a unit of its edge
+        CHECK(map.at(12.5f,5)==WaterMap::kNone && map.at(5,12.5f)==WaterMap::kNone && map.at(-2.5f,5)==WaterMap::kNone && map.at(500,5)==WaterMap::kNone);   // farther: none
+        {   // The shore: the nearest water's level and how far, kShore squares round it; none beyond.
+            const auto far_at=[&](float x,float z) { return map.shore_far[size_t(std::floor(z-map.origin_z))*map.width+size_t(std::floor(x-map.origin_x))]; };
+            const auto shore_at=[&](float x,float z) { return map.shore[size_t(std::floor(z-map.origin_z))*map.width+size_t(std::floor(x-map.origin_x))]; };
+            CHECK(far_at(5,5)==0 && shore_at(5,5)==0.f && far_at(12.5f,5)==1 && shore_at(12.5f,5)==0.f);
+            CHECK(far_at(20.5f,5)==9 && far_at(20.5f,20.5f)==9 && far_at(27.5f,5)==16 && shore_at(27.5f,5)==0.f);
+            CHECK(far_at(28.5f,5)==255 && shore_at(28.5f,5)==WaterMap::kNone && map.at(20.5f,5)==WaterMap::kNone);   // (the shore is not water)
+            const size_t i=size_t(std::floor(5-map.origin_z))*map.width+size_t(std::floor(20.5f-map.origin_x));
+            CHECK(water_shore_packed(map,i)==(9u<<16) && water_shore_packed(map,i+8)==0);   // (level 0, 9 away; none past 16)
+            map.shore[i]=-2.5f; CHECK(water_shore_packed(map,i)==((9u<<16)|uint16_t(-160)));
+        }
+        {   // Inward from the edge: 1 on the water's edge square, kInside at most, 0 off the water.
+            const auto in_at=[&](float x,float z) { return map.inside[size_t(std::floor(z-map.origin_z))*map.width+size_t(std::floor(x-map.origin_x))]; };
+            CHECK(in_at(11.5f,5)==1 && in_at(-1.5f,5)==1 && in_at(-0.5f,5)==2 && in_at(5,-1.5f)==1);   // (the water reaches x -2 to 11)
+            CHECK(in_at(10.5f,5)==2 && in_at(5,5)==WaterMap::kInside && in_at(12.5f,5)==0 && in_at(20.5f,5)==0);
+        }
+        for(const auto &f:square(5.f)) faces.push_back(f);                        // two levels over one place: the lower water's (+y is down)
+        map=water_map_build(faces);
+        CHECK(map.levels==2 && map.at(5,5)==5.f);
+        CHECK(water_map_build(square(0.f),8).empty());                            // wider than the limit: no map
+        {   // A level of 0 beside water with a level. Its bed at 3 lies under 2: the sea beside the sea, and it takes 2.
+            // Its bed at 3 stands above 7.8: an upper pond, water at 0. A shore of its own at 0 (its bed from 0.5): its
+            // own water, whatever lies beside it. Taken whole once entered: its far end, bed at 1, with the rest.
+            const auto bed=[&](float level,float y,float x) { auto f=square(level); for(auto &g:f) { g.a.y=g.b.y=g.c.y=y; g.a.x+=x; g.b.x+=x; g.c.x+=x; } return f; };
+            const auto with=[&](std::vector<SceneViewWater> a,const std::vector<SceneViewWater> &b) { a.insert(a.end(),b.begin(),b.end()); return a; };
+            const WaterMap under=water_map_build(with(bed(0.f,3.f,0),bed(2.f,3.f,10))), over=water_map_build(with(bed(0.f,3.f,0),bed(7.8f,9.f,10)));
+            CHECK(under.at(2,5)==2.f && under.at(15,5)==2.f && under.taken>0);
+            CHECK(over.at(2,5)==0.f && over.at(15,5)==7.8f && over.taken==0);
+            const WaterMap shore=water_map_build(with(bed(0.f,0.5f,0),bed(-0.7f,0.5f,10)));
+            CHECK(shore.at(2,5)==0.f && shore.at(15,5)==-0.7f && shore.taken==0);
+            const WaterMap whole=water_map_build(with(with(bed(0.f,5.f,0),bed(0.f,3.f,-10)),bed(4.f,5.f,10)));
+            CHECK(whole.at(2,5)==4.f && whole.at(-8,5)==4.f && whole.at(15,5)==4.f);   // (the far end stands a unit over the water: dry)
+            CHECK(water_map_build(square(0.f)).taken==0);                              // alone: water at 0
+            // One canal over another (Bastok Markets): water at -4 over a bed at -2, right over water at 7.8 over a bed at
+            // 8. The upper bed is under the upper water, the lower bed under the lower; between them (the upper canal's
+            // outside wall) dry. Water a unit or less over the other: the lower alone.
+            const WaterMap two=water_map_build(with(bed(-4.f,-2.f,0),bed(7.8f,8.f,0)));
+            CHECK(two.stacked>0 && two.at(5,5)==7.8f && two.at(5,-2.f,5)==-4.f && two.at(5,8.f,5)==7.8f && two.at(5,-1.f,5)==7.8f);
+            CHECK(0.f-two.at(5,0.f,5)<0 && -5.f-two.at(5,-5.f,5)<0);                   // (over the water it belongs to: dry)
+            const WaterMap close_by=water_map_build(with(bed(1.f,2.f,0),bed(1.5f,2.f,0)));
+            CHECK(close_by.stacked==0 && close_by.upper.empty() && close_by.at(5,2.f,5)==1.5f);
+        }
+        // The sea the game draws past the water it marks (Kazham): each sheet's box at its height, the highest where two lie
+        // over one square, none beyond them; and the levels the faces gave, for which sheets count.
+        {
+            CHECK(water_sheets_build({}).empty());
+            const WaterSheets sea=water_sheets_build({{-0.02f,0,0,40,20},{-0.5f,30,0,60,8}});
+            CHECK(!sea.empty() && sea.at(10,10)==-0.02f && sea.at(35,4)==-0.5f && sea.at(50,15)==WaterMap::kNone && sea.at(-10,0)==WaterMap::kNone);
+            CHECK(water_sheets_build({{0,0,0,1e6f,10}}).empty());                       // wider than the limit: none
+            CHECK(water_map_build(square(0.f)).marked.size()==1);
+            // A sheet counts only when most of its points lie past the marked water (a wave strip along the shore does not).
+            const WaterMap marked=water_map_build(square(0.f));
+            const float shore[4][2]{{1,1},{9,1},{9,9},{40,9}}, open[4][2]{{1,1},{40,1},{40,40},{1,40}};
+            CHECK(!water_sheet_past_marked(marked,shore,4,0.f) && water_sheet_past_marked(marked,open,4,0.f));
+            CHECK(water_sheet_past_marked(marked,shore,4,5.f) && !water_sheet_past_marked(marked,open,0,0.f));   // (another level's water: past it)
+        }
+    }
     // A model the game freed while it waited for its textures (Escha - Zi'Tah): a slot that cannot be read or holds
     // no pointer counts as ready (the model is read again), the reread gives 0 (changed), and a scene read that faults in the
     // game's memory drops our scene, never the game.
@@ -107,7 +279,7 @@ int main(int argc,char **argv) {
         CHECK(lamp_glass_surfaces({hood,glass,far_glass},{{0,0,0},{5,0,0}})==6);   // each lamp its own glass
         CHECK(lamp_glass_surfaces({},{{0,0,0}})==0);
     }
-    // A dark copy's glass (lamps_models): found around a lamp of ours as around the game's flame; found again when they change.
+    // A dark copy's glass (lit with lamps as our own lights): found around a lamp of ours as around the game's flame; found again when they change.
     {
         const auto lamps=std::make_unique<LampRegistry>(); const auto registry=std::make_unique<SceneRegistry>();   // (too big for the stack)
         SceneRegistry &r=*registry; r.lamps=lamps.get(); r.lamp_glass_on=true;
@@ -472,11 +644,12 @@ int main(int argc,char **argv) {
         };
         fade(1.f,1.f);
         SceneObject o{};o.family=SceneFamily::Actor;o.actor=uintptr_t(actor.data());o.native_ready=true;
+        o.view_fade=std::make_unique<ActorViewFadeState>();o.owned_materials=std::make_unique<OwnedActorMaterials>();   // (as touch() makes a character's)
         o.owned_assets_model=o.owned_pose_model=0x200;o.actor_ticks=o.owned_pose_tick=7;
         o.owned_assets_owner=9;o.owned_assets_revision=2;
         o.owned_assets=std::make_shared<OwnedActorAssets>();o.owned_deformation=std::make_shared<OwnedActorDeformation>();
         o.owned_deformation->pose_tick=7;o.owned_deformation->assets_owner=9;o.owned_deformation->assets_revision=2;
-        CHECK(o.owned_materials.begin(o.actor,o.owned_assets_model,11));o.owned_materials.tick=11;o.owned_materials.publications=1;
+        CHECK(o.owned_materials->begin(o.actor,o.owned_assets_model,11));o.owned_materials->tick=11;o.owned_materials->publications=1;
         CHECK(owned_actor_current(scene,o));
         CHECK(owned_actor_alpha(0)==128);
         // A fading body stays ours (drawn the game's offscreen way); its alpha byte follows the game's arithmetic:
@@ -520,15 +693,17 @@ int main(int argc,char **argv) {
         o.owned_pose_model=0;CHECK(!owned_actor_eye_visible(scene,o)); // Reload cannot show the old copy.
         o.owned_pose_model=o.owned_assets_model;CHECK(owned_actor_eye_visible(scene,o));
         // Merged eye rules must preserve loading limits even when Invisible publication is enabled.
+        // Invisible (issue 98): the main view and the eyes draw it once enabled; lighting and shadows never take it.
+        const bool current_before=owned_actor_current(scene,o);CHECK(current_before);
         o.hidden=o.invisible=true;
-        CHECK(!owned_actor_eye_visible(scene,o));
-        scene.invisible_eye_body=true;CHECK(owned_actor_eye_visible(scene,o));
-        CHECK(!owned_actor_current(scene,o));CHECK(!owned_actor_retained(scene,o));
+        CHECK(!owned_actor_eye_visible(scene,o));CHECK(!owned_actor_current(scene,o));
+        scene.invisible_body=true;CHECK(owned_actor_eye_visible(scene,o));
+        CHECK(owned_actor_current(scene,o)==current_before);CHECK(!owned_actor_retained(scene,o));
         o.actor=0;CHECK(!owned_actor_eye_visible(scene,o));o.actor=loaded_actor;
         o.owned_pose_model=0;CHECK(!owned_actor_eye_visible(scene,o));o.owned_pose_model=o.owned_assets_model;
-        o.selection_hidden=true;CHECK(!owned_actor_eye_visible(scene,o));o.selection_hidden=false;
-        o.native_hide_known=o.native_hidden=true;CHECK(!owned_actor_eye_visible(scene,o));
-        o.native_hide_known=o.native_hidden=false;o.hidden=o.invisible=false;scene.invisible_eye_body=false;
+        o.selection_hidden=true;CHECK(!owned_actor_eye_visible(scene,o));CHECK(!owned_actor_current(scene,o));o.selection_hidden=false;
+        o.native_hide_known=o.native_hidden=true;CHECK(!owned_actor_eye_visible(scene,o));CHECK(!owned_actor_current(scene,o));
+        o.native_hide_known=o.native_hidden=false;o.hidden=o.invisible=false;scene.invisible_body=false;
         OwnedActorView view{31,11,7,11,50};CHECK(view.current(31,7,11));
         CHECK(!view.current(32,7,11));CHECK(!view.current(31,8,11));CHECK(!view.current(31,7,12));
         view.passes=0;CHECK(!view.current(31,7,11));
@@ -595,6 +770,17 @@ int main(int argc,char **argv) {
             for (unsigned i=0;i<3;++i) CHECK(steady.capture(addr(actor),addr(model),addr(manager),0x123456));
             const unsigned before=allocations;
             CHECK(steady.capture(addr(actor),addr(model),addr(manager),0x123456) && allocations==before);
+        }
+        {   // Another clip at a freed one's address: the kept copy goes when the clip's own bytes (from +0x30) change, and
+            // stays when only the game's bookkeeping before them does (+0x18 changes in play; code review finding 13).
+            OwnedActorAnimation kept; CHECK(kept.capture(addr(actor),addr(model),addr(manager),0x123456));
+            const auto first=kept.inputs().nodes[0].clip;
+            put(clip,0x18,uint32_t(7));
+            CHECK(kept.capture(addr(actor),addr(model),addr(manager),0x123456) && kept.inputs().nodes[0].clip==first);
+            put(clip,0x3a+48,3.f);
+            CHECK(kept.capture(addr(actor),addr(model),addr(manager),0x123456) && kept.inputs().nodes[0].clip!=first);
+            float now; memcpy(&now,kept.inputs().nodes[0].clip->bytes.data()+0x3a+48,sizeof now); CHECK(now==3.f);
+            put(clip,0x3a+48,2.f); put(clip,0x18,uint32_t(0));
         }
         CHECK(owned_animation.capture(addr(actor),addr(model),addr(manager),0x123456));
         float sentinel; memcpy(&sentinel,model.data()+0xbc,sizeof sentinel); CHECK(sentinel==-1.f);
@@ -979,6 +1165,25 @@ int main(int argc,char **argv) {
         put(object.data(),l.object_subarea,zero);CHECK(scene_view_refresh(uintptr_t(owner.data()),l,copied));
         const uint32_t other_area=100;put(owner.data(),4,other_area);CHECK(!scene_view_refresh(uintptr_t(owner.data()),l,copied));
         CHECK(scene_view_snapshot(uintptr_t(owner.data()),l,uintptr_t(placement.data()),4,32,copied));
+        {   // The zone's water map is made only while it is wanted (Water (Trial)): not at a zone's first read without it,
+            // at once when it is wanted in the middle of the zone, once, and gone when it no longer is.
+            std::vector<uint8_t> wet_owner(0x100),wet_object(0xc0),wet_geometry(16),wet_cell(16);
+            uint16_t wet_triangles[]{0x8000,1,2,0x8000};   // (surface type 9: water)
+            uint32_t wet_cells[]{uint32_t(uintptr_t(wet_cell.data()))},renderer[8]{};
+            put(wet_owner.data(),l.width,one);put(wet_owner.data(),l.height,one);put(wet_owner.data(),4,excluded);pointer(wet_owner.data(),l.grid,wet_cells);
+            put(wet_object.data(),0,identity);put(wet_object.data(),0x40,identity);
+            pointer(wet_geometry.data(),0,vertices);pointer(wet_geometry.data(),4,normals);pointer(wet_geometry.data(),8,wet_triangles);put(wet_geometry.data(),12,one_triangle);
+            put(wet_cell.data(),0,one);pointer(wet_cell.data(),4,wet_object.data());pointer(wet_cell.data(),8,wet_geometry.data());put(wet_cell.data(),12,zero);
+            auto held=std::make_unique<SceneRegistry>(); auto &r=*held;   // (on the heap: main's stack is full)
+            r.layout.placement_step=1;r.layout.pool_step=16;r.view_requested=true;r.view_layout=l;
+            r.view_layout.collision_owner=uint32_t(uintptr_t(wet_owner.data())-uintptr_t(renderer));
+            ZoneLight zone{};zone.player=1;zone.renderer=uintptr_t(renderer);
+            r.begin(&zone,1);CHECK(r.view_ready && r.view_grid.collisions.size()==1 && r.water_map.empty() && !r.water_read);
+            auto made=r.water_generation;
+            r.water_wanted=true;r.begin(&zone,2);CHECK(r.view_ready && r.water_read && r.water_map.faces==1 && r.water_generation!=made);
+            made=r.water_generation;r.begin(&zone,3);CHECK(r.water_generation==made && r.water_map.faces==1);
+            r.water_wanted=false;r.begin(&zone,4);CHECK(r.view_ready && r.water_map.empty() && !r.water_read && r.water_generation!=made);
+        }
         l.own_flag=1;l.own_distance=4;l.placement_position=8;
         for(unsigned i=0;i<4;++i) {placement[i*32]=2;const XMFLOAT3 origin{0,0,0};put(placement.data(),i*32+8,origin);}
         SceneRegistry audit;audit.view_requested=audit.view_ready=audit.view_compare=audit.view_has_lists=true;audit.view_layout=l;audit.view_grid=copied;

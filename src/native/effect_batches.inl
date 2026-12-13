@@ -90,8 +90,7 @@ bool prepare_effect_batch(D3DPRIMITIVETYPE type,UINT primitive_count) {
 uint64_t effect_batch_dump_frame_=UINT64_MAX;
 void dump_effect_batch(size_t base) {
     if(!dump_ || effect_batch_dump_frame_==r_.frame) return;
-    const auto &buffer=streams_[0].vb->buf;
-    const uint8_t *source=buffer.dynamic?buffer.slice.cpu:(buffer.shadow.empty()?nullptr:buffer.shadow.data());
+    const uint8_t *source=stream_vertices(UINT(base),UINT(effect_batch_centres_.size()));
     if(!source) return;
     const auto path=dll_dir()+L"\\batch-recipe-"+std::to_wstring(r_.frame)+L".json";
     if(FILE *f=_wfopen(path.c_str(),L"w")) {
@@ -101,7 +100,7 @@ void dump_effect_batch(size_t base) {
         fprintf(f,"]],\"rotation_rows\":[");matrix(stereo_.texture_rotations);fprintf(f,"],\"centres\":[");
         bool first=true;for(const auto &v:effect_batch_centres_) {fprintf(f,"%s[%.9g,%.9g,%.9g]",first?"":",",v.x,v.y,v.z);first=false;}
         fprintf(f,"],\"vertices\":[");first=true;
-        for(size_t i=0;i<effect_batch_centres_.size();++i) {float p[3];memcpy(p,source+(base+i)*streams_[0].stride,sizeof p);fprintf(f,"%s[%.9g,%.9g,%.9g]",first?"":",",p[0],p[1],p[2]);first=false;}
+        for(size_t i=0;i<effect_batch_centres_.size();++i) {float p[3];memcpy(p,source+i*streams_[0].stride,sizeof p);fprintf(f,"%s[%.9g,%.9g,%.9g]",first?"":",",p[0],p[1],p[2]);first=false;}
         fprintf(f,"]}");fclose(f);effect_batch_dump_frame_=r_.frame;
     }
 }

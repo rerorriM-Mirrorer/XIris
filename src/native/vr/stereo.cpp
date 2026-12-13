@@ -22,6 +22,13 @@ namespace xi12::native
 		memcpy(&dest, &storage, sizeof dest);
 	}
 
+	static XMMATRIX load_matrix(const D3DMATRIX &matrix)
+	{
+		XMFLOAT4X4 storage;
+		memcpy(&storage, &matrix, sizeof storage);
+		return XMLoadFloat4x4(&storage);
+	}
+
 	bool StereoViews::init(Renderer &renderer, Pipeline &pipeline)
 	{
 		const int requested = cfg_int("native.vr_stereo");
@@ -110,8 +117,9 @@ namespace xi12::native
 		return producer.configured() && producer.record_copy(color_.Get(), color_state_, ui, panel_state_) ? &producer : nullptr;
 	}
 
-	void StereoViews::set_camera_basis(const D3DMATRIX &view, const D3DMATRIX *room_from_view)
+	void StereoViews::set_camera_basis(const D3DMATRIX &view, const D3DMATRIX *room_from_view, float zoom_forward)
 	{
+		const auto zoom = XMMatrixTranslation(0, 0, zoom_forward);
 #ifdef XI12_SCENE_DEBUG
         if(test_world_ && !producer.configured()) {
             XMFLOAT4X4 reference;memcpy(&reference,&view,64);
@@ -127,25 +135,18 @@ namespace xi12::native
 		head_centered_reference_ = room_from_view != nullptr;
 		if (room_from_view)
 		{
-			room_from_view_ = *room_from_view;
+			store_matrix(room_from_view_, zoom * load_matrix(*room_from_view));
 			level_pitch_ = 0;
 			return;
 		}
 		// VR-C defaults: retain the game's orbit and apply the head on top.
 		const auto level = vr_level_from_camera(view._22, view._23, level_);
 		level_pitch_ = level_ ? std::atan2(-view._23 * (view._22 < 0 ? -1.f : 1.f), std::abs(view._22)) : 0.f;
-		store_matrix(room_from_view_, level);
+		store_matrix(room_from_view_, zoom * level);
 	}
 	bool StereoViews::sky_card_matrices(const D3DMATRIX &view,const D3DMATRIX &world,D3DMATRIX (&result)[2]) const {
 		return sky_card_matrix(view,world,view_from_camera_[0],eye_projection_[0],world_up_,result[0]) &&
 			sky_card_matrix(view,world,view_from_camera_[1],eye_projection_[1],world_up_,result[1]);
-	}
-
-	static XMMATRIX load_matrix(const D3DMATRIX &matrix)
-	{
-		XMFLOAT4X4 storage;
-		memcpy(&storage, &matrix, sizeof storage);
-		return XMLoadFloat4x4(&storage);
 	}
 
 	// The sky is drawn with a rotation-only view, about 52,000 units out and a few float steps inside the far
@@ -318,6 +319,7 @@ namespace xi12::native
 	void StereoViews::reset(bool defer_resources)
 	{
 		reset_panel(defer_resources);
+		failed_width_ = 0;   // (a reset may have freed memory: the eye pictures are tried again)
 		if (!color_)
 			return;
 		r_->eye_own(nullptr, nullptr);
@@ -505,6 +507,12 @@ namespace xi12::native
 			}
 			reset(true);
 		}
+		// A size that failed is not tried (or logged) again each frame: only after the size, the headset program or a reset changes.
+		if (failed_width_ == width && failed_height_ == height && failed_generation_ == producer.view().generation)
+		{
+			mode = 0;
+			return false;
+		}
 		desc.DepthOrArraySize = 2;
 		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 		const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
@@ -528,6 +536,9 @@ namespace xi12::native
 		if (FAILED(hr))
 		{
 			log("native: stereo targets failed 0x%08X; retaining reference display", hr);
+			failed_width_ = width;
+			failed_height_ = height;
+			failed_generation_ = producer.view().generation;
 			mode = 0;
 			return false;
 		}
@@ -825,6 +836,17 @@ namespace xi12::native
 	{
 		if (!color_)
 			return;
+		// A test tool's request: its flag looked for at the first call and then only after a file was made or removed in
+		// this folder (a file call every frame cost about 50 us), in the same frame as before. Without the watch: every frame.
+		static HANDLE watch = nullptr;
+		if (!watch)
+			watch = FindFirstChangeNotificationW(dll_dir().c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
+		else if (watch != INVALID_HANDLE_VALUE)
+		{
+			if (WaitForSingleObject(watch, 0) != WAIT_OBJECT_0)
+				return;
+			FindNextChangeNotification(watch);   // (watching again first, so a flag made from here on is seen)
+		}
 		const auto base = dll_dir();
 		const auto flag = base + L"\\vr-capture.flag";
 		if (!DeleteFileW(flag.c_str()))

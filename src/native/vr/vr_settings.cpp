@@ -16,7 +16,7 @@ constexpr Entry entries[]={
     OPTION(ui_dist,.5f,5.f,false),OPTION(ui_size,20,140,false),OPTION(ui_down,-60,60,false),
     OPTION(labelscale,.25f,3,false),OPTION(cursorscale,.25f,3,false),
     OPTION(level,0,1,true),OPTION(follow,0,1,true),OPTION(scale,.25f,1.5f,false),
-    OPTION(menu_width,640,7680,true),OPTION(menu_height,480,4320,true)};
+    OPTION(menu_width,640,7680,true),OPTION(menu_height,480,4320,true),OPTION(zoom,0,1,true)};
 #undef OPTION
 std::mutex mutex;
 std::atomic<uint32_t> revision{0};

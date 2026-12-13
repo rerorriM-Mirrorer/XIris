@@ -6,6 +6,7 @@
 // ended, the done fence is signalled from the CPU, and the link stays off until it is switched on again.
 // It needs only a D3D12 device, queue and fence, so the offline test (tests/look-helper-test.cpp) runs the same code.
 #include "../rtworker/look_protocol.hpp"
+#include "../rtworker/look_relay.hpp"
 #include "../rtworker/protocol.hpp"
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -33,6 +34,10 @@ class LookLink {
         // over it by their alpha, as their colours blend. The lamp surface cannot blend. A slice per view, as the sun
         // pictures (the right eye's set holds the same texture).
         Microsoft::WRL::ComPtr<ID3D12Resource> paint;
+        // Path tracing, with the paint (version 51): the game's sky round the eye, six faces of look::sky_face pixels (a
+        // cube's, D3D's order) in the colour's format, render targets: the sky draws the game makes each frame drawn again
+        // into each (Device::sky_cube_draws). One for both views (the right eye's set holds the same texture).
+        Microsoft::WRL::ComPtr<ID3D12Resource> sky;
         // Frame generation (version 40), flat, when the generation asks (Generation::before's bit 8): the helper's made
         // frame, the result's size and format, unordered access (null: none).
         Microsoft::WRL::ComPtr<ID3D12Resource> between;
@@ -61,8 +66,17 @@ class LookLink {
     // native.fsr_framegen (once at the renderer's start): each helper starts with XI12_FSR_FG set to it, the AMD frame
     // generation version to take (look_fsr.cpp); empty: AMD's loader picks.
     void fsr_framegen(const std::wstring &version) { fsr_framegen_ = version; }
+    // The next helper starts NVIDIA's own part (NGX, about 2 s) as soon as it is ready, not when the first pictures ask
+    // for DLSS (XI12_NGX_EARLY=1): for a helper started with the game, ahead of the look that will use it.
+    void nvidia_early(bool on) { nvidia_early_ = on; }
+    // The light's parts the next helper opens at its start (look::EarlySun, EarlyBounce, EarlyTraced; XI12_LIGHT_EARLY);
+    // the rest at their first use. With EarlyBounce bounce light's two pictures are made with the link; else by
+    // make_bounce, when it is first wanted.
+    void light_early(uint32_t parts) { light_early_ = parts; }
     void poll();   // once a frame: Ready, Failed, an exit, startup timeout, the rescue checks
-    void stop();   // teardown, after the renderer's wait_idle (nothing is queued behind the helper then)
+    // Teardown, after the renderer's wait_idle (nothing is queued behind the helper then). `wait_ms`: how long its own
+    // goodbye is waited for before its job ends it (0: a helper nothing was ever handed to, let go without a wait).
+    void stop(DWORD wait_ms = 1000);
     // After a failure: forget the old link (only once no queued wait refers to it), so start can try again. False
     // while the dead link's waits may still be queued.
     bool rearm();
@@ -107,6 +121,10 @@ class LookLink {
     void sr_status(long &state, unsigned &result) const;
     // Its frame generation's: look::PartOff / PartReady / PartFailed / PartStalled, and NVIDIA's last result code.
     void between_status(long &state, unsigned &result) const;
+    // Its DLSS 5's, the same way.
+    void nr_status(long &state, unsigned &result) const;
+    // Its path tracing's (look::PartOff until asked for, PartReady, PartFailed: today's light instead), and why.
+    void traced_status(long &state, unsigned &result) const;
     // The frames between two NVIDIA allows on this card (0 until the helper first made frame generation).
     unsigned between_most() const { return control_ ? unsigned(InterlockedCompareExchange(&control_->between_most, 0, 0)) : 0; }
     // AMD's Ray Regeneration (path tracing's grain with FSR, where asked for): look::PartOff / PartReady / PartFailed.
@@ -134,6 +152,13 @@ class LookLink {
     // helper's state for them (look::PartOff / PartReady / PartFailed and why).
     ID3D12Resource *bounce_light() const { return bounce_light_.Get(); }
     ID3D12Resource *bounce_reach() const { return bounce_reach_.Get(); }
+    // Bounce light's two pictures made now, if they are not (once a link: after a failure, not again). True: they are
+    // there, and a generation may then ask the helper to open bounce light (look::GenerationBounce).
+    bool make_bounce();
+    // ... let go (the helper could not open bounce light: it holds none of them then).
+    void drop_bounce();
+    // They were tried on this link and are not there (no memory, or let go after the helper's failure).
+    bool bounce_unmade() const { return bounce_tried_ && !bounce_light_; }
     void bounce_status(long &state, unsigned &result) const;
     // The low 32 bits of the hand-off after which every light meter of the helper's zone is lit (0: not yet).
     uint32_t bounce_ready() const;
@@ -141,7 +166,12 @@ class LookLink {
     bool lamps_ready() const;
     // The scene for the sun's rays: the scene ring (rt::Control), made with the link, served by this link's helper.
     rt::Control *scene() const { return scene_; }
+    // No fence is shared with this link's helper (under Wine, look_relay.hpp): a shape's upload goes by our own fence's
+    // value (rt::AssetSlot::ready_after), not a fence of its own.
+    bool cpu_fences() const { return cpu_fences_; }
     uint64_t serial() const { return control_ ? control_->link_serial : 0; }   // unique per link (per helper)
+    // The helper has opened this generation's pictures (and made DLSS for them): frames can be handed to it.
+    bool acknowledged(uint64_t generation) const { return generation && control_ && look::read64(control_->acknowledged) == generation; }
     // The control mapping's name, which every shared object's name starts with (look::object_name); empty while off.
     const wchar_t *mapping() const { return control_ ? name_ : L""; }
     // The helper is Ready and has opened (and warmed up) this generation.
@@ -172,6 +202,9 @@ class LookLink {
     HANDLE scene_mapping_ = nullptr;
     rt::Control *scene_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D12Fence> inputs_, done_, between_;   // between: Signal(between, n) after the evaluate (or with done)
+    bool cpu_fences_ = false;
+    HANDLE to_helper_ = nullptr, to_game_ = nullptr;   // the relay's events (cpu_fences_)
+    look::FenceRelay relay_;                           // (after the fences: stopped before they go)
     DWORD pid_ = 0;
     ULONGLONG started_ = 0, stall_since_ = 0, opening_since_ = 0;
     uint64_t opening_ = 0;         // a published generation not yet acknowledged, since opening_since_
@@ -183,5 +216,8 @@ class LookLink {
     bool record_ = false;          // dead, with waits maybe still queued: re-assert done = H until own passes after_
     bool times_ = false;
     std::wstring fsr_framegen_;
+    bool nvidia_early_ = false;
+    uint32_t light_early_ = look::EarlyAll;   // (every part at the start, as before version 54, unless the renderer says)
+    bool bounce_tried_ = false;               // make_bounce tried on this link
 };
 }

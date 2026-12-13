@@ -21,16 +21,9 @@ float3 world_of(float3 p, float4 r0, float4 r1, float4 r2) {
     const float4 h = float4(p, 1);
     return float3(dot(r0, h), dot(r1, h), dot(r2, h));
 }
+#include "look_common.hlsli"   // (hash)
 // look_sun.hlsl's dither without the frame's shift: the map holds still.
-float dither(uint2 px) {
-    uint h = px.x | (px.y << 16);
-    h ^= h >> 16;
-    h *= 0x7feb352d;
-    h ^= h >> 15;
-    h *= 0x846ca68b;
-    h ^= h >> 16;
-    return (h >> 8) * (1.0 / 16777216);
-}
+float dither(uint2 px) { return (hash(px.x | (px.y << 16)) >> 8) * (1.0 / 16777216); }
 
 float4 solid(float3 position : POSITION, float4 r0 : WORLD0, float4 r1 : WORLD1, float4 r2 : WORLD2) : SV_Position {
     return clip_of(world_of(position, r0, r1, r2));

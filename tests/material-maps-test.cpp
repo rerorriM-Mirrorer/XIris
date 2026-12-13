@@ -1,9 +1,13 @@
 // The material pack's keys, index and map files (src/native/material_pack.cpp), offline. The keys were checked against
 // Vana Client's own (a Python copy of dat/zone.rs content_key found 17 080 retail textures in the pack's index).
 #include "material_maps.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <thread>
 using namespace xi12::native;
 unsigned checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -75,6 +79,57 @@ int main() {
     for (uint32_t v : {1u, 65536u, 65536u, 1u}) put32(huge, v);
     CHECK(!f.read(huge));
     CHECK(material_path(L"C:\\pack", 0x12ab00ull << 40) == L"C:\\pack\\maps\\12\\12ab000000000000.vmat");
+
+    // pack.ini: only `roughness = none` leaves the pack's roughness out (Texture Foundry's line); no file, another value,
+    // a comment line, an unknown key or a key that only starts the same keep it.
+    const auto ini = [](const char *text) { return std::vector<uint8_t>(text, text + std::strlen(text)); };
+    CHECK(material_pack_roughness({}));
+    CHECK(!material_pack_roughness(ini("; What this pack's maps hold besides normals (Texture Foundry). none: XIris keeps its own.\r\n"
+                                       "roughness = none\r\n")));
+    CHECK(!material_pack_roughness(ini("\xEF\xBB\xBFRoughness=None ; hand-written")));   // (a UTF-8 mark, case, a comment after)
+    CHECK(!material_pack_roughness(ini("metal = none\nroughness\t=\tnone")));         // (no line end at the end)
+    CHECK(material_pack_roughness(ini("roughness = full")) && material_pack_roughness(ini("roughness = ")));
+    CHECK(material_pack_roughness(ini("; roughness = none\n# roughness = none\nroughnesses = none\nroughness none")));
+    CHECK(material_pack_roughness(ini("roughness = none\nroughness = full")));   // (the last line wins)
+
+    // The reader thread: a good file, a broken one and a missing one come back in the order asked, each marked as it
+    // is; stop() drops what is asked and read, and the next ask starts the thread again.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "xiris-material-reader-test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto put_file = [&](const char *name, const std::vector<uint8_t> &bytes) {
+        std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size()));
+    };
+    vmat.push_back(159);   // (whole again)
+    CHECK(f.read(vmat));
+    put_file("good.vmat", vmat);
+    put_file("broken.vmat", huge);
+    {
+        MaterialReader reader;
+        MaterialReader::Read r;
+        CHECK(!reader.take(r));
+        for (int round = 0; round < 2; ++round) {
+            reader.ask(1, (dir / "good.vmat").wstring());
+            reader.ask(2, (dir / "broken.vmat").wstring());
+            reader.ask(3, (dir / "missing.vmat").wstring());
+            std::vector<MaterialReader::Read> got;
+            for (int tries = 0; got.size() < 3 && tries < 5000; ++tries)
+                if (reader.take(r))
+                    got.push_back(std::move(r));
+                else
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            CHECK(got.size() == 3 && got[0].key == 1 && got[0].ok && got[0].file == vmat);
+            CHECK(got[1].key == 2 && !got[1].ok && got[2].key == 3 && !got[2].ok);
+            CHECK(!reader.take(r));
+            reader.stop();
+        }
+        reader.ask(4, (dir / "good.vmat").wstring());
+        reader.stop();
+        CHECK(!reader.take(r));
+        reader.ask(5, (dir / "good.vmat").wstring());   // (left running: the destructor stops it)
+    }
+    fs::remove_all(dir);
     std::printf("material maps: %u checks passed\n", checks);
     return 0;
 }

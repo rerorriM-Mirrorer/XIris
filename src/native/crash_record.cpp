@@ -3,7 +3,8 @@
 // addresses a scan finds on that thread's stack, with their offsets (XIris's own resolve with its .pdb). A scan, not a
 // walk: 32-bit code without frame pointers cannot be walked without symbols, so words left in unused stack space by
 // earlier calls show up too; the line says so. No dump file: a dump holds the game's memory, the player's login among
-// it, and reports are often posted on public pages.
+// it, and reports are often posted on public pages. The freeze record (watch_frames, below) writes the same kind of line
+// for a game that stops showing frames without crashing.
 #include "crash_record.hpp"
 #include <algorithm>
 #include <cstdarg>
@@ -97,6 +98,85 @@ LONG WINAPI filter(EXCEPTION_POINTERS *e) {
     }
     return previous ? previous(e) : EXCEPTION_CONTINUE_SEARCH;   // the game's own crash handling goes on as before
 }
+
+// The first 8 KB of a stack, at most 32 addresses: enough to see which program called into the fault, past another
+// program's own calls (16 were all Windower's and a driver's in KraturLabs/XIris#9).
+constexpr size_t scan_bytes = 8192;
+void scan(char *out, size_t size, size_t &used, uintptr_t stack, uintptr_t stack_end) {
+    char where[MAX_PATH + 32];
+    unsigned found = 0;
+    for (uintptr_t p = stack; found < 32 && p < stack + scan_bytes && p + sizeof(uintptr_t) <= stack_end; p += sizeof(uintptr_t)) {
+        uintptr_t value = 0;
+        __try { value = *reinterpret_cast<const uintptr_t *>(p); } __except (EXCEPTION_EXECUTE_HANDLER) { break; }
+        if (!in_code(value) || !after_call(value)) continue;
+        place(where, sizeof where, value);
+        append(out, size, used, "%s %s", found ? "," : "", where);
+        ++found;
+    }
+    if (!found) append(out, size, used, " none found");
+}
+
+// The freeze record's state: when the game last showed a frame (GetTickCount64, 0 before the first), and its watcher.
+volatile LONG64 last_frame_ms = 0;
+unsigned freeze_seconds = 0;
+HANDLE game_handle = nullptr;
+uintptr_t frozen_words[scan_bytes / sizeof(uintptr_t)];   // (the watcher's own: one watcher)
+
+// Stops the game's thread just long enough to copy where it stands and the top of its stack, then lets it go on. Nothing
+// that can take a lock runs while it is stopped (it may hold the heap's, the loader's or the log's); the line is made
+// from the copy afterwards.
+void freeze_line(char *line, size_t size) {
+    using Query = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
+    struct Basic { LONG status; void *teb; uintptr_t process, thread; uintptr_t affinity; LONG priority, base; } basic{};
+    const auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+    if (!query || query(game_handle, 0 /* ThreadBasicInformation */, &basic, sizeof basic, nullptr) < 0 || !basic.teb) {
+        snprintf(line, size, "its stack could not be found");
+        return;
+    }
+    const auto *tib = static_cast<const NT_TIB *>(basic.teb);
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_CONTROL;
+    if (SuspendThread(game_handle) == DWORD(-1)) { snprintf(line, size, "it could not be stopped to look (%lu)", GetLastError()); return; }
+    size_t count = 0;
+    uintptr_t at = 0;
+    if (GetThreadContext(game_handle, &c)) {
+#if defined(_M_IX86)
+        const uintptr_t stack = c.Esp; at = c.Eip;
+#else
+        const uintptr_t stack = c.Rsp; at = c.Rip;
+#endif
+        const uintptr_t end = uintptr_t(tib->StackBase);
+        for (uintptr_t p = stack; count < _countof(frozen_words) && p + sizeof(uintptr_t) <= end; p += sizeof(uintptr_t)) {
+            __try { frozen_words[count] = *reinterpret_cast<const uintptr_t *>(p); } __except (EXCEPTION_EXECUTE_HANDLER) { break; }
+            ++count;
+        }
+    }
+    ResumeThread(game_handle);
+    if (!at) { snprintf(line, size, "its place could not be read (%lu)", GetLastError()); return; }
+    describe_stop(at, frozen_words, count, line, size);
+}
+DWORD WINAPI watcher(void *) {
+    static char line[2048];
+    LONG64 frozen_since = 0;   // the last frame before the freeze reported, 0 while none is
+    for (;;) {
+        Sleep(1000);
+        const LONG64 last = InterlockedCompareExchange64(&last_frame_ms, 0, 0);
+        if (!last) continue;
+        const ULONGLONG gap = GetTickCount64() - ULONGLONG(last);
+        if (frozen_since) {
+            if (last != frozen_since && log_unless_busy("native: frames again after about %.0f s without one (the freeze above)",
+                                                        double(last - frozen_since) / 1000.0))
+                frozen_since = 0;
+            continue;
+        }
+        if (gap < freeze_seconds * 1000ull) continue;
+        freeze_line(line, sizeof line);
+        // (the log's lock taken by the frozen game itself: tried again next second, with a new look at its stack)
+        if (log_unless_busy("native: FROZEN: no frame for %.0f s; the game's thread %lu stands %s", double(gap) / 1000.0,
+                            game_thread, line))
+            frozen_since = last;
+    }
+}
 }
 
 void describe(const EXCEPTION_RECORD &r, uintptr_t stack, uintptr_t stack_end, char *out, size_t size) {
@@ -110,19 +190,33 @@ void describe(const EXCEPTION_RECORD &r, uintptr_t stack, uintptr_t stack_end, c
         append(out, size, used, " %s %p", r.ExceptionInformation[0] == 0 ? "reading" : r.ExceptionInformation[0] == 8 ? "running" : "writing",
             reinterpret_cast<void *>(r.ExceptionInformation[1]));
     append(out, size, used, " in %s; return addresses on its stack (a scan: some may be left over from earlier calls), nearest first:", where);
-    // The first 8 KB of the stack, at most 32 addresses: enough to see which program called into the fault, past another
-    // program's own calls (16 were all Windower's and a driver's in KraturLabs/XIris#9).
-    unsigned found = 0;
-    for (uintptr_t p = stack; found < 32 && p < stack + 8192 && p + sizeof(uintptr_t) <= stack_end; p += sizeof(uintptr_t)) {
-        uintptr_t value = 0;
-        __try { value = *reinterpret_cast<const uintptr_t *>(p); } __except (EXCEPTION_EXECUTE_HANDLER) { break; }
-        if (!in_code(value) || !after_call(value)) continue;
-        place(where, sizeof where, value);
-        append(out, size, used, "%s %s", found ? "," : "", where);
-        ++found;
-    }
-    if (!found) append(out, size, used, " none found");
+    scan(out, size, used, stack, stack_end);
 }
+
+void describe_stop(uintptr_t at, const uintptr_t *words, size_t count, char *out, size_t size) {
+    if (!size) return;
+    size_t used = 0;
+    out[0] = 0;
+    char where[MAX_PATH + 32];
+    place(where, sizeof where, at);
+    append(out, size, used, "in %s; return addresses on its stack (a scan: some may be left over from earlier calls), nearest first:", where);
+    scan(out, size, used, uintptr_t(words), uintptr_t(words + count));
+}
+
+void watch_frames(unsigned seconds) {
+    static bool started = false;
+    if (started || !seconds || !game_thread) return;
+    started = true;
+    freeze_seconds = seconds;
+    game_handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, game_thread);
+    HANDLE thread = game_handle ? CreateThread(nullptr, 0, watcher, nullptr, 0, nullptr) : nullptr;
+    if (thread) CloseHandle(thread);
+    log(thread ? "native: freeze record ready: %u s without a frame names where the game's thread stands"
+               : "native: freeze record NOT started (%u s)", seconds);
+}
+
+void frame_shown() { InterlockedExchange64(&last_frame_ms, LONG64(GetTickCount64())); }
+void frames_stop() { InterlockedExchange64(&last_frame_ms, 0); }
 
 void install() {
     static bool installed = false;

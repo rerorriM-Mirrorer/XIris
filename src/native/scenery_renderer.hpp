@@ -3,6 +3,7 @@
 #include "lamp_points.hpp"
 #include "material_maps.hpp"
 #include <cstdio>
+#include <functional>
 
 namespace xi12::native {
 struct MotionSink;
@@ -70,11 +71,17 @@ public:
         if((strength>0 || check) && r_) materials_.open(*r_,dir);
     }
     std::string material_state() const { return material_strength_>0 || material_check_ ? materials_.state() : "off"; }
+    // The finish grids (material_maps.cpp) for a character's draw, made ready now: nullptr without the labels (path
+    // tracing's Reflections by Surface) or while they are not on the GPU.
+    Image *material_grids();
     // The water's surfaces in reach of the main view's last selection (path tracing's water mirrors): each piece at its
     // height in the world with its box on the ground (min x, min z, max x, max z); pieces at one height that touch are
     // one.
     struct Water { float height, box[4]; };
     const std::vector<Water> &water() const { return water_; }
+    // The game's water, a trial (look_settings.hpp's `water`), with our own light: the zone's water map on our scenery
+    // (the game's paint kept under the water's level, each pixel's depth under it for path tracing's mirror).
+    void water_on(bool on) { water_on_=on; }
     // Where the game's fog ends for the piece our scenery last drew (its area's; units from the eye), for the air's
     // thickness; false before any piece, or when the game's fog was off for it.
     bool fog_range(float &end) const { end=fog_end_; return fog_seen_ok_; }
@@ -132,6 +139,9 @@ public:
         // kept there (the indoor dial), the check view.
         float closed_edge=0,closed_light=1;
         float closed_view=0;
+        // Path tracing reads the relief's share of the meters' light from the lamp surface (scenery_renderer.cpp's
+        // relief_marked).
+        bool relief=false;
     };
     void bounce(const Bounce *b) { bounce_on_=b!=nullptr; if(b) bounce_=*b; }
     // What bounce() last set (VR: the frame's meters, kept for both eyes' draws).
@@ -192,7 +202,7 @@ private:
     void record_motion(const SceneObject &o, const Draw &draw, const SurfaceBuffer &b, unsigned bias, D3D12_CPU_DESCRIPTOR_HANDLE texture);
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3DBlob> vs_, ps_,sun_ps_;
-    Microsoft::WRL::ComPtr<ID3DBlob> own_vs_,own_ps_;   // our own sun light's pair (null: unavailable)
+    Microsoft::WRL::ComPtr<ID3DBlob> own_vs_,own_ps_,layer_ps_;   // our own sun light's shaders (null: unavailable)
     Microsoft::WRL::ComPtr<ID3DBlob> cut_ps_;           // ... and a cut-out's, writing the lamp surface (null: cut-outs write none)
     bool sun_=false,sun_cutouts_=false;           // the next render writes the sun term and its depth (sun_targets)
     bool sun_own_=false,sun_only_=false,sun_flat_=false;   // ... lit by our own sun light (sun_targets)
@@ -203,6 +213,12 @@ private:
     float night_ambient_=1,night_moon_=1;                   // darker nights (night)
     float fog_end_=0.f; bool fog_seen_ok_=false;             // where the last piece's fog ends (fog_range)
     std::vector<Water> water_;
+    // The zone's water map as a texture (SceneRegistry::water_map, by its generation), with our own light and water_on.
+    // A map of the zone's as a texture (our own water's, the game's sea sheets'), made anew when its generation changes.
+    struct MapTexture { Microsoft::WRL::ComPtr<ID3D12Resource> res; UINT srv=UINT_MAX; uint64_t generation=UINT64_MAX; };
+    bool water_on_=false; MapTexture water_tex_,sheets_tex_,inside_tex_;
+    bool map_upload(MapTexture &t,uint64_t generation,int width,int height,DXGI_FORMAT format,const std::function<void(uint32_t *row,UINT y)> &fill);
+    void map_release(MapTexture &t);
     void note_water(const DirectX::XMFLOAT4X4 &world,const ScenerySurface &surface);
     DWORD fog_colour_=0;                                    // the last piece's fog colour (fog_colour)
     DWORD fog_table_[3]{}; unsigned fog_count_=0; uint64_t fog_frame_=UINT64_MAX;   // the frame's fog colours (fog_table)
@@ -232,7 +248,7 @@ private:
     unsigned last_surfaces_=0;
     bool pipeline();
     // ours: a draw lit by our own sun light (with it on: not a cut-out).
-    ID3D12PipelineState *state(DXGI_FORMAT color, DXGI_FORMAT depth, const ScenerySurface &surface, bool reverse_cull, unsigned bias, bool rigid=false,bool ours=false);
+    ID3D12PipelineState *state(DXGI_FORMAT color, DXGI_FORMAT depth, const ScenerySurface &surface, bool reverse_cull, unsigned bias, bool rigid=false,bool ours=false,bool layer=false);
     const AssetBuffers *upload(const std::shared_ptr<SceneryAsset> &asset);
     std::vector<Draw> draws_, blend_;
 };

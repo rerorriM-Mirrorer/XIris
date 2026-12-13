@@ -3,13 +3,13 @@
 #include "owned_actor_renderer.hpp"
 #include "client_discovery.hpp"
 #include "game.hpp"
+#include "guarded_read.hpp"
 #include "xi.hpp"
 #include <intrin.h>
 #include <unordered_map>
 
 namespace xi12::native {
 namespace {
-template<class T>T rd(uintptr_t p){T v;memcpy(&v,reinterpret_cast<const void *>(p),sizeof v);return v;}
 using Point=uint32_t(__thiscall *)(uintptr_t,uint32_t,float *);
 struct FadeClient {
     SceneRegistry *scene=nullptr;ClientText text{};
@@ -74,7 +74,7 @@ uint32_t __fastcall observe_point(uintptr_t actor,void *,uint32_t id,float *out)
     const auto stack=uintptr_t(_AddressOfReturnAddress())+12;
     const auto result=reinterpret_cast<Point>(rd<uintptr_t>(rd<uintptr_t>(actor)+0x1c4))(actor,id,out);
     if(auto *o=object(actor)) {
-        auto &s=o->view_fade;s.native_input={};std::copy_n(out,3,s.native_input.point.begin());
+        auto &s=*o->view_fade;s.native_input={};std::copy_n(out,3,s.native_input.point.begin());
         s.native_input.outer=rd<float>(stack+0x10);s.native_input.inner=rd<float>(stack+0x14);s.native_input.scalar=rd<float>(stack+8);
         const bool known_tail=cohort(actor) && tail(actor,s.native_input);
         const auto camera=reinterpret_cast<uintptr_t(__cdecl *)()>(client.controller)();
@@ -88,7 +88,7 @@ float __fastcall arrival_clock(uintptr_t actor,void *) {
     const float delta=reinterpret_cast<float(__cdecl *)()>(client.clock)();
     if(!client.head_ready)return delta; // Inactive eyes: original call once, no private progression or body queries.
     if(auto *o=object(actor)) {
-        auto &s=o->view_fade;const auto model=rd<uintptr_t>(actor+0x6b8);const auto native=rd<float>(actor+0x59c);
+        auto &s=*o->view_fade;const auto model=rd<uintptr_t>(actor+0x6b8);const auto native=rd<float>(actor+0x59c);
         // Native-only arrival progression: execute our bookkeeping only when the original itself chose its
         // load-fade increment branch. Do not repeat readiness, animation or simulation and never write +59c.
         if(!s.arrival_valid || s.model!=model || native<s.last_native_arrival) {s.model=model;s.arrival=native;s.arrival_valid=true;}
@@ -143,7 +143,7 @@ void actor_view_fade_shutdown() {
 void actor_view_fade_after_update(uintptr_t actor) {
     if(!client.audit && !client.head_ready)return;
     if(auto *o=object(actor)) {
-        auto &s=o->view_fade;s.last_native_arrival=rd<float>(actor+0x59c);
+        auto &s=*o->view_fade;s.last_native_arrival=rd<float>(actor+0x59c);
         if(client.audit && client.enabled && client.head_ready && s.clock_seen && s.model==rd<uintptr_t>(actor+0x6b8) && !rd<uint8_t>(client.first_person)){
             ++s.arrival_samples;s.arrival_mismatches+=!(std::abs(s.arrival-s.last_native_arrival)<=1e-6f);
             s.minimum_native_arrival=(std::min)(s.minimum_native_arrival,s.last_native_arrival);
@@ -163,13 +163,13 @@ void actor_view_fade_head(const SceneRegistry &scene,uint64_t frame,const std::a
     const bool valid=std::all_of(head.begin(),head.end(),[](float v){return std::isfinite(v);});
     if(valid && !client.head_ready)for(const auto &[key,o]:scene.actor_objects){
         // A new active-eye session must observe this model's native clock before replacing its alpha.
-        o->view_fade.clock_seen=false;o->view_fade.arrival_valid=false;
+        o->view_fade->clock_seen=false;o->view_fade->arrival_valid=false;
     }
     client.frame=frame;client.head=head;client.head_ready=valid;
 }
 uint8_t actor_view_fade_alpha(const SceneRegistry &scene,const SceneObject &o) {
     if(client.scene!=&scene || !client.enabled || !client.head_ready || client.frame!=scene.frame || !o.actor)return owned_actor_alpha(o.actor);
-    auto &s=o.view_fade;
+    auto &s=*o.view_fade;
     if(s.frame!=scene.frame) {
         s.frame=scene.frame;s.input={};s.ready=s.clock_seen && s.model==rd<uintptr_t>(o.actor+0x6b8) && inputs(o.actor,s.input);
         if(s.ready){s.near_value=body_near(s.input,client.head);s.alpha=body_draw_alpha(s.arrival_valid?s.arrival:rd<float>(o.actor+0x59c),s.near_value);}
@@ -178,7 +178,8 @@ uint8_t actor_view_fade_alpha(const SceneRegistry &scene,const SceneObject &o) {
     return s.alpha;
 }
 void actor_view_fade_dump(FILE *f,const SceneObject &o) {
-    const auto &s=o.view_fade;
+    static const ActorViewFadeState none;   // (a scenery piece has none: its empty values are written, as before)
+    const auto &s=o.view_fade ? *o.view_fade : none;
     const auto number=[&](float v){if(std::isfinite(v))fprintf(f,"%.9g",v);else fputs("null",f);};
     const auto array=[&](const std::array<float,3> &v){fputc('[',f);for(unsigned i=0;i<3;++i){if(i)fputc(',',f);number(v[i]);}fputc(']',f);};
     fprintf(f,",\"head_fade_audit\":{\"samples\":%llu,\"mismatches\":%llu,\"max_error\":",s.audit_samples,s.audit_mismatches);number(s.audit_max_error);

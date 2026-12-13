@@ -96,6 +96,7 @@ setter from atom0s's fps add-on for Ashita (GPL-3.0-or-later), and the cutscene 
 | Who | What |
 |---|---|
 | [AssortedGoods](https://github.com/AssortedGoods) | Cel Shading: the outlines and flat tones, sent as a patch in [issue #4](https://github.com/KraturLabs/XIris/issues/4) |
+| [benjaminrclayton](https://github.com/benjaminrclayton) | [Outlines for plugins](docs/PLUGINS.md): the interface (its record, and a list handed over each frame), from [pull request #137](https://github.com/KraturLabs/XIris/pull/137) for HeadsUp |
 
 ### Libraries
 

@@ -1,6 +1,7 @@
 // The game's waits counted in drawn frames, kept to the wall clock (game_waits.hpp).
 // TrueFPS's findings (SQLCommit, version 1.3, MIT licence; THIRD_PARTY_NOTICES.md): watchdog.h and caret.h, rebuilt here.
 #include "game_waits.hpp"
+#include "guarded_read.hpp"
 #include "xi.hpp"
 #include <windows.h>
 #include <algorithm>
@@ -9,7 +10,6 @@
 
 namespace xi12::native {
 namespace {
-uint32_t word(uintptr_t a) { uint32_t v; std::memcpy(&v, reinterpret_cast<const void *>(a), 4); return v; }
 std::vector<uint8_t> with_word(std::vector<uint8_t> bytes, uint32_t value) {
     for (int k = 0; k < 4; ++k) bytes.push_back(uint8_t(value >> (8 * k)));
     return bytes;
@@ -26,11 +26,6 @@ std::vector<uintptr_t> all_of(uintptr_t start, size_t size, const std::vector<ui
 bool in_data(ClientText text, uintptr_t v, size_t n) {
     const auto in = [&](uintptr_t start, size_t size) { return v >= start && n <= size && v - start <= size - n; };
     return in(text.data_start, text.data_size) || in(text.rdata_start, text.rdata_size);
-}
-bool readable(uintptr_t a, size_t n) {
-    MEMORY_BASIC_INFORMATION m;
-    return a > 0x10000 && VirtualQuery(reinterpret_cast<const void *>(a), &m, sizeof m) && m.State == MEM_COMMIT &&
-           !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && a + n <= uintptr_t(m.BaseAddress) + m.RegionSize;
 }
 
 constexpr uint32_t kAppShutdownCount = 0x24, kAppState = 0x44, kAppStateShutdown = 0xD, kCaretCounter = 0x20;
@@ -157,8 +152,9 @@ void GameWaits::frame(const GameWaitSites &s, uintptr_t app_slot, double seconds
     const double native = seconds * kNativePerSecond;
     // The caret's object, while its class's draw is the one holding the timer block.
     const uintptr_t caret = s.caret_slot ? *reinterpret_cast<const uintptr_t *>(s.caret_slot) : 0;
-    const uintptr_t table = caret && readable(caret, kCaretCounter + 4) ? *reinterpret_cast<const uintptr_t *>(caret) : 0;
-    const uintptr_t draw = table && readable(table + 0x10, 4) ? *reinterpret_cast<const uintptr_t *>(table + 0x10) : 0;
+    uint32_t head[kCaretCounter / 4 + 1], slot = 0;   // the object up to its counter: its class's table first
+    const uintptr_t table = read_guarded(caret, head, sizeof head) ? head[0] : 0;
+    const uintptr_t draw = read_guarded(table + 0x10, &slot, 4) ? slot : 0;
     if (draw && s.caret_timer >= draw && s.caret_timer - draw < 0x200) {
         auto &counter = *reinterpret_cast<int32_t *>(caret + kCaretCounter);
         counter = caret_.next(counter, native, kCaretPeriod);
@@ -167,10 +163,10 @@ void GameWaits::frame(const GameWaitSites &s, uintptr_t app_slot, double seconds
         const auto &c = s.cursors[i];
         auto &mc = cursors_[i];
         const uintptr_t obj = c.slot ? *reinterpret_cast<const uintptr_t *>(c.slot) : 0;
-        if (!obj || !readable(obj, c.offset + c.width) || *reinterpret_cast<const uintptr_t *>(obj) != c.vtable) { mc = {}; continue; }
-        if (mc.object != obj) mc = {obj, {}};
+        uintptr_t vtable = 0;
         uint32_t counter = 0;
-        std::memcpy(&counter, reinterpret_cast<const void *>(obj + c.offset), c.width);
+        if (!read_guarded(obj, &vtable, sizeof vtable) || vtable != c.vtable || !read_guarded(obj + c.offset, &counter, c.width)) { mc = {}; continue; }
+        if (mc.object != obj) mc = {obj, {}};
         const uint32_t phase = uint32_t(mc.clock.next(counter, native, kCursorPeriod));
         std::memcpy(reinterpret_cast<void *>(obj + c.offset), &phase, c.width);   // (little-endian: a WORD takes the low half)
     }

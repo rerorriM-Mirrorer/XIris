@@ -46,11 +46,12 @@ int main(){
         copy_size(5120,2160,w,h);check(w==1280 && h==720,"five times as fine at 5120 x 2160");
         copy_size(800,600,w,h);check(w==256 && h==256,"never coarser than the game's");
     }
-    {   // the target flash (issue 98): t / 20 rising from 40, (40 - t) / 20 falling, only while the game's routine ran
+    {   // the target flash (issue 98): t / 20 rising from 40, (40 - t) / 20 falling, eased, only while the game's routine ran
         auto bits=[](float f){uint32_t u;std::memcpy(&u,&f,4);return u;};
         check(target_flash(bits(30),bits(29),4)==.5f,"flash halfway up");
         check(target_flash(bits(20),bits(19),4)==1,"flash at its peak");
-        check(std::abs(target_flash(bits(5),bits(4),4)-.25f)<1e-6f,"flash falling");
+        check(std::abs(target_flash(bits(5),bits(4),4)-.15625f)<1e-6f,"flash falling, eased");
+        check(std::abs(target_flash(bits(38),bits(37),4)-.028f)<1e-6f,"flash starting softly");
         check(target_flash(bits(30),bits(30),4)==0,"timer still: no flash");
         check(target_flash(bits(12),bits(40),0)==0,"just selected: the timer starts at 40");
     }

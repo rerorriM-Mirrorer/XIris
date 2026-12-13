@@ -1,5 +1,6 @@
 #include "game_time.hpp"
 #include "game_smooth.hpp"
+#include "guarded_read.hpp"
 #include "game.hpp"
 #include "xi.hpp"
 #include <algorithm>
@@ -152,30 +153,25 @@ float GameTime::tick_at(uintptr_t ret, uintptr_t stock) {
 // Ashita's SDK names it) and the game's own local event flag is set, and not while one of the cutscene's choice menus has
 // focus (TrueFPS's list: answering, items shown, the yes-no). In the world only.
 double GameTime::cutscene_speed(uintptr_t entity, uint32_t setting, bool in_world) {
-    const auto readable = [](uintptr_t a, size_t n) {
-        MEMORY_BASIC_INFORMATION m;
-        return a > 0x10000 && VirtualQuery(reinterpret_cast<const void *>(a), &m, sizeof m) && m.State == MEM_COMMIT &&
-               !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && a + n <= uintptr_t(m.BaseAddress) + m.RegionSize;
-    };
     bool event = false;
 #ifdef XI12_SCENE_DEBUG
     {   // the inspection build: every change of what the cutscene check reads (the entity's three status words, the event flag)
         static uint32_t seen[6] = {~0u};
         uint32_t now[6] = {entity != 0, in_world, 0, 0, 0, cutscene_.event_flag ? *reinterpret_cast<const uint8_t *>(cutscene_.event_flag) : 0xFFu};
-        if (readable(entity + 0x16C, 12)) std::memcpy(now + 2, reinterpret_cast<const void *>(entity + 0x16C), 12);
+        read_guarded(entity + 0x16C, now + 2, 12);
         if (std::memcmp(now, seen, sizeof now)) {
             std::memcpy(seen, now, sizeof now);
             log("native: cutscene probe: entity %u in world %u status server %u status %u status event %u event flag %u", now[0], now[1], now[2], now[3], now[4], now[5]);
         }
     }
 #endif
-    if (in_world && cutscene_.event_flag && readable(entity + 0x16C, 4)) {   // (told at any setting: the log's times are the check)
-        const uint32_t status = *reinterpret_cast<const uint32_t *>(entity + 0x16C);
+    uint32_t status = 0;
+    const bool status_read = in_world && read_guarded(entity + 0x16C, &status, 4);
+    if (status_read && cutscene_.event_flag)   // (told at any setting: the log's times are the check)
         event = status == 4 && *reinterpret_cast<const uint8_t *>(cutscene_.event_flag) != 0;
-    }
     // An event that ended without being taken as a cutscene (the server's status comes a little after the flag): why, once.
     const bool flag = in_world && in_event();
-    if (flag && !event) flag_status_ = !entity ? ~0u : readable(entity + 0x16C, 4) ? *reinterpret_cast<const uint32_t *>(entity + 0x16C) : ~1u;
+    if (flag && !event) flag_status_ = !entity ? ~0u : status_read ? status : ~1u;
     flag_cutscene_ = flag && (flag_cutscene_ || event);
     if (!flag && flag_seen_ && !flag_was_cutscene_)
         log("native: frame rate: an event ended that was not taken as a cutscene (%s)", flag_status_ == ~0u ? "your character not found"
@@ -189,10 +185,13 @@ double GameTime::cutscene_speed(uintptr_t entity, uint32_t setting, bool in_worl
     if (!event || setting < 2) return 1;
     std::string menu;   // the focused window: [window+4]+0x46 holds its 16-character name, "menu    <name>"
     const uintptr_t window = cutscene_.menu_focus ? *reinterpret_cast<const uintptr_t *>(cutscene_.menu_focus) : 0;
-    if (readable(window, 0x74) && *reinterpret_cast<const int32_t *>(window + 0x10) != 0xE && !*reinterpret_cast<const uint8_t *>(window + 0x70)) {
-        const uintptr_t def = *reinterpret_cast<const uintptr_t *>(window + 4);
+    uint8_t head[0x74];   // the window's fields up to +0x70
+    int32_t kind = 0;
+    if (read_guarded(window, head, sizeof head) && (std::memcpy(&kind, head + 0x10, 4), kind != 0xE) && !head[0x70]) {
+        uintptr_t def = 0;
+        std::memcpy(&def, head + 4, sizeof def);
         char raw[16];
-        if (readable(def + 0x46, sizeof raw) && (std::memcpy(raw, reinterpret_cast<const void *>(def + 0x46), sizeof raw), !std::memcmp(raw, "menu    ", 8)))
+        if (read_guarded(def + 0x46, raw, sizeof raw) && !std::memcmp(raw, "menu    ", 8))
             for (int i = 8; i < 16 && raw[i] > ' ' && raw[i] < 0x7F; ++i) menu += char(tolower(raw[i]));
     }
     const bool paused = menu == "query" || menu == "evitem" || menu == "evitem01" || menu == "comyn";
@@ -210,7 +209,9 @@ void GameTime::wait(double per_second) {
     QueryPerformanceCounter(&now);
     LONGLONG next = deadline_ ? deadline_ + interval : now.QuadPart;
     if (now.QuadPart > next) next = now.QuadPart;   // a late frame: the cadence starts again from now (no short frame to catch up)
-    const LONGLONG spin = frequency_.QuadPart / 2000;           // the last half millisecond spun
+    // Half a millisecond: the timer wakes 1 ms early and the last 1 to 1.5 ms are spun. (The presenter's until() wakes
+    // 0.5 ms early; kept apart: either margin is a frame pace, and no test here measures a change to it.)
+    const LONGLONG spin = frequency_.QuadPart / 2000;
     while (now.QuadPart < next) {
         const LONGLONG left = next - now.QuadPart;
         if (left > spin * 3) {

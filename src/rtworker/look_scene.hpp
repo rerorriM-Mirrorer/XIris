@@ -97,6 +97,7 @@ class LookScene {
     struct Pending {   // an asset whose upload the renderer has not finished yet, or whose build waits for memory
         rt::AssetSlot slot;
         ComPtr<ID3D12Resource> source;
+        ComPtr<ID3D12Resource> mirror;   // under Wine the bytes as a texture, copied into source before the build (mirror.hpp)
         ComPtr<ID3D12Fence> upload;
         std::vector<ComPtr<ID3D12Resource>> textures;   // an alpha-tested shape's, by its own index
         uint64_t retry = 0;   // after a shortage: built again from this renderer frame
@@ -144,6 +145,7 @@ class LookScene {
     Shape *shape(uint32_t serial, uint64_t frame);
     HRESULT buffer(UINT64 size, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state, ComPtr<ID3D12Resource> &out);
     HRESULT submit(ID3D12GraphicsCommandList4 *list);
+    HRESULT unmirror(Pending &asset);
     Retired &retiring();
     void retire(ComPtr<ID3D12DeviceChild> object);
     void retire(Shape &&shape);

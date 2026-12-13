@@ -48,6 +48,9 @@ const char *discover_model_view(ClientText text, uintptr_t &site, uintptr_t &tes
 // the element's camera-space centre (+0x188), turned over in y and depth for flags 4 and 8. The cutoff (0.2 in the game),
 // or 0 where any of it is not matched.
 float discover_card_push(ClientText text, uintptr_t builder);
+// The camera's widest view, as a focal length (242 in the game): where Page Down stops lowering the focal length it reads
+// from the camera at `camera_slot` (+`focal_offset`), compared with and then written. 0 where not matched.
+float discover_widest_focal(ClientText text, uintptr_t camera_slot, uint32_t focal_offset);
 
 // The game's screen-rectangle visibility test (one function, six callers) and the contract a replacement reproduces.
 struct ScreenVisibilityHooks {
@@ -135,6 +138,39 @@ struct PlayerPresence {
 };
 
 const char *discover_player_presence(ClientText text, PlayerPresence &out);
+
+// Your character's entity (0: none), as last found: `id` and `index` carry over from call to call. In the world the
+// control handle names it; the user handle follows what you select (an enemy, another player), so it is never taken
+// for you. A talk or a cutscene hands the control handle to the event's NPC, so it is read only outside events and
+// only for a player character's index (`is_player`); your character is found again by its server id (kept across
+// zones) when its index changes.
+template <class IsPlayer>
+uintptr_t local_player(const PlayerPresence &p, bool in_event, IsPlayer is_player, uint32_t &id, uint32_t &index) {
+    if (!p.control_handle)
+        return 0;
+    const auto valid = [&](uint32_t i, uint32_t want) -> uintptr_t {
+        const auto entity = i < p.limit ? reinterpret_cast<const uintptr_t *>(p.entries)[i] : 0;
+        return entity && *reinterpret_cast<const uint32_t *>(entity + p.entity_id) == want &&
+            (*reinterpret_cast<const uint32_t *>(entity + p.entity_flags) & p.valid_bit) ? entity : 0;
+    };
+    if (!in_event) {
+        const auto named = *reinterpret_cast<const uint32_t *>(p.control_handle + p.handle_id);
+        const auto at = *reinterpret_cast<const uint32_t *>(p.control_handle + p.handle_index);
+        if (named && is_player(at) && valid(at, named))
+            id = named, index = at;
+    }
+    if (!id)
+        return 0;
+    if (const auto entity = valid(index, id))
+        return entity;
+    for (uint32_t i = 0; i < p.limit; ++i)
+        if (is_player(i))
+            if (const auto entity = valid(i, id)) {
+                index = i;
+                return entity;
+            }
+    return 0;
+}
 
 // The input update's call of the game's device search (every 91 frames with its gamepad on and none connected), the search,
 // and the byte that says whether the gamepad is on.
